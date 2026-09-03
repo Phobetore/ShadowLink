@@ -27,7 +27,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as encoding from 'lib0/encoding';
 
 import { FakeMux, type FakeMuxSocket } from './fakes.ts';
-import { MuxLink } from './MuxLink.ts';
+import { MuxLink, type MuxSubscription } from './MuxLink.ts';
 import { MuxRoom } from './MuxRoom.ts';
 
 const MESSAGE_SYNC = 0;
@@ -82,10 +82,13 @@ function peer(mux: FakeMux, room = '_tree'): Peer {
   };
 }
 
-function socketOf(peerUnder: Peer, mux: FakeMux): FakeMuxSocket {
-  const url = peerUnder.link.url;
-  const mine = mux.sockets.filter((s) => s.url === url && s.readyState === 1);
+function liveSocket(link: MuxLink, mux: FakeMux): FakeMuxSocket {
+  const mine = mux.sockets.filter((s) => s.url === link.url && s.readyState === 1);
   return mine[mine.length - 1];
+}
+
+function socketOf(peerUnder: Peer, mux: FakeMux): FakeMuxSocket {
+  return liveSocket(peerUnder.link, mux);
 }
 
 // ---------------------------------------------------------------- the wire
@@ -463,6 +466,52 @@ test('a flush that spans a reconnect FAILS — the new socket answers a differen
   }
 });
 
+test('a flush inside the reconnect handshake\'s own window is not confirmed by its reply', async () => {
+  // ⚠ THE ~1 RTT WINDOW, ON A ROOM THAT OWNS ITS SUBSCRIPTION. `ProviderAck` seeds
+  // `unanswered` at one because the room writes a SyncStep1 the moment a connection
+  // comes up; a flush entering before that reply lands would otherwise compute a
+  // target the HANDSHAKE's answer satisfies, and that answer was generated before
+  // the server read the edit the flush exists to prove.
+  //
+  // Unreachable against a fake that answers synchronously, which is why it went
+  // unpinned at this level and a mutation dropping the seed to zero survived the
+  // whole file. Holding the room across the reconnect is what opens the window:
+  // the handshake's question and the flush's are both in flight, and the one reply
+  // delivered by hand is the handshake's.
+  const mux = new FakeMux();
+  const client = peer(mux);
+  try {
+    assert.equal(client.room.synced, true, 'the baseline connection never synced');
+
+    mux.dropSockets();
+    mux.hold('_tree');
+    client.reconnect();
+    assert.equal(client.link.connected, true, 'the ladder never brought the link back');
+    assert.equal(client.room.synced, false, 'a parked handshake was counted as an answer');
+
+    client.doc.getText('content').insert(0, 'written into the reconnect window');
+    const flush = client.room.flush(2_000);
+    const state = watch(flush);
+    await tick();
+
+    client.room.onPayload(step2Frame());        // the HANDSHAKE's reply, and only it
+    await tick();
+    assert.equal(
+      state.done, false,
+      'the reply to the connect-time handshake confirmed a flush it says nothing about',
+    );
+
+    mux.release('_tree');
+    assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
+    assert.equal(
+      mux.text('_tree'), 'written into the reconnect window',
+      'the flush confirmed bytes the server does not hold',
+    );
+  } finally {
+    client.destroy();
+  }
+});
+
 test('a destroyed room flushes false and stops writing, having said goodbye exactly once', async () => {
   const mux = new FakeMux();
   const client = peer(mux);
@@ -709,5 +758,274 @@ test('a room cut AFTER its handshake reports unsynced once something asks it (I2
     link.destroy();
     doc.destroy();
     other.destroy();
+  }
+});
+
+// ------------------------------------------------- the external subscription
+
+/**
+ * A room riding a subscription an OWNER holds — the mode that lets a subscription
+ * outlive the document built over it.
+ *
+ * The owner deliberately does NOT forward `onOpen` to the room. That is the whole
+ * shape of the mode: the link says the connection is up, and the owner decides when
+ * the room may handshake, because in production it has bytes to put into the
+ * document first and a state vector taken before that would ask the server for
+ * history this client already holds.
+ */
+interface Owner {
+  link: MuxLink;
+  room: MuxRoom;
+  doc: Y.Doc;
+  sub: MuxSubscription;
+  /** What the owner reports is on the wire; the room and the ack both read it. */
+  seen: { outstanding: number; opens: number; closes: number; probes: number };
+  socket(): FakeMuxSocket;
+  text(): string;
+  reconnect(): void;
+  destroy(): void;
+}
+
+function externalPeer(mux: FakeMux, roomName = 'n_x'): Owner {
+  const doc = new Y.Doc();
+  const { link, fire } = makeLink(mux);
+  const seen = { outstanding: 0, opens: 0, closes: 0, probes: 0 };
+  let room: MuxRoom | null = null;
+  const sub = link.subscribe(roomName, {
+    onOpen: () => { seen.opens += 1; },
+    onPayload: (payload) => { room?.onPayload(payload); },
+    onClose: () => { seen.closes += 1; room?.onLinkClose(); },
+    onProbe: () => { seen.probes += 1; room?.onProbe(); },
+  });
+  room = new MuxRoom(link, roomName, doc, {
+    subscription: { sub, outstandingStep1s: () => seen.outstanding },
+  });
+  link.connect();
+  return {
+    link,
+    room,
+    doc,
+    sub,
+    seen,
+    socket: () => liveSocket(link, mux),
+    text: () => doc.getText('content').toString(),
+    reconnect: fire,
+    destroy: () => {
+      room?.destroy();
+      sub.unsubscribe();
+      link.destroy();
+      doc.destroy();
+    },
+  };
+}
+
+/**
+ * SyncStep1 frames this client wrote for `room` — QUESTIONS, and nothing else.
+ *
+ * ⚠ The outer tag is not enough, and reading it alone is how the first version of
+ * these cases lied to itself. `DocHub` writes its own SyncStep1 the first time a
+ * socket names a room and the client answers with a SyncStep2, which carries the
+ * same outer tag: a filter on `MESSAGE_SYNC` counts that ANSWER as though this
+ * client had asked something. Answering is not asking, and I17 is entirely about
+ * the difference.
+ */
+function step1sFor(socket: FakeMuxSocket, room: string): number {
+  return socket.sent.filter(
+    (f) => f.room === room
+      && f.payload[0] === MESSAGE_SYNC
+      && f.payload[1] === syncProtocol.messageYjsSyncStep1,
+  ).length;
+}
+
+/** A real SyncStep2, encoded as the server encodes one: an answer to SOME question. */
+function step2Frame(): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  syncProtocol.writeSyncStep2(enc, new Y.Doc());
+  return encoding.toUint8Array(enc);
+}
+
+function tick(ms = 0): Promise<void> {
+  return new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+}
+
+/** Attach a settled-flag to a promise so "has not resolved yet" is assertable. */
+function watch(promise: Promise<boolean>): { done: boolean; value: boolean | null } {
+  const state: { done: boolean; value: boolean | null } = { done: false, value: null };
+  void promise.then((value) => { state.done = true; state.value = value; });
+  return state;
+}
+
+test('a room handed a subscription takes NONE of its own', () => {
+  // ⚠ Two claims, and the first is structural: `MuxLink.subscribe` throws on a
+  // duplicate room, so a room that subscribed here would not have been constructed
+  // at all and this test dies at its own fixture. The count is the second: the
+  // link's map holds the owner's one entry, written once for the room's whole life,
+  // so `MuxLink`'s `handler === undefined` drop is unreachable for it.
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  try {
+    assert.equal(owner.link.roomCount, 1, 'the room subscribed alongside its owner');
+    assert.equal(owner.link.connected, true);
+  } finally {
+    owner.destroy();
+  }
+});
+
+test('a room handed a subscription writes NO leave when it is destroyed', () => {
+  // ⚠ The property the mode exists for. `unsubscribe()` tells the SERVER to stop
+  // relaying, and a room being evicted back to its owner is still a room this
+  // client wants every frame for. Leaving here would make eviction a wire event,
+  // and the frames between the leave and the next subscribe would be gone with
+  // nothing counting them. Default mode still leaves exactly once — the case above
+  // pins that, and the pair is the discriminator.
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  try {
+    owner.room.onLinkOpen();
+    const socket = owner.socket();
+    const before = socket.sent.length;
+
+    owner.room.destroy();
+
+    assert.equal(socket.sent.length, before, 'destroy put a goodbye on the wire');
+    assert.equal(owner.link.roomCount, 1, 'destroy dropped the owner\'s subscription');
+    assert.equal(
+      owner.sub.send(new Uint8Array([MESSAGE_AWARENESS])), true,
+      'the owner\'s subscription stopped carrying when the tier over it went',
+    );
+  } finally {
+    owner.destroy();
+  }
+});
+
+test('a room handed a subscription handshakes when the OWNER says so, and not before', () => {
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  try {
+    assert.equal(owner.seen.opens, 1, 'the link never told the owner it was up');
+    const socket = owner.socket();
+    assert.equal(socket.sent.length, 0, 'the room handshook without being asked');
+    assert.equal(owner.room.synced, false, 'a room that asked nothing reported a sync');
+
+    owner.room.onLinkOpen();
+
+    assert.equal(
+      step1sFor(socket, 'n_x'), 1,
+      'the owner asked for one handshake and got a different number',
+    );
+    assert.equal(owner.room.synced, true, 'the server answered and the room did not notice');
+  } finally {
+    owner.destroy();
+  }
+});
+
+test('a room hydrating onto a wire that is already asking writes no second question (I17)', () => {
+  // ⚠ THE SEAM. Two SyncStep1s on one wire are indistinguishable coming back:
+  // `ProviderAck` identifies an answer positionally. The outstanding question is
+  // the same question — same state vector, same ordered socket — so its answer is a
+  // valid answer for this document, and asking again buys nothing while costing the
+  // ack any way of telling the two replies apart.
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  try {
+    owner.seen.outstanding = 1;                  // the owner's own cold handshake
+    const socket = owner.socket();
+
+    owner.room.onLinkOpen();
+
+    assert.equal(
+      step1sFor(socket, 'n_x'), 0,
+      'a second question went onto a wire that was already carrying one',
+    );
+    // Presence is not a question and is not gated: skipping it would make this
+    // client invisible to every peer for the life of the connection (I27's half).
+    assert.equal(
+      socket.sent.filter((f) => f.payload[0] === MESSAGE_AWARENESS).length, 1,
+      'the room went silent about its own cursor',
+    );
+    // And the room still ANSWERS: the server asks its own SyncStep1 the first time
+    // this socket names the room, and a room that stopped replying to that would
+    // never upload a byte. The gate is on questions, not on the protocol.
+    assert.equal(
+      socket.sent.filter(
+        (f) => f.payload[0] === MESSAGE_SYNC
+          && f.payload[1] === syncProtocol.messageYjsSyncStep2,
+      ).length, 1,
+      'the room stopped answering the server as well as stopping asking',
+    );
+  } finally {
+    owner.destroy();
+  }
+});
+
+test('a flush on a room that hydrated mid-question waits for its OWN answer (I17)', async () => {
+  // ⚠ THE FAILURE THIS UNIT EXISTS TO MAKE UNREPRESENTABLE, driven end to end.
+  // Two questions are on the wire that this room did not ask — the owner's cold
+  // handshake, and a timed-out flush's SyncStep1 that will still be answered — and
+  // the flush's own question is PARKED, so the server has not read the edit yet.
+  // Seeded with one, the second stale reply meets the target and the publish is
+  // recorded as confirmed: `s` is set on the node and nothing offers it again.
+  // `ProviderAck`'s header calls that permanent content loss rather than a retry.
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  try {
+    owner.seen.outstanding = 2;
+    owner.room.onLinkOpen();
+    owner.doc.getText('content').insert(0, 'bytes the server has not answered for');
+    assert.equal(mux.text('n_x'), 'bytes the server has not answered for');
+
+    mux.hold('n_x');                             // the flush's question, still in flight
+    const flush = owner.room.flush(2_000);
+    const state = watch(flush);
+    await tick();
+    assert.ok(mux.parkedCount('n_x') > 0, 'nothing was parked, so nothing is unproved');
+
+    owner.room.onPayload(step2Frame());
+    await tick();
+    assert.equal(state.done, false, 'a reply owed to the owner confirmed this flush');
+
+    owner.room.onPayload(step2Frame());
+    await tick();
+    assert.equal(state.done, false, 'the second reply owed to the owner confirmed this flush');
+
+    mux.release('n_x');                          // and now the server answers OURS
+    assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
+  } finally {
+    owner.destroy();
+  }
+});
+
+test('a room handed a subscription is an ordinary room: it converges, unsyncs, comes back', () => {
+  const mux = new FakeMux();
+  const owner = externalPeer(mux);
+  const other = peer(mux, 'n_x');
+  try {
+    owner.room.onLinkOpen();
+    assert.equal(owner.room.synced, true);
+
+    other.doc.getText('content').insert(0, 'from the peer');
+    assert.equal(owner.text(), 'from the peer', 'the owner never routed the frame');
+    owner.doc.getText('content').insert(owner.text().length, ' + and back');
+    assert.equal(other.text(), 'from the peer + and back', 'the room could not write');
+
+    mux.dropSockets();
+    assert.equal(owner.seen.closes, 1, 'the owner was never told the link went');
+    assert.equal(owner.room.synced, false, 'a dead link left the room claiming to be synced');
+
+    owner.reconnect();
+    assert.equal(owner.link.connected, true, 'the ladder never brought the link back');
+    assert.equal(owner.seen.opens, 2, 'the owner was never told it was back');
+    assert.equal(
+      owner.room.synced, false,
+      'the room re-handshook on its own, before the owner had hydrated anything',
+    );
+
+    owner.room.onLinkOpen();
+    assert.equal(owner.room.synced, true, 'the room never re-synced when it was asked to (I24)');
+    assert.equal(owner.text(), 'from the peer + and back');
+  } finally {
+    other.destroy();
+    owner.destroy();
   }
 });
