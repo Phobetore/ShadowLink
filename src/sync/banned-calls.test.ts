@@ -532,3 +532,96 @@ test('the scan actually reaches the modules it is guarding', () => {
   // A scan that silently stopped finding files would pass every test above.
   assert.ok(SOURCES.length >= 20, `expected the whole plugin, scanned ${SOURCES.length} files`);
 });
+
+// ---------------------------------------------------------------- the cold tier (P3 slice 4)
+
+/**
+ * The files that hold a room this client has NOT hydrated, and what none of them
+ * may reach.
+ *
+ * Two invariants stand behind the list and neither of them is about tidiness.
+ *
+ * I27 — exactly one announcer per shared `Awareness` — is the one slice 4 puts
+ * most at risk, because subscribe-all multiplies the holders of every room. A cold
+ * room carries NO `Awareness` at all, and the cheapest way to keep that true is
+ * that these files cannot NAME the protocol: `setLocalStateField` succeeds
+ * silently against a null state, so a second announcer is a defect with no error,
+ * no wire traffic and every local assertion still passing. That is exactly how it
+ * shipped once.
+ *
+ * "Zero disk writes" is the other. Anything parked in `state.data` reaches
+ * `flushIfChanged` on the next pass, so a diagnostic that helpfully recorded
+ * something would turn a read-only slice into a writing one. These files cannot
+ * see `DeviceState` and cannot see a port, so there is nothing for them to write
+ * through.
+ *
+ * ⚠ TWO OF THE THREE ARE NOT WRITTEN YET. The rule is stated over the whole set
+ * now, so it is in place before the code it constrains rather than after, and the
+ * count assertion below is what stops it becoming vacuous if a file is renamed out
+ * from under it.
+ */
+const COLD_TIER = [
+  'src/sync/RoomLedger.ts',
+  'src/sync/LiveRoom.ts',
+  'src/sync/RoomRoster.ts',
+];
+
+/** Module basenames the cold tier may not reach, and why each one is on the list. */
+const COLD_TIER_FORBIDDEN: Record<string, string> = {
+  DeviceState: 'nothing here may put anything where flushIfChanged will serialize it',
+  RoomRegistry: 'the registry owns documents and awareness; the cold tier owns neither',
+};
+
+test('the cold tier reaches no port, no device state and no awareness protocol', () => {
+  let checked = 0;
+
+  for (const file of SOURCES) {
+    const rel = relative(file);
+    if (!COLD_TIER.includes(rel)) continue;
+    checked += 1;
+
+    for (const spec of importSpecifiers(read(file))) {
+      assert.equal(
+        spec.startsWith('y-protocols/awareness'),
+        false,
+        `${rel} imports ${spec}. A cold room carries no Awareness, and I27's failure `
+        + 'mode is a write that succeeds silently — so the rule is that this file '
+        + 'cannot name the protocol at all.',
+      );
+      if (!spec.startsWith('.')) continue;
+
+      const target = relative(resolve(dirname(file), spec));
+      const base = target.replace(/^.*\//, '').replace(/\.ts$/, '');
+      assert.equal(
+        base.endsWith('Port'),
+        false,
+        `${rel} imports ${spec}. A port is how this plugin reaches a disk, a vault or `
+        + 'a socket, and the cold tier reaches none of the three.',
+      );
+      const why = COLD_TIER_FORBIDDEN[base];
+      assert.equal(
+        why,
+        undefined,
+        `${rel} imports ${spec}: ${why ?? ''}`,
+      );
+    }
+  }
+
+  // A rule whose files have all been renamed away is a rule that passes forever.
+  assert.ok(checked >= 1, `the cold-tier rule matched ${checked} of ${COLD_TIER.length} files`);
+});
+
+test('the ledger imports yjs and nothing else', () => {
+  // The stronger claim, and it is only makeable about this one file. `RoomLedger`
+  // is bytes and integers: no port, no protocol, no clock, no node builtin, and no
+  // module of ours. That is what lets the differential harness treat it as a pure
+  // function of the frames it was handed, and what makes "it lost a byte" a thing
+  // a test can decide on its own rather than a claim about a running system.
+  const rel = 'src/sync/RoomLedger.ts';
+  assert.ok(new Set(SOURCES.map(relative)).has(rel), `the guard must scan ${rel}`);
+  assert.deepEqual(
+    [...new Set(importSpecifiers(read(join(REPO_ROOT, rel))))].sort(),
+    ['yjs'],
+    `${rel} must import yjs and nothing else`,
+  );
+});
