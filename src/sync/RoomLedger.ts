@@ -37,6 +37,13 @@
 // answering a Step1 from a fresh document instead of from the constant is a test
 // failure rather than a review question.
 //
+// ⚠ AND IT IS BUILT FOR COLD ROOMS ONLY. Building one for a room that already HAS
+// a document is not a second copy of the truth — it is destroyed in the call — but
+// it is a full hydrate-and-encode of that room's whole history on the UI thread,
+// which is what a keystroke would be waiting on. `setDocHold` is how the file is
+// told, `scratchDocs` is how a test reads how often it happened, and the
+// measurement is in `setDocHold`'s own comment.
+//
 // WHAT THE LEDGER IS NOT (I25). It is a cache. Losing it costs a re-download and
 // may downgrade an offline merge from operation-level to text-level; it may never
 // cost a byte, because the `.md` file is the backstop. Nothing here is evidence
@@ -85,6 +92,19 @@ export interface LedgerRoomCensus {
   readonly compactions: number;
   /** Compactions attempted that did not shrink, and were therefore discarded. */
   readonly compactionsVain: number;
+  /**
+   * Transient documents `compactIfDue` built for this room — THE cost of the cold
+   * schedule, and the number that says whether a room paid it while it was HOT.
+   *
+   * ⚠ IT IS THE INSTRUMENT ITEM 1 DID NOT HAVE. A hot room compacting from a
+   * scratch document is a fold plus a full hydrate-and-encode on the UI thread
+   * (measured 9-63 ms on a 350 KB-1.4 MB fragmented row), and it was invisible to
+   * two review lenses and to 1,179 tests because every counter here says what the
+   * BYTES did and none of them said what the CALL cost. This one names the
+   * expensive line itself, so "a keystroke built a document" is a value a test
+   * reads rather than a duration it has to race.
+   */
+  readonly scratchDocs: number;
   /** Reconciles where the document and the bytes disagreed and were unioned. */
   readonly divergences: number;
   /** Reconciles where the document refused to encode and only the fold happened. */
@@ -111,6 +131,7 @@ export interface LedgerCensus {
   readonly malformed: number;
   readonly compactions: number;
   readonly compactionsVain: number;
+  readonly scratchDocs: number;
   readonly divergences: number;
   readonly evictFallbacks: number;
   readonly answersRefused: number;
@@ -145,12 +166,15 @@ interface Row {
   malformed: number;
   compactions: number;
   compactionsVain: number;
+  scratchDocs: number;
   divergences: number;
   evictFallbacks: number;
   answersRefused: number;
   resets: number;
   lastCompactedBytes: number;
   framesAtLastCompaction: number;
+  /** A hydrated document is holding this room. See `setDocHold`. */
+  docHold: boolean;
 }
 
 function newRow(): Row {
@@ -163,12 +187,14 @@ function newRow(): Row {
     malformed: 0,
     compactions: 0,
     compactionsVain: 0,
+    scratchDocs: 0,
     divergences: 0,
     evictFallbacks: 0,
     answersRefused: 0,
     resets: 0,
     lastCompactedBytes: 0,
     framesAtLastCompaction: 0,
+    docHold: false,
   };
 }
 
@@ -261,6 +287,54 @@ export class RoomLedger {
       }
     }
     this.compactIfDue(room);
+  }
+
+  /**
+   * A hydrated document is holding this room, or has given it back. THE one thing
+   * the cold tier is told about the hot one, and it is a boolean and not a `Y.Doc`.
+   *
+   * ⚠ WHILE IT IS HELD THIS FILE BUILDS NO TRANSIENT DOCUMENT FOR THE ROOM, and
+   * that is the whole of it. `compactIfDue` exists because a room with no document
+   * cannot be compacted any other way; a room that HAS one is compacted by
+   * `reconcileFromDoc` at eviction. Running the cold schedule as well meant a hot
+   * room paid a fold PLUS a hydrate-and-encode of its whole history on the thread
+   * the keystroke is waiting on, every `compactFrames` frames — its own keystrokes
+   * or a peer's — and paid it again at `attach` and a third time inside
+   * `reconcileFromDoc`'s own fold.
+   *
+   * Measured against master as the control (no ledger in the loop), on fragmented
+   * histories, 5,000 keystrokes on one held note:
+   *
+   *      row      worst keystroke      total typing      hot compactions
+   *   365 KB   51.9 ms -> 22.5 ms   432 ms -> 180 ms   10, of which 10 vain
+   *   713 KB   88.7 ms -> 28.4 ms   683 ms -> 239 ms   10, of which  9 vain
+   *  1417 KB  238.1 ms -> 76.0 ms  1407 ms -> 479 ms   10, of which 10 vain
+   *
+   * The row after eviction is byte-identical either way, which is what "vain"
+   * means here: those compactions cost 46-160 ms each and changed nothing.
+   *
+   * ⚠ A RECORDED DEVIATION FROM THE PLAN, AND THE MEASUREMENT IS WHY. Q4 and the
+   * I26 risk row both say hot rooms "compact from their own doc (0.04 ms, no
+   * transient doc)" — pass the live document in rather than skip. That figure does
+   * not survive a fragmented history: one `reconcileFromDoc` on the held document
+   * costs 30 ms at 365 KB and 156 ms at 1.4 MB, because encoding a fragmented
+   * document and taking two state vectors over a megabyte-scale blob is not free.
+   * It would have replaced a 46-160 ms transient build with a 30-156 ms encode on
+   * the same thread, at the same frequency. Skipping is the shape that deletes
+   * rather than moves, and eviction compacts the room anyway.
+   *
+   * ⚠ AND THE ROW IS A JOURNAL WHILE IT IS HELD, NOT A LIABILITY. It keeps growing
+   * — `append` still records every frame, which is what makes a lost frame
+   * unrepresentable (`LiveRoom` (a)) — and the eviction reconcile collapses it in
+   * one step. What is deferred is the SCHEDULE, not the recording, and the
+   * deferral does not compound: closing a note after 5,000 keystrokes cost 12-44 ms
+   * against 17-39 ms for the same note closed after 600.
+   *
+   * A room this ledger has never held is not created just to say the hold is off.
+   */
+  setDocHold(room: string, held: boolean): void {
+    const row = held ? this.rowFor(room) : this.rows.get(room);
+    if (row !== undefined) row.docHold = held;
   }
 
   /**
@@ -430,10 +504,15 @@ export class RoomLedger {
    * the compaction there would grow the very number it is scheduled to shrink, and
    * then schedule itself again forever. Both triggers are re-armed from the size
    * the row kept, so the room is left alone until it genuinely moves.
+   *
+   * ⚠ AND IT IS THE COLD SCHEDULE ONLY. A room a document is holding returns here
+   * at once: see `setDocHold` for the measurement, and `reconcileFromDoc` for what
+   * compacts it instead.
    */
   compactIfDue(room: string): boolean {
     const row = this.rows.get(room);
     if (row === undefined) return false;
+    if (row.docHold) return false;
 
     const byFrames = row.frames - row.framesAtLastCompaction >= this.compactFrames;
     const bySize = row.lastCompactedBytes > 0
@@ -443,6 +522,7 @@ export class RoomLedger {
     // The file's ONE transient document (see the header): built from the ledger's
     // own bytes, connected to nothing, destroyed in this call, one at a time.
     const scratch = new Y.Doc();
+    row.scratchDocs += 1;
     let compacted: Uint8Array;
     try {
       Y.applyUpdate(scratch, row.bytes);
@@ -479,6 +559,7 @@ export class RoomLedger {
       malformed: row.malformed,
       compactions: row.compactions,
       compactionsVain: row.compactionsVain,
+      scratchDocs: row.scratchDocs,
       divergences: row.divergences,
       evictFallbacks: row.evictFallbacks,
       answersRefused: row.answersRefused,
@@ -509,6 +590,7 @@ export class RoomLedger {
     let malformed = 0;
     let compactions = 0;
     let compactionsVain = 0;
+    let scratchDocs = 0;
     let divergences = 0;
     let evictFallbacks = 0;
     let answersRefused = 0;
@@ -523,6 +605,7 @@ export class RoomLedger {
       malformed += row.malformed;
       compactions += row.compactions;
       compactionsVain += row.compactionsVain;
+      scratchDocs += row.scratchDocs;
       divergences += row.divergences;
       evictFallbacks += row.evictFallbacks;
       answersRefused += row.answersRefused;
@@ -540,6 +623,7 @@ export class RoomLedger {
       malformed,
       compactions,
       compactionsVain,
+      scratchDocs,
       divergences,
       evictFallbacks,
       answersRefused,

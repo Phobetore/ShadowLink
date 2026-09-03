@@ -1155,3 +1155,185 @@ test('a cold room says nothing when the link probes, and a hot one answers', () 
     b.destroy();
   }
 });
+
+// ================================================================ I26 — the hot path
+
+/**
+ * ⚠ THE LENS THIS UNIT DID NOT HAVE. Every counter in this build says what the
+ * BYTES did — frames, folded, malformed, compactions — and none of them said what
+ * a CALL cost. So a hot room paying a full hydrate-and-encode of its own history
+ * on the UI thread every `compactFrames` frames was invisible to two review lenses
+ * and to 1,179 passing tests: nothing was wrong with any byte, and nothing measured
+ * how long a keystroke takes.
+ *
+ * The two cases below are the two halves of that lens, and they are deliberately
+ * different KINDS of instrument:
+ *
+ *  * `scratchDocs` is DETERMINISTIC and names the expensive line itself. It is the
+ *    assertion that holds the invariant, and it cannot flake.
+ *  * the budget case is a CLOCK, and it is there for the next regression that makes
+ *    a keystroke slow WITHOUT building a document — which the counter would not
+ *    see. It is self-calibrating: the same room, the same keystrokes, measured with
+ *    the compaction schedule armed and with it out of reach, so the machine cancels.
+ */
+
+/** Deterministic PRNG, so a fragmented history is the same one every run. */
+function seededRandom(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+/**
+ * A FRAGMENTED history, merged the way `fold` merges one: a bulk body, then
+ * scattered single-character inserts and deletes, each its own frame.
+ *
+ * ⚠ FRAGMENTED, NOT MERELY BIG, AND THE DIFFERENCE IS THE WHOLE POINT.
+ * `Y.mergeUpdates` does not garbage-collect, so a blob built this way keeps every
+ * split item and costs what a real room's row costs between compactions. A history
+ * of the same LENGTH built by appending at the end compacts to almost nothing and
+ * would make both cases below pass whatever the code did.
+ */
+function fragmentedHistory(ops: number, seed: number): Uint8Array {
+  const doc = new Y.Doc();
+  try {
+    const random = seededRandom(seed);
+    const text = doc.getText('content');
+    let batch: Uint8Array[] = [];
+    doc.on('update', (update: Uint8Array) => { batch.push(update); });
+
+    text.insert(0, 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(20));
+    let merged = Y.mergeUpdates(batch);
+    batch = [];
+    for (let n = 0; n < ops; n++) {
+      const length = text.length;
+      const at = Math.floor(random() * Math.max(1, length));
+      if (random() < 0.42 && length > 200) text.delete(Math.min(at, length - 1), 1);
+      else text.insert(Math.min(at, length), String.fromCharCode(97 + Math.floor(random() * 26)));
+      if (batch.length >= 1_000) { merged = Y.mergeUpdates([merged, ...batch]); batch = []; }
+    }
+    return Y.mergeUpdates([merged, ...batch]);
+  } finally {
+    doc.destroy();
+  }
+}
+
+test('I26: a room a document is holding builds no transient document, for its own frames or a peer\'s', () => {
+  // Small thresholds so I26's frame trigger is reachable inside a test; the shipped
+  // 500 is `LEDGER_COMPACT_FRAMES` and the boundary is the same boundary.
+  const rows = new RoomLedger({ compactFrames: 20, compactRatio: 4, foldPendingMax: 20 });
+  const b = bench({}, rows);
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+
+    // Well past the frame trigger, from BOTH directions — the review's phrase was
+    // "its own keystrokes or a peer's", and the append that schedules a compaction
+    // is the same append on either path.
+    const mine = hot.doc.getText('content');
+    for (let i = 0; i < 120; i++) mine.insert(mine.length, 'x');
+    const peer = b.mux.doc(ROOM).getText('content');
+    for (let i = 0; i < 120; i++) peer.insert(peer.length, 'y');
+
+    const row = rows.room(ROOM)!;
+    assert.ok(
+      row.frames > 20 * 4,
+      `the room never reached the trigger at all: ${row.frames} frames against a threshold of 20`,
+    );
+    assert.equal(
+      row.scratchDocs, 0,
+      'a room with a document built a transient document to compact from — a fold plus a '
+      + 'hydrate-and-encode of the whole history, on the thread the keystroke is waiting on',
+    );
+
+    // The eviction reconcile IS the compaction, and it needs no second document.
+    hot.drop();
+    const evicted = rows.room(ROOM)!;
+    assert.equal(evicted.scratchDocs, 0, 'the eviction built one as well');
+    assert.ok(
+      evicted.compactions + evicted.compactionsVain > 0,
+      'nothing compacted the room at eviction either, so the schedule was not deferred but lost',
+    );
+
+    // ⚠ AND THE COLD SCHEDULE IS UNTOUCHED, which is what makes this a deferral
+    // rather than a deletion. The same frame stream on the same room, now with no
+    // document holding it, does build them.
+    for (let i = 0; i < 120; i++) peer.insert(peer.length, 'z');
+    assert.ok(
+      rows.room(ROOM)!.scratchDocs > 0,
+      'a COLD room stopped compacting: I26 has no other way to reach a room with no document',
+    );
+  } finally {
+    b.destroy();
+  }
+});
+
+test('I26: a keystroke on a hot room costs the same whether or not a compaction was due', () => {
+  // ⚠ SELF-CALIBRATING, BECAUSE AN ABSOLUTE MILLISECOND BUDGET IS A FLAKE ON
+  // SOMEBODY ELSE'S MACHINE. Both arms are the same room typing the same keystrokes
+  // over the same fragmented row; the only difference is whether `compactFrames` is
+  // close enough to fire. The fold, the document, the socket and the garbage
+  // collector are in both, so what the ratio measures is the compaction and nothing
+  // else.
+  //
+  // Measured at 24,000 ops (~240 KB): with the hot path skipping the schedule the
+  // ratio sits near 1.0; with it compacting from a transient document it sits at
+  // 1.8-3.1, and this case caught it at 2.86. The ceiling is 2.0.
+  //
+  // ⚠ THE STATISTIC IS THE MINIMUM OF FIVE AND THAT IS NOT FUSSINESS. `node --test`
+  // runs the suite's files concurrently, so any single sample can be inflated by
+  // another file's work landing on this core — and an inflated sample on ONE arm is
+  // a ratio that means nothing. A timing sample is only ever too HIGH, never too
+  // low, so the minimum is the estimate that converges; at three rounds this case
+  // failed roughly one full-suite run in two, and the ceiling was doing the work a
+  // better estimator should. Do not lower the round count to make the file faster.
+  const history = fragmentedHistory(24_000, 12_345);
+  assert.ok(
+    history.byteLength > 100 * 1024,
+    `the fragmented history is only ${history.byteLength} B — too small to time anything`,
+  );
+
+  /** One arm: seed the row, hydrate, type, and report what the typing cost. */
+  const arm = (compactFrames: number): { ms: number; scratchDocs: number } => {
+    const rows = new RoomLedger({ compactFrames, compactRatio: 4, foldPendingMax: 100 });
+    rows.append(ROOM, history);
+    rows.fold(ROOM);
+    const b = bench({}, rows);
+    try {
+      const hot = b.hydrate(b.roster.ensure(ROOM));
+      const text = hot.doc.getText('content');
+      const random = seededRandom(777);
+      const started = performance.now();
+      for (let i = 0; i < 300; i++) {
+        text.insert(Math.min(text.length, Math.floor(random() * text.length)), 'x');
+      }
+      const ms = performance.now() - started;
+      const scratchDocs = rows.room(ROOM)!.scratchDocs;
+      hot.drop();
+      return { ms, scratchDocs };
+    } finally {
+      b.destroy();
+    }
+  };
+
+  // Alternated, so a slow patch on the machine cannot land on one arm only.
+  let idle = Infinity;
+  let armed = Infinity;
+  let scratchDocs = 0;
+  for (let round = 0; round < 5; round++) {
+    idle = Math.min(idle, arm(Number.MAX_SAFE_INTEGER).ms);
+    const hot = arm(100);
+    armed = Math.min(armed, hot.ms);
+    scratchDocs += hot.scratchDocs;
+  }
+
+  assert.equal(
+    scratchDocs, 0,
+    'the armed arm built a transient document, so the ratio below is measuring the defect',
+  );
+  assert.ok(
+    armed <= idle * 2.0,
+    `typing cost ${armed.toFixed(1)} ms with the compaction schedule armed against `
+    + `${idle.toFixed(1)} ms with it out of reach (ratio ${(armed / idle).toFixed(2)}, ceiling 2.00). `
+    + 'A hot room is paying for a schedule that belongs to rooms with no document.',
+  );
+});

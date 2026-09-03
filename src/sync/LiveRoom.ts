@@ -428,10 +428,20 @@ export class LiveRoom {
       throw new Error(`LiveRoom: ${this.room} is already subscribed and hydrated on this link`);
     }
 
+    // ⚠ THE HOLD IS TAKEN BEFORE THE FOLD, AND THE FOLD IS WHY. `fold` ends in
+    // `compactIfDue`, so without this line OPENING a note built a transient
+    // document from the row and encoded it — one statement before handing the same
+    // bytes to a real document that gets encoded again at eviction. From here
+    // until `detach` the row is a journal and the DOCUMENT is what compacts it.
+    this.ledger.setDocHold(this.room, true);
     this.ledger.fold(this.room);
     try {
       Y.applyUpdate(doc, this.ledger.bytes(this.room), HYDRATE);
     } catch (err) {
+      // Nothing is holding this room after all: the hold is given back on the way
+      // out, or a row whose bytes no document will ever accept would also never be
+      // compacted again.
+      this.ledger.setDocHold(this.room, false);
       this.ledger.resetToEmpty(this.room);
       this.coldSyncedOnThisConnection = false;
       this.hydrateFailed += 1;
@@ -469,6 +479,13 @@ export class LiveRoom {
    * properties of the CONNECTION, not of the tier; carrying the hot ack's open
    * questions into the cold count is exactly what seeds the next `attach`
    * correctly.
+   *
+   * ⚠ AND THE HOLD IS GIVEN BACK AFTER THE RECONCILE, NOT BEFORE. `reconcileFromDoc`
+   * folds first, and a fold on a released row ends in `compactIfDue` — which would
+   * build a transient document from the bytes one statement before this encodes the
+   * real one, the eviction half of item 1's double cost. Released afterwards, the
+   * room is cold from the instant it is genuinely cold and the cold schedule
+   * re-arms on the next frame it actually receives.
    */
   detach(): void {
     const tier = this.tier;
@@ -478,6 +495,7 @@ export class LiveRoom {
     if (doc !== null) doc.off('update', this.onLocalUpdate);
     if (tier !== null) tier.destroy();
     if (doc !== null) this.ledger.reconcileFromDoc(this.room, doc);
+    this.ledger.setDocHold(this.room, false);
     if (tier !== null) this.evicts += 1;
   }
 
