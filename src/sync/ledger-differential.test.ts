@@ -893,6 +893,29 @@ test('every frame is folded, pending or malformed — never merely gone', () => 
   assert.equal(census.malformed, 6, 'the malformed frames were not all found');
   assert.equal(census.rooms, 20);
 
+  // ⚠ THE BRANCH THAT MUST STAY UNREACHABLE, ASSERTED WHERE IT WOULD FIRST BE
+  // REACHED. `compactIfDue` hydrates the row's own bytes into a scratch document,
+  // and this harness is the only thing in the build that drives that line over
+  // thousands of generated histories including deliberately malformed frames. The
+  // induction says it cannot throw — `bytes` advances only through a merge that
+  // SUCCEEDED — and the counter is what turns "cannot" into a value rather than an
+  // argument. A non-zero here means the induction is wrong and the two APIs have
+  // diverged, which is exactly what this file exists to notice.
+  assert.equal(
+    census.compactionsFailed, 0,
+    'a scratch document refused the row\'s own bytes: the merge and `Y.Doc` disagree '
+    + 'about what is well-formed, which is the premise every path here rests on',
+  );
+  // Every transient document built ends in exactly one accounted outcome. It is an
+  // inequality and not an equality because `reconcileFromDoc` reaches the same two
+  // counters from the HOT side without building anything — which is the whole of
+  // why a room with a document needs no transient one.
+  assert.ok(
+    census.scratchDocs <= census.compactions + census.compactionsVain + census.compactionsFailed,
+    'a transient document was built for a compaction that was neither taken, nor counted '
+    + 'vain, nor counted failed',
+  );
+
   // And the shipped heap number is a sum of what is actually held.
   let sum = 0;
   for (const name of ledger.roomNames()) {

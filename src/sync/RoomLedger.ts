@@ -105,6 +105,15 @@ export interface LedgerRoomCensus {
    * reads rather than a duration it has to race.
    */
   readonly scratchDocs: number;
+  /**
+   * Compactions whose scratch document refused the row's own bytes. Must stay 0.
+   *
+   * Unreachable by the induction in `fold` and cross-checked on every history the
+   * differential harness generates: `bytes` only ever advances through a merge
+   * that succeeded, so a document cannot refuse it. Counted rather than thrown
+   * because the alternative was a throw out of `append` — see `compactIfDue`.
+   */
+  readonly compactionsFailed: number;
   /** Reconciles where the document and the bytes disagreed and were unioned. */
   readonly divergences: number;
   /** Reconciles where the document refused to encode and only the fold happened. */
@@ -132,6 +141,7 @@ export interface LedgerCensus {
   readonly compactions: number;
   readonly compactionsVain: number;
   readonly scratchDocs: number;
+  readonly compactionsFailed: number;
   readonly divergences: number;
   readonly evictFallbacks: number;
   readonly answersRefused: number;
@@ -167,6 +177,7 @@ interface Row {
   compactions: number;
   compactionsVain: number;
   scratchDocs: number;
+  compactionsFailed: number;
   divergences: number;
   evictFallbacks: number;
   answersRefused: number;
@@ -188,6 +199,7 @@ function newRow(): Row {
     compactions: 0,
     compactionsVain: 0,
     scratchDocs: 0,
+    compactionsFailed: 0,
     divergences: 0,
     evictFallbacks: 0,
     answersRefused: 0,
@@ -527,6 +539,26 @@ export class RoomLedger {
     try {
       Y.applyUpdate(scratch, row.bytes);
       compacted = Y.encodeStateAsUpdate(scratch);
+    } catch {
+      // ⚠ THE THROW THE PLAN'S "A SWAP THAT THROWS, EXHAUSTIVELY" MISSED, and it
+      // is caught HERE because this is where the scratch document is built. Both
+      // call sites are unaccounted without it: inside `append` this runs ABOVE the
+      // delegation, so a throw takes the frame's whole destination with it and the
+      // document misses it until the next hydrate; inside `attach` step 1 it is
+      // OUTSIDE that method's catch, so nothing counts it, `hydrateFailed` stays 0
+      // — and the throw is deterministic on the same bytes, so the room could not
+      // be opened again for the rest of the session.
+      //
+      // Unreachable on the pinned yjs and the differential harness cross-checks it
+      // on every history it generates: `bytes` advances only through a merge that
+      // SUCCEEDED, so a document cannot refuse what is in the row. If it happened
+      // anyway the bytes are KEPT — a compaction is an optimisation and never
+      // evidence (I25) — and the frame baseline moves on, because the same bytes
+      // throw the same way and retrying on the very next frame is a storm rather
+      // than a recovery.
+      row.compactionsFailed += 1;
+      row.framesAtLastCompaction = row.frames;
+      return false;
     } finally {
       scratch.destroy();
     }
@@ -560,6 +592,7 @@ export class RoomLedger {
       compactions: row.compactions,
       compactionsVain: row.compactionsVain,
       scratchDocs: row.scratchDocs,
+      compactionsFailed: row.compactionsFailed,
       divergences: row.divergences,
       evictFallbacks: row.evictFallbacks,
       answersRefused: row.answersRefused,
@@ -591,6 +624,7 @@ export class RoomLedger {
     let compactions = 0;
     let compactionsVain = 0;
     let scratchDocs = 0;
+    let compactionsFailed = 0;
     let divergences = 0;
     let evictFallbacks = 0;
     let answersRefused = 0;
@@ -606,6 +640,7 @@ export class RoomLedger {
       compactions += row.compactions;
       compactionsVain += row.compactionsVain;
       scratchDocs += row.scratchDocs;
+      compactionsFailed += row.compactionsFailed;
       divergences += row.divergences;
       evictFallbacks += row.evictFallbacks;
       answersRefused += row.answersRefused;
@@ -624,6 +659,7 @@ export class RoomLedger {
       compactions,
       compactionsVain,
       scratchDocs,
+      compactionsFailed,
       divergences,
       evictFallbacks,
       answersRefused,
