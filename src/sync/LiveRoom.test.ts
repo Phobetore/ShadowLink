@@ -1068,6 +1068,70 @@ test('attach and detach contain no await, no timer and no unsubscribe', () => {
   }
 });
 
+/**
+ * `MuxRoom.onPayload` reaches its socket view on every path that got past the
+ * destroyed guard — so the ack sees a frame the document handler could not finish.
+ *
+ * ⚠ WHY A SOURCE RULE, AND WHY THE PROPERTY IS STILL WORTH PINNING. The two counts
+ * that must agree about what this wire is carrying are `LiveRoom`'s
+ * `outstandingStep1s` and `ProviderAck`'s `unanswered`. Both parse the same raw
+ * payload; neither consults the other; and the ONLY thing that could ever have
+ * separated them was a path through `onPayload` that reached one and not the
+ * other. A `return` in the catch was that path: the owner retired its question
+ * above the delegation and the ack never saw the frame, leaving the owner one
+ * LOWER — the number the next `attach` seeds the next ack from, and I17 calls a
+ * seed too low permanent content loss rather than a retry.
+ *
+ * No frame can demonstrate it. On y-protocols 1.0.6 `readSyncStep2` swallows its
+ * own errors, so the only payloads that throw out of `readSyncMessage` are ones
+ * `LiveRoom` retires nothing for — the divergence has no witness, which is exactly
+ * the condition under which a behaviour test proves nothing and a rule about the
+ * shape proves the thing. It also survives a y-protocols that stops swallowing.
+ *
+ * The rule is "exactly one return", not "no return in the catch", because the
+ * property is about every path and not about the one that happened to be wrong.
+ */
+test('MuxRoom.onPayload has one early return, and every other path reaches the view', () => {
+  const source = readFileSync(fileURLToPath(new URL('./MuxRoom.ts', import.meta.url)), 'utf8');
+  const start = source.indexOf('\n  onPayload(');
+  assert.ok(start > 0, 'MuxRoom no longer declares onPayload');
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  let end = open;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  const body = source.slice(open, end + 1);
+  assert.ok(body.length > 200, 'onPayload\'s body was not found');
+
+  // The comments in this method DISCUSS the return that used to be here, so the
+  // rule has to read the code and not the prose about it.
+  const code = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const returns = code.match(/\breturn\b/g) ?? [];
+  assert.equal(
+    returns.length, 1,
+    `onPayload has ${returns.length} returns. Only the destroyed guard may leave early: `
+    + 'any other one skips `view.deliver`, and a frame the ack never saw is a question '
+    + 'the ack still believes is outstanding while its owner has already retired it.',
+  );
+
+  const guard = code.indexOf('if (this.destroyed) return;');
+  const tried = code.indexOf('try {');
+  const caught = code.indexOf('} catch {');
+  const delivered = code.indexOf('this.view?.deliver(payload);');
+  assert.ok(guard > 0 && guard < tried, 'the one return is not the destroyed guard');
+  assert.ok(caught > 0, 'onPayload no longer contains the catch this rule is about');
+  assert.ok(
+    delivered > caught,
+    'the view is no longer delivered to after the catch, so a payload the handler could '
+    + 'not finish reaches the document\'s half of the wire and not the ack\'s',
+  );
+});
+
 test('the cold tier is reachable, from exactly the files that own it', () => {
   // The inverse of the claim `ledger-differential.test.ts` carried while the ledger
   // was unreachable: it is wired in now, and this says through what. A consumer
@@ -1336,4 +1400,71 @@ test('I26: a keystroke on a hot room costs the same whether or not a compaction 
     + `${idle.toFixed(1)} ms with it out of reach (ratio ${(armed / idle).toFixed(2)}, ceiling 2.00). `
     + 'A hot room is paying for a schedule that belongs to rooms with no document.',
   );
+});
+
+// ================================================================ the two counters
+
+/** A SyncStep2 carrying a body of this case's choosing — including an unusable one. */
+function step2WithBody(body: Uint8Array): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  encoding.writeVarUint(enc, 1);
+  encoding.writeVarUint8Array(enc, body);
+  return encoding.toUint8Array(enc);
+}
+
+test('a SyncStep2 the document refuses still retires the question at the ack', async () => {
+  // ⚠ THE TWO COUNTS ARE DECIDED BY THE SAME BYTES AND NEITHER TRUSTS THE OTHER.
+  // `LiveRoom.onPayload` retires its own question from its own parse, above the
+  // delegation; `ProviderAck` retires its own from `isSyncStep2` on the raw frame,
+  // which reads the two TAGS and never the body. This case pins that reading: a
+  // Step2 is the server's answer to a question whether or not the answer's payload
+  // turns out to be usable, so the question is retired and the bytes are refused
+  // separately, on the ledger's row, where the merge is paid anyway.
+  //
+  // ⚠ AND IT DOES NOT REACH `MuxRoom`'s CATCH, which is worth saying because the
+  // review that asked for this expected it to. On the pinned y-protocols 1.0.6,
+  // `readSyncStep2` wraps its own `applyUpdate` in a try/catch (sync.js:81-86), so
+  // a Step2 body the document refuses NEVER throws out of `readSyncMessage`. The
+  // only throwing branches are a Step1 with an undecodable state vector and an
+  // unknown sub-tag, and `LiveRoom.parse` retires nothing for either. The
+  // divergence that catch used to allow is therefore unconstructible from a frame,
+  // and it is pinned by a source rule below rather than by a case here.
+  //
+  // The frame is INJECTED rather than sent, because a well-formed server does not
+  // send one; `assertConserved`'s own note is why a case that does this must not
+  // then ask the wire for agreement.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+
+    // From here the server reads nothing, so the ONLY thing that can confirm the
+    // flush below is the frame this case injects.
+    b.mux.hold(ROOM);
+    const flush = hot.tier.flush(2_000);
+    const state = watch(flush);
+    await tick();
+    assert.equal(state.done, false, 'a flush confirmed against a server that has read nothing');
+
+    const before = b.ledger.room(ROOM)?.malformed ?? 0;
+    live.onPayload(step2WithBody(new Uint8Array([0, 2, 9, 9, 9])));
+
+    // The body really is unusable — otherwise everything below passes vacuously.
+    b.ledger.fold(ROOM);
+    assert.equal(
+      b.ledger.room(ROOM)!.malformed, before + 1,
+      'the injected body was a VALID update, so this case proves nothing about a refused one',
+    );
+    assert.equal(live.outstanding, 0, 'the owner did not retire its own question');
+
+    assert.equal(
+      await flush, true,
+      'a SyncStep2 the document could not read never reached the ack, so the ack and its owner '
+      + 'now disagree about what this wire is carrying',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
 });

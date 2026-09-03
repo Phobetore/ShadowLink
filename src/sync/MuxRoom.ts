@@ -472,9 +472,11 @@ export class MuxRoom {
         });
       }
     } catch {
-      // A payload that does not decode is dropped, never guessed at, and never
-      // fatal: the link is carrying other rooms.
-      return;
+      // A payload the handler could not finish is dropped, never guessed at, and
+      // never fatal: the link is carrying other rooms. The REPLY is abandoned with
+      // it — whatever the encoder holds was written for a message that did not
+      // complete — but the frame itself still reaches the observers below.
+      wrote = false;
     }
     if (wrote && encoding.length(reply) > 1) this.write(encoding.toUint8Array(reply));
 
@@ -483,6 +485,27 @@ export class MuxRoom {
     // its listener afterwards, so the ack counts a SyncStep2 that has already
     // been applied. A count that ran first would confirm a flush one tick before
     // the bytes it is confirming had landed.
+    //
+    // ⚠ AND ON EVERY PATH, INCLUDING THE THROW ABOVE. This used to `return` out of
+    // the catch, and that made the ack's count and its OWNER's disagree. Both are
+    // decided by the same bytes and neither trusts the other: `LiveRoom.onPayload`
+    // retires its own question from its own parse, ABOVE the delegation, and
+    // `ProviderAck.onMessage` retires its own from `isSyncStep2` on the raw frame.
+    // A SyncStep2 whose body `readSyncMessage` refused therefore decremented the
+    // owner and not the ack, leaving the owner's count LOWER — the unsafe end,
+    // because it is the number the next `attach` seeds the next ack from, and a
+    // seed too low confirms a flush with somebody else's reply (I17: permanent
+    // content loss, not a retry).
+    //
+    // Delivering unconditionally is also what a real socket does, which is the
+    // reason to prefer it over teaching `LiveRoom` to decrement only what this
+    // tier accepted: `ProviderAck` listens through its own `addEventListener`, so
+    // on a genuine `WebSocket` a throw inside y-websocket's handler never stops
+    // the ack's listener from seeing the message. `RoomSocketView` is emulating
+    // that socket; the early return was the emulation diverging from it. With it
+    // gone the two counts are pure functions of the same payload with no branch
+    // between them, so a disagreement is unconstructible rather than merely
+    // unreached.
     this.view?.deliver(payload);
   }
 
