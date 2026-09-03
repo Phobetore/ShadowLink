@@ -929,6 +929,55 @@ test('every frame is folded, pending or malformed — never merely gone', () => 
   oracle.destroy();
 });
 
+test('a compaction attempt leaves BOTH of I26\'s triggers armed from the size the row kept', () => {
+  // ⚠ THE INVARIANT ONE BRANCH BROKE, PINNED WHERE EVERY BRANCH PASSES THROUGH IT.
+  // `framesAtLastCompaction` re-arms itself the instant the frame trigger fires, so a
+  // branch that advanced only that one still read as quiet from every counter this
+  // file had. `lastCompactedBytes` has nothing to re-arm it but the attempt, and
+  // `bytes > ratio x lastCompactedBytes` is strict and PERMANENT once true: leave the
+  // baseline behind and the row rebuilds and discards a scratch document on every
+  // fold thereafter — and `fold` is reached from `bytes()`, `stateVector()` and
+  // `answerStep1()` as well as from `append`, so on a cold room that is a full
+  // hydrate-and-encode per peer Step1 answered.
+  //
+  // A frame can reach the vain branch and the real one. It cannot reach the refused
+  // one — the induction above says a document cannot refuse bytes the merge accepted
+  // — so that branch is measured with an injected refusal instead. This is the half a
+  // generated history drives, and it is the half that would have caught the defect.
+  //
+  // Only the SIZE baseline is asserted, because it is the only one of the two the
+  // census carries and because it is the one nothing else re-arms. The frame baseline
+  // is pinned from the other side, by the size-trigger case above: a row that kept
+  // firing on frames it had already compacted against would fire inside the ratio
+  // there and fail it.
+  const ratio = 4;
+  const ledger = new RoomLedger({ compactFrames: 30, compactRatio: ratio, foldPendingMax: 8 });
+  let attempts = 0;
+
+  for (let seed = 1; seed <= 20; seed++) {
+    const name = room(seed);
+    const h = history(seed, 120);
+    let seen = 0;
+    for (const frame of h.frames) {
+      ledger.append(name, frame);
+      const row = ledger.room(name)!;
+      const now = row.compactions + row.compactionsVain + row.compactionsFailed;
+      if (now === seen) continue;
+      seen = now;
+      attempts += 1;
+      assert.equal(
+        row.lastCompactedBytes, row.bytes,
+        `${name}: an attempt left the size trigger armed at ${row.lastCompactedBytes} B while `
+        + `the row is ${row.bytes} B. That predicate never stops being true, so every later `
+        + 'fold of this room rebuilds and discards a scratch document.',
+      );
+    }
+  }
+
+  assert.ok(attempts > 20, `only ${attempts} compaction attempts — the case proves nothing`);
+  ledger.destroy();
+});
+
 test(`the whole ledger agrees with ${ROOMS} documents, and reports its own bytes exactly`, () => {
   // The storm, at `SL_LEDGER_ROOMS` (250 by default; the DoD runs it at 2,000).
   // Every room is checked against its own document, because "2,000 rooms finished"

@@ -145,6 +145,17 @@ export interface LedgerCensus {
    * So: `rows` is what this file holds, `rooms` is what the ROSTER is subscribed
    * to, `rows - rooms` is what is retained for rooms that are gone, and the two
    * names can no longer be read as each other.
+   *
+   * ⚠ `rows - rooms` IS EXACT ONLY ONCE EVERY SUBSCRIBED ROOM HAS TAKEN A FRAME. A
+   * row is created by the first `append`, not by the subscription, so a room the
+   * roster holds and nothing has sent anything for has no row: the difference reads
+   * one LOW per such room, measured `rows 0, rooms 3, rows - rooms -3` for three
+   * subscribed rooms whose cold handshake had not yet been answered, climbing by one
+   * as each takes its first frame. That is not a rounding error at the scale this is
+   * being built for — U5's 2,000 cold rooms are
+   * mostly in exactly that state at startup, so the difference there is a large
+   * negative number and NOT a count of retained rooms. Anything that draws this as
+   * "retained" must say so against rooms that have received a frame.
    */
   readonly rows: number;
   /** THE shipped heap number: `Σ bytes.byteLength + Σ pendingBytes`, exact. */
@@ -280,13 +291,18 @@ export class RoomLedger {
    * whole batch drops into the isolation pass below, which finds the frames it
    * refuses one at a time and counts them.
    *
-   * What is NOT claimed is that nothing in here can ever throw. `compactIfDue`
-   * hydrates the row's bytes, and bytes the merge accepted but a document refuses
-   * would come out of here as an exception. That state is unreachable by the
-   * induction above and the differential harness cross-checks the two APIs on
-   * every history it generates; if it ever happened anyway it would be contained
-   * and COUNTED one level up, at the link's `handlerThrew`, rather than adding a
-   * catch here for a branch no test can reach.
+   * AND `compactIfDue` NO LONGER LEAVES ANYTHING FOR A CALLER TO CONTAIN. It
+   * hydrates the row's bytes into a scratch document, and bytes the merge accepted
+   * but a document refuses used to come out of here as an exception, to be counted
+   * one level up at the link's `handlerThrew`. That branch has its own catch now: it
+   * counts the refusal in `compactionsFailed`, keeps the bytes, and re-arms both
+   * triggers. The state is still unreachable by the induction above and the
+   * differential harness still cross-checks the two APIs on every history it
+   * generates — what changed is that unreachability is no longer the only thing
+   * between a refused hydrate and a frame with no accounted destination. The branch
+   * is still unreachable from a frame and so still has no case of its own; what it
+   * leaves behind is measured with an injected refusal, on both triggers, and the
+   * half of that invariant a frame CAN reach is pinned in the differential harness.
    */
   fold(room: string): void {
     const row = this.rows.get(room);
@@ -570,27 +586,57 @@ export class RoomLedger {
       // on every history it generates: `bytes` advances only through a merge that
       // SUCCEEDED, so a document cannot refuse what is in the row. If it happened
       // anyway the bytes are KEPT — a compaction is an optimisation and never
-      // evidence (I25) — and the frame baseline moves on, because the same bytes
-      // throw the same way and retrying on the very next frame is a storm rather
-      // than a recovery.
+      // evidence (I25) — and BOTH triggers are re-armed from the size the row kept,
+      // by the same call the vain branch below makes, because the same bytes throw
+      // the same way and retrying is a storm rather than a recovery.
+      //
+      // ⚠ RE-ARMING THE FRAME BASELINE ALONE IS NOT ENOUGH, AND THE DIFFERENCE IS
+      // MEASURED. Left where it was, `lastCompactedBytes` makes `bytes > ratio x
+      // lastCompactedBytes` a predicate that never stops being true: with an
+      // injected refusal at `foldPendingMax = 5`, 100 appended frames gave
+      // `compactionsFailed 14, scratchDocs 14` across the 20 folds — a scratch
+      // document built and refused on every fold past the ratio, for ever, against
+      // `scratchDocs 1` and no refusals unmutated. The frame trigger alone looks
+      // quiet because it re-arms itself here; the size trigger has nothing to re-arm
+      // it but this line. And `fold` is reached from `bytes()`, `stateVector()` and
+      // `answerStep1()` as well, so on a cold room that is a hydrate-and-encode of
+      // the whole row per peer Step1 answered — the storm this branch exists to
+      // prevent, moved rather than closed.
       row.compactionsFailed += 1;
-      row.framesAtLastCompaction = row.frames;
+      this.rearm(row);
       return false;
     } finally {
       scratch.destroy();
     }
 
-    row.framesAtLastCompaction = row.frames;
     if (compacted.byteLength >= row.bytes.byteLength) {
       row.compactionsVain += 1;
-      row.lastCompactedBytes = row.bytes.byteLength;
+      this.rearm(row);
       return false;
     }
 
     row.bytes = compacted;
     row.compactions += 1;
-    row.lastCompactedBytes = compacted.byteLength;
+    this.rearm(row);
     return true;
+  }
+
+  /**
+   * Both of I26's triggers, re-armed from the size the row KEPT and the frames it
+   * has now. Every branch of a compaction attempt ends here, whichever way it went.
+   *
+   * ⚠ THE TWO LINES ARE ONE FUNCTION BECAUSE ARMING ONE OF THEM IS A STORM. The
+   * frame trigger re-arms itself the moment it fires; the size trigger's predicate
+   * is `bytes > ratio x lastCompactedBytes`, which stays true for ever unless
+   * something moves the baseline — so a branch that advanced only the frame count
+   * left the row rebuilding and discarding a scratch document on every fold. That
+   * is measured in the catch above. A refusal, a vain attempt and a real compaction
+   * differ in what they did to the bytes and in nothing else, so they cannot differ
+   * in what they leave armed.
+   */
+  private rearm(row: Row): void {
+    row.framesAtLastCompaction = row.frames;
+    row.lastCompactedBytes = row.bytes.byteLength;
   }
 
   // ---------------------------------------------------------------- the census
