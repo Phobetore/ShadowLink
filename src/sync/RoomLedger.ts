@@ -44,6 +44,13 @@
 // told, `scratchDocs` is how a test reads how often it happened, and the
 // measurement is in `setDocHold`'s own comment.
 //
+// ⚠ A HELD ROOM IS STILL BOUNDED, AND IT IS BOUNDED FROM THE DOCUMENT IT ALREADY
+// HAS. The hold suppresses the transient document and I26's FRAME trigger; it does
+// not suppress I26. The size trigger stays armed for a held row and compacts it
+// from the live document — no hydrate, no second copy, and the document is the
+// caller's own. `setDocHold` carries the measurement and the one case where the
+// attempt stands down.
+//
 // WHAT THE LEDGER IS NOT (I25). It is a cache. Losing it costs a re-download and
 // may downgrade an offline merge from operation-level to text-level; it may never
 // cost a byte, because the `.md` file is the backstop. Nothing here is evidence
@@ -115,6 +122,20 @@ export interface LedgerRoomCensus {
    * because the alternative was a throw out of `append` — see `compactIfDue`.
    */
   readonly compactionsFailed: number;
+  /**
+   * Held compactions that stood down because the document was BEHIND the row.
+   *
+   * ⚠ THE ONE WAY THE HELD BOUND CAN QUIETLY WEAKEN, SO IT IS A NUMBER AND NOT A
+   * COMMENT. A held row is compacted from the live document, and that is only safe
+   * when the two hold the same state — otherwise the document's encoding is not an
+   * encoding of what the row holds. The row can be one frame AHEAD: `onPayload`
+   * appends before it delegates (`LiveRoom` (a)), so a fold triggered by the 500th
+   * REMOTE frame runs one frame before the tier applies it. The attempt stands down
+   * and re-arms, which defers the compaction by another quadrupling rather than
+   * dropping it — but a row where every fold is remote-triggered would defer for
+   * ever, and this counter climbing while `bytes` grows is what that looks like.
+   */
+  readonly compactionsDeferred: number;
   /** Reconciles where the document and the bytes disagreed and were unioned. */
   readonly divergences: number;
   /** Reconciles where the document refused to encode and only the fold happened. */
@@ -123,7 +144,10 @@ export interface LedgerRoomCensus {
   readonly answersRefused: number;
   /** Times the row went back to EMPTY, which is I24's full re-download. */
   readonly resets: number;
-  /** What the last compaction produced, and what the ratio trigger measures against. */
+  /**
+   * What the last compaction ATTEMPT left the row at, and what the ratio trigger
+   * measures against. Every branch of an attempt sets it — see `rearm`.
+   */
   readonly lastCompactedBytes: number;
 }
 
@@ -170,6 +194,7 @@ export interface LedgerCensus {
   readonly compactionsVain: number;
   readonly scratchDocs: number;
   readonly compactionsFailed: number;
+  readonly compactionsDeferred: number;
   readonly divergences: number;
   readonly evictFallbacks: number;
   readonly answersRefused: number;
@@ -210,10 +235,11 @@ interface Row {
   evictFallbacks: number;
   answersRefused: number;
   resets: number;
+  compactionsDeferred: number;
   lastCompactedBytes: number;
   framesAtLastCompaction: number;
-  /** A hydrated document is holding this room. See `setDocHold`. */
-  docHold: boolean;
+  /** The hydrated document holding this room, or null when it is cold. See `setDocHold`. */
+  heldDoc: Y.Doc | null;
 }
 
 function newRow(): Row {
@@ -234,7 +260,8 @@ function newRow(): Row {
     resets: 0,
     lastCompactedBytes: 0,
     framesAtLastCompaction: 0,
-    docHold: false,
+    compactionsDeferred: 0,
+    heldDoc: null,
   };
 }
 
@@ -307,45 +334,66 @@ export class RoomLedger {
   fold(room: string): void {
     const row = this.rows.get(room);
     if (row === undefined) return;
-    if (row.pending.length > 0) {
-      const batch = row.pending;
-      row.pending = [];
-      row.pendingBytes = 0;
-      try {
-        row.bytes = Y.mergeUpdates([row.bytes, ...batch]);
-        row.folded += batch.length;
-      } catch {
-        // One of them is malformed and the batch merge cannot say which. Merge
-        // them in one at a time: the accumulator only ever advances through a
-        // merge that SUCCEEDED, so `bytes` is well-formed by induction from
-        // `EMPTY_UPDATE` and a refusal here is always the frame's fault.
-        let acc = row.bytes;
-        for (let i = 0; i < batch.length; i++) {
-          try {
-            acc = Y.mergeUpdates([acc, batch[i]]);
-            row.folded += 1;
-          } catch {
-            row.malformed += 1;
-          }
-        }
-        row.bytes = acc;
-      }
-    }
+    this.foldPending(row);
     this.compactIfDue(room);
   }
 
   /**
-   * A hydrated document is holding this room, or has given it back. THE one thing
-   * the cold tier is told about the hot one, and it is a boolean and not a `Y.Doc`.
+   * The merge half of `fold`, without I26's schedule.
+   *
+   * ⚠ SPLIT OUT SO EVICTION DOES NOT PAY FOR THE SCHEDULE TWICE. `reconcileFromDoc`
+   * IS a compaction from the document, and it used to fold through the scheduling
+   * path one statement before doing it — harmless while a held row skipped the
+   * schedule outright, and a second full encode of the same document the moment a
+   * held row started honouring the ratio trigger. Closing a defect by moving its
+   * cost one line down is not closing it.
+   */
+  private foldPending(row: Row): void {
+    if (row.pending.length === 0) return;
+    const batch = row.pending;
+    row.pending = [];
+    row.pendingBytes = 0;
+    try {
+      row.bytes = Y.mergeUpdates([row.bytes, ...batch]);
+      row.folded += batch.length;
+    } catch {
+      // One of them is malformed and the batch merge cannot say which. Merge
+      // them in one at a time: the accumulator only ever advances through a
+      // merge that SUCCEEDED, so `bytes` is well-formed by induction from
+      // `EMPTY_UPDATE` and a refusal here is always the frame's fault.
+      let acc = row.bytes;
+      for (let i = 0; i < batch.length; i++) {
+        try {
+          acc = Y.mergeUpdates([acc, batch[i]]);
+          row.folded += 1;
+        } catch {
+          row.malformed += 1;
+        }
+      }
+      row.bytes = acc;
+    }
+  }
+
+  /**
+   * The document holding this room, or `null` when it is given back. THE one thing
+   * the cold tier is told about the hot one.
+   *
+   * ⚠ IT IS THE DOCUMENT AND NOT A BOOLEAN, AND THE DIFFERENCE IS I26's BOUND. A
+   * flag can only say "skip"; a held row that skips both triggers is bounded by
+   * nothing but the length of the session. The reference is what lets the size
+   * trigger stay armed for a held room and compact it from the document the caller
+   * already has — no transient, no hydrate, and nothing here writes into it. The
+   * ledger still constructs exactly one document, in `compactIfDue`, and it is still
+   * for cold rooms only.
    *
    * ⚠ WHILE IT IS HELD THIS FILE BUILDS NO TRANSIENT DOCUMENT FOR THE ROOM, and
-   * that is the whole of it. `compactIfDue` exists because a room with no document
-   * cannot be compacted any other way; a room that HAS one is compacted by
-   * `reconcileFromDoc` at eviction. Running the cold schedule as well meant a hot
-   * room paid a fold PLUS a hydrate-and-encode of its whole history on the thread
-   * the keystroke is waiting on, every `compactFrames` frames — its own keystrokes
-   * or a peer's — and paid it again at `attach` and a third time inside
-   * `reconcileFromDoc`'s own fold.
+   * I26's FRAME trigger is what that costs. `compactIfDue` builds one because a room
+   * with no document cannot be compacted any other way; a room that HAS one is
+   * compacted from it. Running the cold schedule as well meant a hot room paid a
+   * fold PLUS a hydrate-and-encode of its whole history on the thread the keystroke
+   * is waiting on, every `compactFrames` frames — its own keystrokes or a peer's —
+   * and paid it again at `attach` and a third time inside `reconcileFromDoc`'s own
+   * fold.
    *
    * Measured against master as the control (no ledger in the loop), on fragmented
    * histories, 5,000 keystrokes on one held note:
@@ -358,28 +406,58 @@ export class RoomLedger {
    * The row after eviction is byte-identical either way, which is what "vain"
    * means here: those compactions cost 46-160 ms each and changed nothing.
    *
-   * ⚠ A RECORDED DEVIATION FROM THE PLAN, AND THE MEASUREMENT IS WHY. Q4 and the
-   * I26 risk row both say hot rooms "compact from their own doc (0.04 ms, no
-   * transient doc)" — pass the live document in rather than skip. That figure does
-   * not survive a fragmented history: one `reconcileFromDoc` on the held document
-   * costs 30 ms at 365 KB and 156 ms at 1.4 MB, because encoding a fragmented
-   * document and taking two state vectors over a megabyte-scale blob is not free.
-   * It would have replaced a 46-160 ms transient build with a 30-156 ms encode on
-   * the same thread, at the same frequency. Skipping is the shape that deletes
-   * rather than moves, and eviction compacts the room anyway.
+   * ⚠ Q4 IS RIGHT ABOUT THE TRIGGER AND WRONG ABOUT ITS PRICE, AND THE PRICE IS ONLY
+   * A PROBLEM AT THE OTHER TRIGGER'S FREQUENCY. Q4 and the I26 risk row say a hot
+   * room should "compact from their own doc (0.04 ms, no transient doc)". The
+   * 0.04 ms does not survive a fragmented history. One held compaction, timed, with
+   * `scratchDocs` 0 throughout:
    *
-   * ⚠ AND THE ROW IS A JOURNAL WHILE IT IS HELD, NOT A LIABILITY. It keeps growing
-   * — `append` still records every frame, which is what makes a lost frame
-   * unrepresentable (`LiveRoom` (a)) — and the eviction reconcile collapses it in
-   * one step. What is deferred is the SCHEDULE, not the recording, and the
-   * deferral does not compound: closing a note after 5,000 keystrokes cost 12-44 ms
-   * against 17-39 ms for the same note closed after 600.
+   *   clean 1.4 MB    3.6 ms  and takes nothing — a clean row already IS the encoding
+   *   frag   365 KB  35.4 ms  370,247 B -> 361,335 B
+   *   frag  1.4 MB   75.0 ms  1,534,589 B -> 1,481,593 B
+   *
+   * What the previous round measured and rightly rejected was that cost at the FRAME
+   * trigger's frequency — every `compactFrames` frames, for ever. At the SIZE
+   * trigger's it is once per quadrupling, which on a real row is not once in a
+   * session: over 20,000 keystrokes on a held note the trigger fired ZERO times at
+   * 1.4 MB clean, 365 KB fragmented and 1.4 MB fragmented, and once or twice on a
+   * 13 KB note, where the whole document is small enough that the encode is free.
+   * Paired against skipping both triggers — same rows, same keystrokes, same seeds —
+   * total typing moved 1048 -> 1086, 912 -> 895, 2166 -> 2034 and 591 -> 579 ms.
+   * Noise, in both directions.
+   *
+   * ⚠ AND SKIPPING BOTH TRIGGERS LEAVES THE ROW BOUNDED BY NOTHING AT ALL. That is
+   * not an argument, it is `lastCompactedBytes` read off a held row: with both
+   * triggers skipped it is 0 at every size, so the predicate that caps the row is
+   * disarmed for as long as the note stays open, and the only bound left is the
+   * length of the session. With the size trigger honoured the same rows sat between
+   * 1.06x and 1.95x their baseline.
+   *
+   * ⚠ AND THE ROW IS A JOURNAL WHILE IT IS HELD. It keeps growing — `append` still
+   * records every frame, which is what makes a lost frame unrepresentable
+   * (`LiveRoom` (a)) — and the eviction reconcile collapses it in one step. What the
+   * hold defers is the FRAME trigger; it defers neither the recording nor the cap.
+   *
+   * ⚠ THE DEFERRAL DOES NOT COMPOUND, BUT IT IS NOT FLAT EITHER — IT IS LINEAR, AND
+   * THIS IS THE SLOPE. The claim that it "does not compound" came from two points
+   * (12-44 ms after 5,000 keystrokes against 17-39 ms after 600) whose ranges
+   * overlapped, which reads as flat and is not. Closing a held note, minimum of five
+   * samples at 5k / 10k / 20k / 40k keystrokes:
+   *
+   *   clean 1.4 MB   12.2  20.5  37.0  66.7 ms    ~1.5 ms per 1,000 keystrokes
+   *   frag   365 KB  20.5  25.6  36.1  57.8 ms    ~1.0 ms per 1,000 keystrokes
+   *
+   * Straight lines, and the slope is NOT note-size independent: the bigger row's is
+   * steeper, because each keystroke adds bytes to the row that the close then has to
+   * encode. The intercept is the row's own size. This is a real synchronous cost at
+   * close and it is not a wash against anything — master holds no ledger, so master's
+   * close does none of it.
    *
    * A room this ledger has never held is not created just to say the hold is off.
    */
-  setDocHold(room: string, held: boolean): void {
-    const row = held ? this.rowFor(room) : this.rows.get(room);
-    if (row !== undefined) row.docHold = held;
+  setDocHold(room: string, doc: Y.Doc | null): void {
+    const row = doc !== null ? this.rowFor(room) : this.rows.get(room);
+    if (row !== undefined) row.heldDoc = doc;
   }
 
   /**
@@ -493,8 +571,10 @@ export class RoomLedger {
    * counter that rose; the cost of the other direction would be content.
    */
   reconcileFromDoc(room: string, doc: Y.Doc): ReconcileOutcome {
-    this.fold(room);
+    // `foldPending` and NOT `fold`: this call is the compaction, and folding through
+    // I26's schedule would encode the same document twice for a held row.
     const row = this.rowFor(room);
+    this.foldPending(row);
 
     let compact: Uint8Array;
     try {
@@ -550,19 +630,43 @@ export class RoomLedger {
    * then schedule itself again forever. Both triggers are re-armed from the size
    * the row kept, so the room is left alone until it genuinely moves.
    *
-   * ⚠ AND IT IS THE COLD SCHEDULE ONLY. A room a document is holding returns here
-   * at once: see `setDocHold` for the measurement, and `reconcileFromDoc` for what
-   * compacts it instead.
+   * ⚠ THE TRANSIENT DOCUMENT IS THE COLD SCHEDULE ONLY; THE SIZE TRIGGER IS NOT. A
+   * room a document is holding skips the FRAME trigger and compacts from that
+   * document instead of from a scratch one — see `compactFromHeldDoc` just below,
+   * and `setDocHold` for what each of those two decisions costs.
    */
   compactIfDue(room: string): boolean {
     const row = this.rows.get(room);
     if (row === undefined) return false;
-    if (row.docHold) return false;
+    const held = row.heldDoc;
 
-    const byFrames = row.frames - row.framesAtLastCompaction >= this.compactFrames;
+    if (held !== null && row.lastCompactedBytes === 0) {
+      // ⚠ A HELD ROW WITH NO BASELINE HAS NO TRIGGER AT ALL, so the hold arms one
+      // rather than inheriting the cold rule's silence. The frame trigger is skipped
+      // while held and the size trigger is disarmed until something establishes a
+      // baseline, which for a note opened before it was ever compacted is never —
+      // and a row bounded by neither trigger is bounded by the length of the session.
+      //
+      // The baseline is the size the row is at NOW, which is the same rule the vain
+      // branch below uses: `lastCompactedBytes` is what the last attempt LEFT, not
+      // what some compaction produced. This runs at `attach`'s fold, after the
+      // pending frames are in, so it is the row's true size. Arming is not
+      // compacting: this call takes nothing, and the next quadrupling fires.
+      this.rearm(row);
+      return false;
+    }
+
+    // The frame trigger is the cold schedule's. It exists to catch a row that has
+    // taken many small frames without growing much, and on a held row it is what
+    // bought a hydrate-and-encode every `compactFrames` frames — `setDocHold` has
+    // the numbers. The SIZE trigger is I26's bound itself and is honoured on both.
+    const byFrames = held === null
+      && row.frames - row.framesAtLastCompaction >= this.compactFrames;
     const bySize = row.lastCompactedBytes > 0
       && row.bytes.byteLength > this.compactRatio * row.lastCompactedBytes;
     if (!byFrames && !bySize) return false;
+
+    if (held !== null) return this.compactFromHeldDoc(row, held);
 
     // The file's ONE transient document (see the header): built from the ledger's
     // own bytes, connected to nothing, destroyed in this call, one at a time.
@@ -622,6 +726,75 @@ export class RoomLedger {
   }
 
   /**
+   * I26's size trigger for a room a document is HOLDING: compact the row from that
+   * document, with no transient one anywhere.
+   *
+   * The rule is `reconcileFromDoc`'s, minus its union. Encode the held document,
+   * compare the two state vectors BYTE for byte, and keep whichever encoding is
+   * smaller — both hold the same state once the vectors agree, so keeping the
+   * smaller loses nothing and a document encoding is not always the smaller one
+   * (`reconcileFromDoc` has the 4.4x-the-wrong-way measurement).
+   *
+   * ⚠ IT STANDS DOWN ON DISAGREEMENT RATHER THAN UNIONING, AND THAT IS THE
+   * DIFFERENCE FROM EVICTION. A union is correct and keeps every byte, but it is not
+   * a COMPACTION — merging a fragmented row with a compact encoding keeps the
+   * fragmentation and grows the row, so a schedule that unioned would fire again on
+   * the result, for ever. Eviction may union because eviction happens once. Here the
+   * attempt is counted in `compactionsDeferred` and both triggers re-arm, which
+   * defers the compaction by another quadrupling instead of dropping it, and the
+   * eviction reconcile unions whatever is still apart.
+   *
+   * The disagreement is real and ordinary: `LiveRoom.onPayload` appends before it
+   * delegates, so a fold triggered by a REMOTE frame runs one frame before the tier
+   * applies it, and `attach` takes the hold before the hydrate so the first check for
+   * a room can see an empty document. That last one is short-circuited on the
+   * document's own state vector, which is O(clients) rather than O(row).
+   *
+   * ⚠ NOTHING HERE WRITES INTO THE DOCUMENT. It is encoded and its state vector is
+   * read; the row is the only thing that changes.
+   */
+  private compactFromHeldDoc(row: Row, doc: Y.Doc): boolean {
+    if (Y.encodeStateVector(doc).byteLength <= 1) {
+      // The document holds nothing — `attach`'s fold, before the hydrate. There is
+      // nothing to compact from and no encode worth paying for to find that out.
+      row.compactionsDeferred += 1;
+      this.rearm(row);
+      return false;
+    }
+
+    let compact: Uint8Array;
+    try {
+      compact = Y.encodeStateAsUpdate(doc);
+    } catch {
+      // The same arm `reconcileFromDoc` counts: a document that will not encode
+      // leaves the bytes exactly as they were, which costs a re-download at worst.
+      row.evictFallbacks += 1;
+      this.rearm(row);
+      return false;
+    }
+
+    if (!sameBytes(
+      Y.encodeStateVectorFromUpdate(compact),
+      Y.encodeStateVectorFromUpdate(row.bytes),
+    )) {
+      row.compactionsDeferred += 1;
+      this.rearm(row);
+      return false;
+    }
+
+    if (compact.byteLength >= row.bytes.byteLength) {
+      row.compactionsVain += 1;
+      this.rearm(row);
+      return false;
+    }
+
+    row.bytes = compact;
+    row.compactions += 1;
+    this.rearm(row);
+    return true;
+  }
+
+  /**
    * Both of I26's triggers, re-armed from the size the row KEPT and the frames it
    * has now. Every branch of a compaction attempt ends here, whichever way it went.
    *
@@ -656,6 +829,7 @@ export class RoomLedger {
       compactionsVain: row.compactionsVain,
       scratchDocs: row.scratchDocs,
       compactionsFailed: row.compactionsFailed,
+      compactionsDeferred: row.compactionsDeferred,
       divergences: row.divergences,
       evictFallbacks: row.evictFallbacks,
       answersRefused: row.answersRefused,
@@ -688,6 +862,7 @@ export class RoomLedger {
     let compactionsVain = 0;
     let scratchDocs = 0;
     let compactionsFailed = 0;
+    let compactionsDeferred = 0;
     let divergences = 0;
     let evictFallbacks = 0;
     let answersRefused = 0;
@@ -704,6 +879,7 @@ export class RoomLedger {
       compactionsVain += row.compactionsVain;
       scratchDocs += row.scratchDocs;
       compactionsFailed += row.compactionsFailed;
+      compactionsDeferred += row.compactionsDeferred;
       divergences += row.divergences;
       evictFallbacks += row.evictFallbacks;
       answersRefused += row.answersRefused;
@@ -723,6 +899,7 @@ export class RoomLedger {
       compactionsVain,
       scratchDocs,
       compactionsFailed,
+      compactionsDeferred,
       divergences,
       evictFallbacks,
       answersRefused,

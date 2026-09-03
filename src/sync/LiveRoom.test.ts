@@ -1411,6 +1411,59 @@ test('I26: a keystroke on a hot room costs the same whether or not a compaction 
   );
 });
 
+test('I26: a held row still has a cap, and it is under it after a long hot session', () => {
+  // ⚠ THE INSTRUMENT THE HOT PATH DID NOT HAVE, AND THE ONE THAT WOULD HAVE CAUGHT
+  // THE ROW GROWING WITHOUT BOUND. The two cases above say a hot room builds no
+  // transient document and that a keystroke is cheap. NEITHER of them says how big
+  // the row GOT, and both pass with a held row that is bounded by nothing: skip both
+  // of I26's triggers and `lastCompactedBytes` stays 0 for as long as the note is
+  // open — no baseline, so no predicate, so no cap, and the row is bounded by the
+  // length of the session. The first assertion below is the one that fails then, and
+  // it fails on a number rather than on a duration, so it cannot flake.
+  //
+  // A FRESH note, so the baseline is the one the hold arms rather than one some
+  // earlier cold compaction left. That is also the case a seeded row cannot reach:
+  // a note created and immediately opened has never been compacted, so before this
+  // it had no baseline it could ever acquire.
+  const rows = new RoomLedger(TUNING);
+  const b = bench({}, rows);
+  try {
+    const hot = b.hydrate(b.roster.ensure(ROOM));
+    const text = hot.doc.getText('content');
+    const random = seededRandom(31_337);
+    for (let i = 0; i < 6_000; i++) {
+      text.insert(Math.min(text.length, Math.floor(random() * Math.max(1, text.length))), 'x');
+    }
+
+    const row = rows.room(ROOM)!;
+    assert.ok(
+      row.lastCompactedBytes > 0,
+      `after 6,000 keystrokes the held row is ${row.bytes} B with no baseline at all. `
+      + 'I26\'s size trigger is disarmed without one, so this row has no cap: it is '
+      + 'bounded only by how long the note stays open.',
+    );
+    assert.ok(
+      row.bytes <= TUNING.compactRatio * row.lastCompactedBytes,
+      `the held row is ${row.bytes} B against a ${row.lastCompactedBytes} B baseline, `
+      + `which is past ${TUNING.compactRatio}x — the cap is armed and was not honoured`,
+    );
+    assert.ok(
+      row.compactions + row.compactionsVain + row.compactionsDeferred > 0,
+      'the trigger never came round in 6,000 keystrokes, so the two assertions above '
+      + 'are true of a row nothing ever checked and this case proves nothing',
+    );
+    assert.equal(
+      row.scratchDocs, 0,
+      'the cap was honoured by building a transient document on the keystroke thread, '
+      + 'which is the cost the hold exists to remove — a held row compacts from the '
+      + 'document it already has',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
 // ================================================================ the two counters
 
 /** A SyncStep2 carrying a body of this case's choosing — including an unusable one. */

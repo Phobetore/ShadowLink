@@ -445,7 +445,7 @@ export class LiveRoom {
     // document from the row and encoded it — one statement before handing the same
     // bytes to a real document that gets encoded again at eviction. From here
     // until `detach` the row is a journal and the DOCUMENT is what compacts it.
-    this.ledger.setDocHold(this.room, true);
+    this.ledger.setDocHold(this.room, doc);
     this.ledger.fold(this.room);
     try {
       Y.applyUpdate(doc, this.ledger.bytes(this.room), HYDRATE);
@@ -453,13 +453,19 @@ export class LiveRoom {
       // Nothing is holding this room after all: the hold is given back on the way
       // out, or a row whose bytes no document will ever accept would also never be
       // compacted again.
-      this.ledger.setDocHold(this.room, false);
+      this.ledger.setDocHold(this.room, null);
       this.ledger.resetToEmpty(this.room);
       this.coldSyncedOnThisConnection = false;
       this.hydrateFailed += 1;
       throw err;
     }
 
+    // ⚠ COUNTED AFTER THE HYDRATE AND BEFORE `make`, WHICH IS ONE OFF FOR THE THROW
+    // BELOW. A `make` that throws leaves `hydrates` already raised for an attach that
+    // did not complete, so the residual named there over-counts by exactly one per
+    // occurrence. It is raised here rather than at the end because the thing it
+    // counts — the `applyUpdate` above — has happened by this line and a count taken
+    // after `make` would under-report a hydrate that really was paid for.
     this.hydrates += 1;
     this.hotSyncFrames = 0;
     this.hotSyncDelivered = 0;
@@ -472,13 +478,16 @@ export class LiveRoom {
     // `RoomRegistry.acquire` deletes its half-built entry without ever reaching a
     // connection to destroy, so nothing calls `detach`.
     //
-    // What that costs is ONE room's compaction schedule until it is opened again or
-    // the roster is destroyed — the row still folds, so `pending` stays bounded and
-    // no frame is lost; it simply drifts toward the uncompacted merge size I26
-    // exists to cap. It is not guarded because the guard would be a second catch
-    // for a branch no test can reach, on a method whose half-attached state (a
-    // `doc` set with no `tier`) is master's shape and not this line's, and because
-    // the recovery is the ordinary one: re-opening the note re-takes the hold.
+    // What that costs is ONE room's FRAME trigger until it is opened again or the
+    // roster is destroyed — the row still folds, so `pending` stays bounded and no
+    // frame is lost, and the size trigger stays armed, so I26's cap is not lost with
+    // it. What it also costs, now that the hold is the document and not a flag, is
+    // the ledger keeping a reference to THIS document for that long: the row would
+    // compact from a document nobody is editing any more. Both end the same way and
+    // it is the ordinary way — re-opening the note replaces the reference and
+    // re-takes the hold — and a guard here would be a second catch for a branch no
+    // test can reach, on a method whose half-attached state (a `doc` set with no
+    // `tier`) is master's shape and not this line's.
     this.tier = make(this.carrier, this);
     doc.on('update', this.onLocalUpdate);
     if (this.link.connected) this.tier.onLinkOpen();
@@ -522,7 +531,7 @@ export class LiveRoom {
     if (doc !== null) doc.off('update', this.onLocalUpdate);
     if (tier !== null) tier.destroy();
     if (doc !== null) this.ledger.reconcileFromDoc(this.room, doc);
-    this.ledger.setDocHold(this.room, false);
+    this.ledger.setDocHold(this.room, null);
     if (tier !== null) this.evicts += 1;
   }
 
