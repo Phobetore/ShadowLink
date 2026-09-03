@@ -1116,6 +1116,34 @@ test('deferred delivery holds the server\'s writes until the microtask, or until
   assert.equal(mux.queuedBytes(), 0);
 });
 
+test('a RELEASED frame meets the buffer like any other write', () => {
+  // ⚠ A release is the server writing again, so it queues like anything else.
+  // A release that reached past the outbox would be a way for a test to move
+  // bytes the bound never saw — a fake that cannot express the failure it exists
+  // for, which is how four of the five fakes in this repo hid a defect.
+  const mux = new FakeMux({ deliveryMode: 'deferred' });
+  const socket = mux.openSocket('ws://host/_mux');
+  const seen: unknown[] = [];
+  socket.onmessage = (event): void => { seen.push(event.data); };
+  mux.seed('n_000000', 'history');
+
+  socket.send(encodeMuxFrame('n_000000', ASK));
+  mux.drain();
+  assert.equal(seen.length, 2, 'the handshake never arrived');
+
+  mux.hold('n_000000');
+  socket.push('n_000000', Uint8Array.from([9, 9, 9]));
+  assert.equal(mux.parkedCount('n_000000'), 1, 'the frame was not parked');
+  assert.equal(mux.queuedBytes(), 0, 'a parked frame is in the outbox as well');
+
+  mux.release('n_000000');
+  assert.equal(seen.length, 2, 'the release reached past the outbox');
+  assert.ok(mux.queuedBytes() > 0, 'the released frame is in no buffer at all');
+
+  mux.drain();
+  assert.equal(seen.length, 3);
+});
+
 test('the bound is taken BEFORE the write: the queue is never seen above it, and crossing it is a 1006', () => {
   // ⚠ THE ORDER IS THE WHOLE MECHANISM. The first version of the real bound read
   // `bufferedAmount` AFTER the send, so it terminated on the first observation

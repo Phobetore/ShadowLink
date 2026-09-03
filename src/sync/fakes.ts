@@ -1497,8 +1497,15 @@ export class FakeMux {
     const mine = this.parked.filter((f) => f.room === room);
     for (const frame of mine) this.parked.splice(this.parked.indexOf(frame), 1);
     for (const frame of mine) {
+      // ⚠ THROUGH `dispatch`, NOT STRAIGHT AT THE CLIENT. A released frame is the
+      // server writing it again, so it meets the buffer the same way every other
+      // write does: in `'immediate'` delivery this is byte-for-byte what it
+      // always did, and in `'deferred'` it joins the outbox and is bounded. A
+      // release that reached past the queue would be a way for a test to move
+      // bytes the bound never saw, which is a fake that cannot express the
+      // failure it was built for.
       if (frame.inbound) frame.socket.deliverToServer(frame.room, frame.payload);
-      else frame.socket.deliverToClient(frame.room, frame.payload);
+      else frame.socket.dispatch(frame.room, frame.payload);
     }
   }
 
@@ -1894,6 +1901,17 @@ export class FakeMuxSocket {
   private write(room: string, payload: Uint8Array): void {
     if (this.readyState !== 1) return;
     if (this.mux.gate(this, room, payload, false) !== 'pass') return;
+    this.dispatch(room, payload);
+  }
+
+  /**
+   * @internal — a frame the gates have already passed, on its way out.
+   *
+   * The ONE place delivery mode is decided, so nothing can move bytes toward a
+   * client without meeting the buffer. `release` comes through here too.
+   */
+  dispatch(room: string, payload: Uint8Array): void {
+    if (this.readyState !== 1) return;
     if (this.mux.deliveryMode === 'immediate') {
       this.deliverToClient(room, payload);
       return;
