@@ -126,10 +126,26 @@ export interface LedgerRoomCensus {
   readonly lastCompactedBytes: number;
 }
 
-/** The whole ledger's counters: O(rooms) integer reads, no allocation per room. */
+/** The whole ledger's counters: O(rows) integer reads, no allocation per row. */
 export interface LedgerCensus {
-  /** Rows held, including rooms nothing is subscribed to any more. */
-  readonly rooms: number;
+  /**
+   * ROWS held, which is NOT the roster's `rooms` and must never be drawn as it.
+   *
+   * ⚠ THE TWO NUMBERS DESCRIBE THE SAME MEMORY AND DO NOT ADD UP. A row survives
+   * the subscription: with `keepPastZero` false the roster leaves at refcount zero
+   * and reports `rooms 0, left 150` while this says `rows 150` and some megabytes,
+   * because the ledger RETAINS what it holds for a room nobody is subscribed to
+   * (`destroy` is the only thing that drops a row). That retention is the
+   * ledger-only state of the plan's Q1 table and it is deliberate — it is what
+   * makes reopening a note a hydrate rather than a download — but under the name
+   * `rooms` it read as a second count of the same thing, and the next diagnostic
+   * to draw it would have labelled retained bytes as live subscriptions.
+   *
+   * So: `rows` is what this file holds, `rooms` is what the ROSTER is subscribed
+   * to, `rows - rooms` is what is retained for rooms that are gone, and the two
+   * names can no longer be read as each other.
+   */
+  readonly rows: number;
   /** THE shipped heap number: `Σ bytes.byteLength + Σ pendingBytes`, exact. */
   readonly bytes: number;
   readonly storedBytes: number;
@@ -648,7 +664,7 @@ export class RoomLedger {
     }
 
     return {
-      rooms: this.rows.size,
+      rows: this.rows.size,
       bytes: storedBytes + pendingBytes,
       storedBytes,
       pendingBytes,

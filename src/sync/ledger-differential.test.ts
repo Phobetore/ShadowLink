@@ -471,7 +471,7 @@ test('an unknown room answers from the constant, and holds no row for having bee
     'an unknown room answered something an empty document would not have',
   );
   assert.deepEqual(ledger.roomNames(), [], 'reading an unknown room allocated a row for it');
-  assert.equal(ledger.census().rooms, 0);
+  assert.equal(ledger.census().rows, 0);
   assert.equal(ledger.room(name), undefined);
 
   empty.destroy();
@@ -891,7 +891,7 @@ test('every frame is folded, pending or malformed — never merely gone', () => 
   assert.equal(census.frames, appended, 'the census lost an arrival');
   assert.equal(census.frames, census.folded + census.pending + census.malformed);
   assert.equal(census.malformed, 6, 'the malformed frames were not all found');
-  assert.equal(census.rooms, 20);
+  assert.equal(census.rows, 20);
 
   // ⚠ THE BRANCH THAT MUST STAY UNREACHABLE, ASSERTED WHERE IT WOULD FIRST BE
   // REACHED. `compactIfDue` hydrates the row's own bytes into a scratch document,
@@ -951,7 +951,7 @@ test(`the whole ledger agrees with ${ROOMS} documents, and reports its own bytes
   }
 
   const census = ledger.census();
-  assert.equal(census.rooms, ROOMS);
+  assert.equal(census.rows, ROOMS);
   assert.equal(census.frames, frames);
   assert.equal(census.malformed, 0);
   assert.equal(census.frames, census.folded + census.pending + census.malformed);

@@ -1468,3 +1468,32 @@ test('a SyncStep2 the document refuses still retires the question at the ack', a
     b.destroy();
   }
 });
+
+test('the ledger holds ROWS and the roster holds ROOMS, and the two cannot be read as each other', () => {
+  // Q1's state 2: a room nothing is subscribed to, whose bytes this client keeps.
+  // The roster says `rooms 0, left 1`; the ledger says `rows 1` and some bytes.
+  // Under the old name both were `rooms`, and the same memory read as two counts of
+  // two different things that happened not to add up.
+  const b = bench();
+  try {
+    b.mux.seed(ROOM, 'a note this client is about to stop being subscribed to');
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+    hot.drop();
+    b.roster.evict(ROOM);
+
+    const roster = b.roster.census();
+    const ledger = b.ledger.census();
+    assert.equal(roster.rooms, 0, 'the roster kept a subscription it had given back');
+    assert.equal(roster.left, 1);
+    assert.equal(ledger.rows, 1, 'the ledger dropped the row, which is I24\'s re-download');
+    assert.ok(ledger.bytes > 0, 'the row is empty, so there is no retained memory to name');
+    assert.equal(
+      ledger.rows - roster.rooms, 1,
+      'rows minus rooms is what is retained for rooms that are gone, and it is the only '
+      + 'reading under which the two numbers add up',
+    );
+  } finally {
+    b.destroy();
+  }
+});
