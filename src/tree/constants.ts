@@ -435,14 +435,6 @@ export const LEDGER_COMPACT_FRAMES = 500;
 export const LEDGER_COMPACT_RATIO = 4;
 
 /**
- * How long an appended frame may sit before the ledger writes it down (spec §8.1).
- *
- * The RAM fold at slice 4; the disk append when the ledger gains a file. Named
- * here now because the constant is the spec's and the fold is what it debounces.
- */
-export const LEDGER_APPEND_DEBOUNCE_MS = 1_000;
-
-/**
  * How many appended frames may sit unfolded before `append` folds them anyway.
  *
  * Equal to `LEDGER_COMPACT_FRAMES`, because it answers the same question from the
@@ -450,5 +442,20 @@ export const LEDGER_APPEND_DEBOUNCE_MS = 1_000;
  * memory and O(session) in the merge that eventually reads it. Bounding it is what
  * makes a long typing session O(1) memory per keystroke on either tier, and it is
  * the bound the per-room heap figure is quoted against.
+ *
+ * ⚠ AND IT IS THE ONLY HALF OF THE FOLD WINDOW THAT EXISTS. The spec's §8.1 window
+ * is "frames OR a debounce, whichever comes first" and there is no debounce here:
+ * `LEDGER_APPEND_DEBOUNCE_MS` was defined, used by nothing, and has been deleted
+ * rather than left as a constant that reads like a shipped control. The timer half
+ * belongs to the slice where the ledger gains a FILE and the debounce is what it
+ * batches writes to disk with; a RAM fold has nothing to debounce, because the
+ * frames it would coalesce are already coalesced by the push.
+ *
+ * ⚠ THE FOLD IS ALSO THE HOT PATH'S WHOLE REMAINING COST. Measured on a fragmented
+ * 1.4 MB row, the one keystroke in five hundred that crosses this bound costs
+ * 22-76 ms and the other 4,999 cost 0.01 ms — ten keystrokes over 10 ms in a
+ * 5,000-keystroke session. Lowering this number makes each fold cheaper and makes
+ * them more frequent; it does not remove the merge. Whoever changes it should
+ * measure both halves.
  */
 export const LEDGER_FOLD_PENDING_MAX = LEDGER_COMPACT_FRAMES;

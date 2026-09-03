@@ -71,6 +71,19 @@ export class RoomRoster {
    * `link.roomCount` back to zero, `81b` and `81g` unmoved. Turning it true is the
    * whole of the behaviour change subscribe-all makes, and it is one flag so that
    * the mutation sweep can attribute a regression to the commit that flipped it.
+   *
+   * ⚠ AND IT IS LOAD-BEARING FOR I17, NOT ONLY FOR THE LEAVE. While it is false the
+   * refcount-zero eviction DISPOSES the `LiveRoom`, so the next `ensure` builds a
+   * fresh one whose `outstandingStep1s` starts at zero — and a reply the server
+   * still owes the dead incarnation then retires the new ack's seed. That is I17's
+   * premature confirmation, and `LiveRoom`'s "the count is kept at the one object
+   * that sees every frame both ways" is true of a ROOM and not of a room NAME on a
+   * connection: this flag is what decides which of the two the object is.
+   *
+   * It is master's behaviour exactly, reproduced at `9a4ecc8`, so it is neither a
+   * regression nor this unit's to fix — the unit that flips this flag inherits it,
+   * and inherits it as the reason the flag closes a seam rather than merely moving
+   * a leave.
    */
   keepPastZero = false;
 

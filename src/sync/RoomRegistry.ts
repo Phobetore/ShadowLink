@@ -608,9 +608,31 @@ interface RegistryHandle extends DocHandle {
  *
  * Every promise `ObsidianDocPort` made is kept here, because it is the same
  * promise: a handle is returned whether or not the room synced, the text is
- * WITHHELD when it did not (an unsynced document reads as empty when it is not,
- * and seeding into that is what doubles a note on reconnect — I4), `close` is
- * idempotent and cannot over-release, and `flush` is a real acknowledgement.
+ * WITHHELD when it did not, `close` is idempotent and cannot over-release, and
+ * `flush` is a real acknowledgement.
+ *
+ * ⚠ AN UNSYNCED DOCUMENT IS NO LONGER NECESSARILY EMPTY, AND THIS SENTENCE USED
+ * TO SAY IT WAS. Before the ledger it did read as empty, and "empty" was the shape
+ * of I4's hazard: seed into a document that only LOOKS empty and the note doubles
+ * on reconnect. A re-acquired room is now hydrated from `RoomLedger`'s bytes
+ * inside `acquire`, so an unsynced handle can carry the room's whole text with no
+ * server behind it. That is SAFER for I5 than master — `insertIfEmpty` finds
+ * content and declines, where master found nothing and seeded — and every shipped
+ * caller gates on `synced` before it reads anything, so nothing is broken today.
+ *
+ * What is no longer true is the INFERENCE. "Non-empty" no longer implies "synced",
+ * and no test will catch the next caller that assumes it does, because the callers
+ * that would have to assume it do not exist yet. `synced` is the only thing that
+ * says the server has been heard from; the document's length says only what this
+ * client remembers.
+ *
+ * ⚠ AND THE CLIENT NOW REMEMBERS A NOTE IT IS NOT SUBSCRIBED TO. After a
+ * server-side loss the ledger's row outlives the server's copy, so re-acquiring a
+ * closed note re-uploads it from that stale row — which master could not do,
+ * because master held nothing for a room with no document. It is CRDT-correct and
+ * arguably the feature (it is what makes the ledger a backup rather than a cache),
+ * but it is the first time this client's memory of a note outlives the server's,
+ * and the direction of that asymmetry is worth knowing before relying on either.
  */
 export class RegistryDocPort implements DocPort {
   private readonly live = new Map<number, RoomLease>();

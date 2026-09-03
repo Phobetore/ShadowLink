@@ -260,6 +260,18 @@ export class LiveRoom {
    * reconnect would write no re-handshake at all on the next connect and the room
    * would silently never re-sync — I24 broken quietly. The reset lives in this
    * object because this object is the only one that sees both directions.
+   *
+   * ⚠ AND IT IS KEPT FOR AS LONG AS THIS OBJECT LIVES, WHICH IS NOT THE SAME AS
+   * "FOR AS LONG AS THE ROOM DOES". Everything above is true of an object that
+   * outlives its documents; it is NOT true across a `dispose`. While
+   * `RoomRoster.keepPastZero` is false — which is this build — a refcount-zero
+   * eviction disposes this object, and the next `ensure` builds a new one counting
+   * from zero, so a reply the server still owes the dead incarnation retires the
+   * new ack's seed. That is master's behaviour exactly, reproduced at `9a4ecc8`,
+   * and it is the flag's to close rather than this field's. Read the claim as "the
+   * one object that sees every frame both ways FOR THIS INCARNATION"; what makes
+   * the incarnation the whole room is `keepPastZero`, and its own comment carries
+   * the rest.
    */
   private outstandingStep1s = 0;
 
