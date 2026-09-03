@@ -464,6 +464,21 @@ export class LiveRoom {
     this.hotSyncFrames = 0;
     this.hotSyncDelivered = 0;
     this.doc = doc;
+    // ⚠ THE ONE PATH THAT LEAVES THE HOLD TAKEN, NAMED RATHER THAN GUARDED. Every
+    // step from here on leaves `tier !== null` or throws before assigning it, and
+    // `detach` gives the hold back unconditionally — so the hold is released by the
+    // eviction, by `dispose`, and by `RoomRoster.destroy`. The exception is `make`
+    // itself throwing: `tier` stays null, this method propagates, and
+    // `RoomRegistry.acquire` deletes its half-built entry without ever reaching a
+    // connection to destroy, so nothing calls `detach`.
+    //
+    // What that costs is ONE room's compaction schedule until it is opened again or
+    // the roster is destroyed — the row still folds, so `pending` stays bounded and
+    // no frame is lost; it simply drifts toward the uncompacted merge size I26
+    // exists to cap. It is not guarded because the guard would be a second catch
+    // for a branch no test can reach, on a method whose half-attached state (a
+    // `doc` set with no `tier`) is master's shape and not this line's, and because
+    // the recovery is the ordinary one: re-opening the note re-takes the hold.
     this.tier = make(this.carrier, this);
     doc.on('update', this.onLocalUpdate);
     if (this.link.connected) this.tier.onLinkOpen();

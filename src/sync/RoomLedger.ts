@@ -96,13 +96,14 @@ export interface LedgerRoomCensus {
    * Transient documents `compactIfDue` built for this room — THE cost of the cold
    * schedule, and the number that says whether a room paid it while it was HOT.
    *
-   * ⚠ IT IS THE INSTRUMENT ITEM 1 DID NOT HAVE. A hot room compacting from a
-   * scratch document is a fold plus a full hydrate-and-encode on the UI thread
-   * (measured 9-63 ms on a 350 KB-1.4 MB fragmented row), and it was invisible to
-   * two review lenses and to 1,179 tests because every counter here says what the
-   * BYTES did and none of them said what the CALL cost. This one names the
-   * expensive line itself, so "a keystroke built a document" is a value a test
-   * reads rather than a duration it has to race.
+   * ⚠ IT IS THE INSTRUMENT THE HOT-PATH COST DID NOT HAVE. A room with a document
+   * compacting from a scratch one is a fold plus a full hydrate-and-encode on the
+   * thread the keystroke is waiting on — 46-160 ms per compaction on the rows
+   * `setDocHold` tabulates, which is where the numbers live rather than repeated
+   * here. It was invisible to two review lenses and to 1,179 tests because every
+   * counter in this file says what the BYTES did and none of them said what the
+   * CALL cost. This one names the expensive line itself, so "a keystroke built a
+   * document" is a value a test reads rather than a duration it has to race.
    */
   readonly scratchDocs: number;
   /**
