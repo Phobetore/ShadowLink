@@ -26,6 +26,17 @@
 //    `synced === true` for as long as anyone cared to watch. What a room owes the
 //    link is `onProbe`: something the server will answer, on demand.
 //
+// TWO MODES, and the second one exists so a subscription can outlive the document
+// built over it. By DEFAULT the room subscribes in its constructor and leaves in
+// `destroy()`, which is every caller today and is what `MuxRoomTransport` and
+// `TreeTransport` build. Given `options.subscription` it rides a subscription an
+// OWNER holds: it subscribes to nothing, leaves nothing, handshakes only when the
+// owner calls `onLinkOpen()`, and the four link callbacks are public so the owner
+// can route frames to its own bookkeeping and to this tier from the one handler the
+// link holds. The reason is a frame nobody would count: unsubscribing to rebuild a
+// room around a fresh document leaves the link with no handler for it, and
+// `MuxLink`'s `handler === undefined` branch drops whatever lands in that window.
+//
 // THE ACKNOWLEDGEMENT, which is the part with teeth. `ProviderAck`'s guarantee is
 // "frames on one socket are delivered and processed in order, so a SyncStep1
 // written after our updates can only be answered once the server has applied
@@ -61,10 +72,47 @@ const FLUSH_TIMEOUT_MS = 8_000;
 type SyncHandler = (isSynced: boolean) => void;
 type StatusHandler = (event: { status: string }) => void;
 
+/**
+ * A subscription this room RIDES rather than owns, and the owner's count of the
+ * questions already on it.
+ *
+ * ⚠ WHY A ROOM WOULD NOT OWN ITS OWN SUBSCRIPTION. A subscription that outlives the
+ * document built over it is what makes hydrating a cold room lossless. The
+ * alternative — unsubscribe, then subscribe again around the new document — leaves
+ * a window in which the link holds no handler for the room, and `MuxLink`'s
+ * `handler === undefined` branch drops whatever lands in it. That frame is a user's
+ * keystroke and nothing counts it. So the owner subscribes once, for the room's
+ * whole life, and hands the same subscription to each tier in turn.
+ *
+ * ⚠ AND WHY THE COUNT COMES WITH IT. The room is no longer the only thing writing
+ * SyncStep1s on this wire: the owner asks its own while the room is cold. Two
+ * questions on the wire and one in the ack is I17's premature confirmation — the
+ * cold answer flips `synced` and retires a flush's target that the server met
+ * before it saw the edits that flush exists to prove. `outstandingStep1s()` is the
+ * owner's honest number, and it is a NUMBER because a re-hydrate can happen with a
+ * timed-out flush's question still in flight, which is two, and no flag says two.
+ */
+export interface MuxRoomCarrier {
+  /** The owner's subscription. Neither taken nor released by this room. */
+  sub: MuxSubscription;
+  /**
+   * SyncStep1 frames written on the CURRENT connection and not yet answered,
+   * counted by the owner, which sees every frame in both directions.
+   */
+  outstandingStep1s(): number;
+}
+
 export interface MuxRoomOptions {
   /** Supply one to share an awareness instance; otherwise the room makes its own. */
   awareness?: awarenessProtocol.Awareness;
   flushTimeoutMs?: number;
+  /**
+   * Ride a subscription somebody else owns. With it this room subscribes to
+   * nothing, leaves nothing, and handshakes only when the owner says so — the four
+   * link callbacks below are public for exactly that. Without it the room owns its
+   * subscription, which is every caller today.
+   */
+  subscription?: MuxRoomCarrier;
 }
 
 export class MuxRoom {
@@ -74,6 +122,8 @@ export class MuxRoom {
 
   private readonly link: MuxLink;
   private readonly subscription: MuxSubscription;
+  /** Undefined when this room owns its subscription, which is the default mode. */
+  private readonly carrier: MuxRoomCarrier | undefined;
   private readonly ownsAwareness: boolean;
   private readonly flushTimeoutMs: number;
 
@@ -127,6 +177,7 @@ export class MuxRoom {
     this.ownsAwareness = options.awareness === undefined;
     this.awareness = options.awareness ?? new awarenessProtocol.Awareness(doc);
     this.flushTimeoutMs = options.flushTimeoutMs ?? FLUSH_TIMEOUT_MS;
+    this.carrier = options.subscription;
 
     // ⚠ `subscribe` fires `onOpen` SYNCHRONOUSLY when the link is already up,
     // which is the right contract — a room that joined a live link must
@@ -134,17 +185,29 @@ export class MuxRoom {
     // assignment to `this.subscription`, before that field, `this.ack` and the
     // document listeners exist. So the first one is deferred to the end of this
     // constructor rather than dropped.
+    //
+    // ⚠ AND IN EXTERNAL MODE THERE IS NO DANCE, because there is no `subscribe`
+    // to fire it. The owner already holds the subscription, already has the
+    // handler registered, and calls `onLinkOpen()` when IT is ready — after it has
+    // hydrated the document, which is the whole reason the deferred open exists
+    // here. A room that handshook from its own constructor in that mode would ask
+    // the server for a state vector taken before the ledger was applied.
     let constructed = false;
     let deferredOpen = false;
-    this.subscription = link.subscribe(room, {
-      onOpen: () => {
-        if (constructed) this.onLinkOpen();
-        else deferredOpen = true;
-      },
-      onPayload: (payload) => { this.onPayload(payload); },
-      onClose: () => { this.onLinkClose(); },
-      onProbe: () => { this.onProbe(); },
-    });
+    const carrier = this.carrier;
+    if (carrier === undefined) {
+      this.subscription = link.subscribe(room, {
+        onOpen: () => {
+          if (constructed) this.onLinkOpen();
+          else deferredOpen = true;
+        },
+        onPayload: (payload) => { this.onPayload(payload); },
+        onClose: () => { this.onLinkClose(); },
+        onProbe: () => { this.onProbe(); },
+      });
+    } else {
+      this.subscription = carrier.sub;
+    }
     constructed = true;
 
     this.doc.on('update', this.onDocUpdate);
@@ -154,10 +217,12 @@ export class MuxRoom {
     // object literal's own getters would bind `this` to the literal.
     const currentView = (): AckSocket | null => this.view;
     const ackStatus = this.ackStatusHandlers;
+    const outstanding = (): number => this.seedForAck();
     this.ack = new ProviderAck(
       {
         get wsconnected(): boolean { return link.connected; },
         get ws(): AckSocket | null { return currentView(); },
+        outstanding,
         on: (_event, handler) => { ackStatus.add(handler); },
         off: (_event, handler) => { ackStatus.delete(handler); },
       },
@@ -254,12 +319,20 @@ export class MuxRoom {
     this.link.connect();
   }
 
+  /**
+   * ⚠ IN EXTERNAL MODE THIS WRITES NO LEAVE, and that is the point of the mode.
+   * `unsubscribe()` tells the SERVER to stop relaying the room; a room being
+   * evicted back to its owner's ledger is still a room this client wants every
+   * frame for. Leaving here would make eviction a wire event, and the frames
+   * between the leave and the next subscribe would be gone with nothing counting
+   * them. The owner leaves, once, when the room is genuinely finished with.
+   */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
     this.ack.destroy();
     this.unwatchStatus();
-    this.subscription.unsubscribe();
+    if (this.carrier === undefined) this.subscription.unsubscribe();
     this.doc.off('update', this.onDocUpdate);
     this.awareness.off('update', this.onAwarenessUpdate);
     if (this.ownsAwareness) {
@@ -285,20 +358,42 @@ export class MuxRoom {
    *
    * Fired on EVERY connect, which is I24: reconnect re-handshakes every
    * subscribed room from the state vector of the bytes it holds, and nothing is
-   * marked synced on a handshake that did not complete.
+   * marked synced on a handshake that did not complete. In default mode the link's
+   * `onOpen` fires it; in external mode the OWNER does, once it has put its bytes
+   * into the document — a state vector taken before that would ask the server to
+   * re-send history this client already has.
+   *
+   * ⚠ THE STEP1 IS WRITTEN ONLY WHEN NOTHING ELSE IS OUTSTANDING (I17). A room
+   * hydrating onto a wire that already carries an unanswered SyncStep1 — the
+   * owner's cold handshake — would put a second question on it, and the two are
+   * indistinguishable coming back: `ProviderAck` identifies an answer positionally.
+   * The cold answer would then flip `synced` and retire a count that was raised for
+   * the hot question, so the NEXT flush's target is met by a reply the server
+   * generated before it saw the edits that flush exists to prove. Skipping the
+   * write costs nothing: the outstanding question is the same question, asked from
+   * the same state vector over the same ordered socket, and its answer is a valid
+   * answer for this document.
+   *
+   * The read happens FIRST, before the view is replaced, so that the count and the
+   * seed handed to `ProviderAck` below describe the same instant. The awareness
+   * announcement is NOT gated — presence is not a question and skipping it would
+   * make this client invisible for the life of the connection.
    */
-  private onLinkOpen(): void {
+  onLinkOpen(): void {
     if (this.destroyed) return;
+    const outstanding = this.carrier === undefined ? 0 : this.carrier.outstandingStep1s();
     const previous = this.view;
     this.view = new RoomSocketView(this.link, this.subscription);
     previous?.shut();
     this.setSynced(false);
     this.notifyAckStatus();
 
-    const enc = encoding.createEncoder();
-    encoding.writeVarUint(enc, MESSAGE_SYNC);
-    syncProtocol.writeSyncStep1(enc, this.doc);
-    this.write(encoding.toUint8Array(enc));
+    if (outstanding === 0) {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, MESSAGE_SYNC);
+      syncProtocol.writeSyncStep1(enc, this.doc);
+      this.write(encoding.toUint8Array(enc));
+    }
 
     if (this.awareness.getLocalState() !== null) {
       const aenc = encoding.createEncoder();
@@ -311,7 +406,8 @@ export class MuxRoom {
     }
   }
 
-  private onLinkClose(): void {
+  /** The connection went away. Public so an external owner can route its close. */
+  onLinkClose(): void {
     if (this.destroyed) return;
     this.setSynced(false);
     const view = this.view;
@@ -331,8 +427,11 @@ export class MuxRoom {
    * y-websocket's `readMessage`, verbatim in behaviour: build a reply encoder,
    * dispatch on the tag, and write the reply back only if the handler put
    * something into it beyond the tag itself.
+   *
+   * Public so an external owner can route one frame to both its ledger and this
+   * tier from the one handler the link holds.
    */
-  private onPayload(payload: Uint8Array): void {
+  onPayload(payload: Uint8Array): void {
     if (this.destroyed) return;
     const reply = encoding.createEncoder();
     let wrote = false;
@@ -394,8 +493,11 @@ export class MuxRoom {
    *
    * A room with no local state says nothing; the link rotates, so another room
    * answers instead.
+   *
+   * Public so an external owner can hand the link's rotation to whichever tier the
+   * room is on.
    */
-  private onProbe(): void {
+  onProbe(): void {
     if (this.destroyed) return;
     const state = this.awareness.getLocalState();
     if (state === null) return;
@@ -440,6 +542,27 @@ export class MuxRoom {
     if (this.destroyed || !this._synced || !this.link.connected) return false;
     this.link.recycle();
     return true;
+  }
+
+  /**
+   * `AckProvider.outstanding` — how many questions this wire is carrying, counted
+   * so that the number is true the instant `ProviderAck.attach` reads it.
+   *
+   * ⚠ `max(1, n)` AND NOT `n`, and the one is not a floor for safety's sake — it is
+   * the Step1 this room is ABOUT to write. `attach` runs from `notifyAckStatus()`
+   * inside `onLinkOpen`, one statement before the handshake goes out, and the owner
+   * cannot count a frame that has not been written yet. So a carrier reporting zero
+   * means "your handshake will be the only question", which is one; a carrier
+   * reporting two means "there are already two and you will write none", which is
+   * two. Both are the count that will be true when this method returns.
+   *
+   * In default mode there is no carrier and no other writer, so this is the plain
+   * one `ProviderAck` has always seeded itself with.
+   */
+  private seedForAck(): number {
+    const carrier = this.carrier;
+    if (carrier === undefined) return 1;
+    return Math.max(1, carrier.outstandingStep1s());
   }
 
   private write(payload: Uint8Array): void {
