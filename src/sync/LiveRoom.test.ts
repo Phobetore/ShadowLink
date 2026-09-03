@@ -1,0 +1,961 @@
+// src/sync/LiveRoom.test.ts
+// The switchover: what a room does when its document arrives and when it leaves
+// (P3 spec §2, I17, I24, I25, I27; slice-4 plan Q2).
+//
+// ⚠ THE FIRST CASE IN THIS FILE WAS WRITTEN BEFORE `attach` WAS, and it is the one
+// that decides whether this unit closes I17 or reopens it quietly. The hazard is
+// not a frame going missing; it is a frame ARRIVING and being counted as the answer
+// to a different question. A room hydrating onto a wire that already carries an
+// unanswered SyncStep1 — which is every note open in a vault that has just
+// connected — puts a second question on it, and `ProviderAck` identifies an answer
+// POSITIONALLY. The cold answer then retires the hot question's count, the next
+// flush's target is met by a reply the server generated before it saw the edits
+// that flush exists to prove, and `s: 1` is written for a publish the server never
+// received. `ProviderAck`'s own header calls that permanent content loss rather
+// than a retry.
+//
+// ⚠ AND THE FAKE HAS TO BE ABLE TO SAY THE THING THAT IS WRONG. Two instruments do
+// the work here and neither is a hook in shipped code:
+//
+//  * `deliveryMode: 'deferred'` gives the wire a MIDDLE. In `'immediate'` the
+//    server's answer arrives inside the call that asked, so "hydrated while a
+//    question was outstanding" is unconstructible and every case reads as
+//    well-behaved. It is the mode in which the ordinary production ordering — ask,
+//    then hydrate, then get the answer — is expressible at all.
+//  * `hold`/`release` parks a room's frames in BOTH directions, so a flush's own
+//    question can sit unread by the server while somebody else's answer lands.
+//
+// The reentrancy the switch has to survive is not injected either: `FakeMuxSocket`
+// answers a SyncStep1 on the caller's own stack, so the handshake `attach` writes
+// is answered while `attach` is still running. That is the frame that lands inside
+// the switch, and it is there by the fake's construction rather than by a seam this
+// file asked production code to grow.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import * as Y from 'yjs';
+import { Awareness } from 'y-protocols/awareness';
+import * as encoding from 'lib0/encoding';
+import * as decoding from 'lib0/decoding';
+import * as syncProtocol from 'y-protocols/sync';
+
+import { FakeMux, type FakeMuxOptions, type FakeMuxSocket, FakeVault } from './fakes.ts';
+import { DeviceState, type StatePort } from './DeviceState.ts';
+import { MuxLink } from './MuxLink.ts';
+import { MuxRoom } from './MuxRoom.ts';
+import { MuxRoomTransport } from './MuxRoomTransport.ts';
+import { EMPTY_UPDATE, RoomLedger } from './RoomLedger.ts';
+import { RoomRegistry } from './RoomRegistry.ts';
+import { RoomRoster } from './RoomRoster.ts';
+import type { HotTier, LiveRoom } from './LiveRoom.ts';
+
+const ROOM = 'n_aaaaaaaaaaaaaaaaaaaaaa';
+const OTHER = 'n_bbbbbbbbbbbbbbbbbbbbbb';
+
+const MESSAGE_SYNC = 0;
+const MESSAGE_AWARENESS = 1;
+const MESSAGE_AUTH = 2;
+
+/** The ledger's shipped tuning, spelled here so a case can move one number. */
+const TUNING = { compactFrames: 500, compactRatio: 4, foldPendingMax: 500 };
+
+// ================================================================ the bench
+
+interface Hot {
+  tier: HotTier;
+  doc: Y.Doc;
+  awareness: Awareness;
+  /** Evict if still hot, then release the document and the awareness. */
+  drop(): void;
+}
+
+interface Bench {
+  mux: FakeMux;
+  link: MuxLink;
+  ledger: RoomLedger;
+  roster: RoomRoster;
+  socket(): FakeMuxSocket;
+  /** Advance the link's own timers — the reconnect ladder, in one statement. */
+  fire(): void;
+  /** Put a document on the room, exactly as `MuxRoomTransport` does. */
+  hydrate(live: LiveRoom, seed?: string): Hot;
+  destroy(): void;
+}
+
+function bench(options: FakeMuxOptions = {}, ledger?: RoomLedger): Bench {
+  const mux = new FakeMux(options);
+  const timers: Array<{ fn: () => void } | undefined> = [];
+  const link = new MuxLink({
+    serverUrl: 'ws://host:1234',
+    serverKey: 'sk',
+    workspaceId: 'ws-1',
+    openSocket: mux.openSocket,
+    setTimer: (fn) => { timers.push({ fn }); return timers.length; },
+    clearTimer: (handle) => { timers[(handle as number) - 1] = undefined; },
+  });
+  const rows = ledger ?? new RoomLedger(TUNING);
+  const roster = new RoomRoster(link, rows);
+  const hydrated: Hot[] = [];
+  link.connect();
+  return {
+    mux,
+    link,
+    ledger: rows,
+    roster,
+    socket: () => {
+      const live = mux.liveSockets;
+      assert.ok(live.length > 0, 'the link has no socket');
+      return live[live.length - 1]!;
+    },
+    fire: () => {
+      for (const timer of timers.splice(0)) timer?.fn();
+    },
+    hydrate: (live, seed) => {
+      const doc = new Y.Doc();
+      const awareness = new Awareness(doc);
+      let dropped = false;
+      // ⚠ THE SAME FACTORY `MuxRoomTransport` PASSES, spelled out rather than
+      // reached through the registry, so a case can drive the switchover without a
+      // refcount deciding when it happens. The count is a THUNK for the reason the
+      // transport's is: it moves between this closure being written and
+      // `ProviderAck.attach` reading it.
+      const tier = live.attach(doc, (sub, owner) => new MuxRoom(link, live.room, doc, {
+        awareness,
+        subscription: { sub, outstandingStep1s: () => owner.outstanding },
+      }));
+      if (seed !== undefined) doc.getText('content').insert(0, seed);
+      const hot: Hot = {
+        tier,
+        doc,
+        awareness,
+        drop: () => {
+          // ⚠ IDEMPOTENT, AND THE BENCH DROPS WHATEVER A CASE DID NOT. An
+          // `Awareness` holds a 3-second interval, so one assertion failing before
+          // its own teardown turns a red case into a hung FILE — which is a suite
+          // that reports the wrong thing about every case after it.
+          if (dropped) return;
+          dropped = true;
+          if (live.isHot) live.detach();
+          awareness.destroy();
+          doc.destroy();
+        },
+      };
+      hydrated.push(hot);
+      return hot;
+    },
+    destroy: () => {
+      for (const hot of hydrated) hot.drop();
+      roster.destroy();
+      link.destroy();
+    },
+  };
+}
+
+function tick(ms = 0): Promise<void> {
+  return new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+}
+
+/** Attach a settled-flag to a promise, so "has NOT resolved yet" is assertable. */
+function watch(promise: Promise<boolean>): { done: boolean; value: boolean | null } {
+  const state: { done: boolean; value: boolean | null } = { done: false, value: null };
+  void promise.then((value) => { state.done = true; state.value = value; });
+  return state;
+}
+
+/** A real SyncStep2, encoded as the server encodes one: an answer to SOME question. */
+function step2Frame(): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  syncProtocol.writeSyncStep2(enc, new Y.Doc());
+  return encoding.toUint8Array(enc);
+}
+
+function step1Frame(stateVector: Uint8Array): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  encoding.writeVarUint(enc, 0);
+  encoding.writeVarUint8Array(enc, stateVector);
+  return encoding.toUint8Array(enc);
+}
+
+/** A frame carrying a document update, the tag `DocHub` relays for a keystroke. */
+function updateFrame(update: Uint8Array): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MESSAGE_SYNC);
+  encoding.writeVarUint(enc, 2);
+  encoding.writeVarUint8Array(enc, update);
+  return encoding.toUint8Array(enc);
+}
+
+/**
+ * The SyncStep1s this client wrote for `room` — QUESTIONS, and nothing else.
+ *
+ * The outer tag alone counts the client's ANSWER to the server's own Step1 as
+ * though this client had asked something, and I17 is entirely about the
+ * difference.
+ */
+function step1Bodies(socket: FakeMuxSocket, room: string): Uint8Array[] {
+  return socket.sent
+    .filter((f) => f.room === room && f.payload[0] === MESSAGE_SYNC && f.payload[1] === 0)
+    .map((f) => {
+      const dec = decoding.createDecoder(f.payload);
+      decoding.readVarUint(dec);
+      decoding.readVarUint(dec);
+      return decoding.readVarUint8Array(dec);
+    });
+}
+
+function subTags(socket: FakeMuxSocket, room: string): number[] {
+  return socket.sent
+    .filter((f) => f.room === room && f.payload[0] === MESSAGE_SYNC)
+    .map((f) => f.payload[1]!);
+}
+
+/** What the ledger's bytes say the room's text is, with no live document anywhere. */
+function ledgerText(ledger: RoomLedger, room: string): string {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, ledger.bytes(room));
+    return doc.getText('content').toString();
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Every frame left with exactly ONE outcome, and the outcomes sum to the arrivals. */
+function assertConserved(live: LiveRoom, mux: FakeMux): void {
+  const c = live.census();
+  assert.equal(
+    c.frames,
+    c.hotFrames + c.merged + c.answered + c.refused + c.presenceDropped + c.malformed + c.ignored,
+    'a frame arrived with no accounted outcome, or with two',
+  );
+  assert.equal(c.frames, mux.framesTo(c.room), 'the room and the wire disagree about arrivals');
+  assert.equal(
+    c.hotSyncDelivered, c.hotSyncFrames,
+    'a sync frame arrived while the room was hot and never reached the tier',
+  );
+}
+
+// ================================================================ I17
+
+test('I17: a room hydrating onto an unanswered COLD question waits for its OWN answer', async () => {
+  // ⚠ THE CASE THIS UNIT WAS BUILT AROUND, and it is the ORDINARY ordering rather
+  // than a race: `ensure` writes the cold handshake and `attach` runs in the very
+  // next statement, so on a real socket the answer cannot possibly have come back.
+  // Deferred delivery is what lets a fake say that; in `'immediate'` the answer
+  // lands inside `ensure` and this state does not exist.
+  const b = bench({ deliveryMode: 'deferred' });
+  try {
+    const live = b.roster.ensure(ROOM);
+    assert.equal(b.mux.step1sFrom(ROOM), 1, 'the cold tier asked nothing');
+    assert.equal(live.outstanding, 1, 'the cold question was not counted');
+
+    const hot = b.hydrate(live);
+    assert.equal(
+      b.mux.step1sFrom(ROOM), 1,
+      'the hot tier put a SECOND question on a wire that was already carrying one',
+    );
+    assert.equal(hot.tier.synced, false, 'a room that asked nothing reported a handshake');
+
+    hot.doc.getText('content').insert(0, 'bytes the server has not answered for');
+    assert.equal(b.mux.text(ROOM), 'bytes the server has not answered for',
+      'the edit never reached the server, so nothing below is unproved');
+
+    b.mux.hold(ROOM);                        // the flush's question, parked in flight
+    const flush = hot.tier.flush(2_000);
+    const state = watch(flush);
+    assert.equal(live.outstanding, 2, 'the flush\'s own question was not counted');
+    assert.equal(b.mux.step1sFrom(ROOM), 2, 'the flush asked nothing');
+
+    // The server's answer to the COLD handshake — queued since before the hydrate —
+    // arrives now. It is a valid answer for this document, because the cold state
+    // vector is the hydrated document's state vector.
+    await tick();
+    assert.ok(b.mux.step2sTo(ROOM) >= 1, 'the cold answer never arrived');
+    assert.equal(hot.tier.synced, true, 'the cold answer did not count as this room\'s handshake');
+    assert.equal(
+      state.done, false,
+      'a reply owed to the COLD handshake confirmed a flush the server had not read',
+    );
+
+    // And now the server reads the flush's own question and answers it.
+    b.mux.release(ROOM);
+    assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
+    assertConserved(live, b.mux);
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('I17: a timed-out flush\'s question carried across an evict seeds the next ack with TWO', async () => {
+  // ⚠ THE CASE A FLAG CANNOT EXPRESS, which is why `outstanding` is a NUMBER. A
+  // room can be re-hydrated with two questions on the wire — the cold handshake and
+  // a flush whose deadline passed while its question was still in flight — and a
+  // seed of one confirms the next flush on the first stranger's reply. Seeded
+  // truthfully, the same run needs all three.
+  //
+  // The room is HELD in both directions throughout, so nothing this client writes
+  // is ever read and nothing is ever answered until the case says so.
+  const b = bench();
+  try {
+    b.mux.hold(ROOM);
+    const live = b.roster.ensure(ROOM);
+    assert.equal(live.outstanding, 1, 'the cold handshake was not counted');
+
+    const first = b.hydrate(live, 'first');
+    assert.equal(b.mux.step1sFrom(ROOM), 1, 'the hot tier asked a second question');
+
+    const stalled = await first.tier.flush(60);
+    assert.equal(stalled, false, 'a flush confirmed against a server that has read nothing');
+    assert.equal(live.outstanding, 2, 'the flush\'s question was not carried');
+    assert.equal(b.link.stats.recycles, 0,
+      'a room that never synced reported a stall and took the whole link with it');
+
+    live.detach();
+    first.drop();
+    assert.equal(
+      live.outstanding, 2,
+      'the evict cleared a question that is still on the wire — outstanding is the '
+      + 'connection\'s, not the tier\'s',
+    );
+
+    const asked = b.mux.step1sFrom(ROOM);
+    assert.equal(asked, 2, 'the cold handshake and the flush are the two on the wire');
+    const second = b.hydrate(live);
+    assert.equal(b.mux.step1sFrom(ROOM), asked, 'the re-hydrate asked a third question');
+    assert.equal(second.doc.getText('content').toString(), 'first',
+      'the evict lost what was typed before it');
+
+    second.doc.getText('content').insert(5, ' + second');
+    const flush = second.tier.flush(2_000);
+    const state = watch(flush);
+
+    // Two replies that are owed to somebody else. A seed of one confirms on the
+    // second of these, which is the mutation this case exists to kill.
+    live.onPayload(step2Frame());
+    await tick();
+    assert.equal(state.done, false, 'the first reply owed to another question confirmed this flush');
+    live.onPayload(step2Frame());
+    await tick();
+    assert.equal(state.done, false, 'the second reply owed to another question confirmed this flush');
+
+    live.onPayload(step2Frame());
+    assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
+    second.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+// ================================================================ (c) the switch
+
+test('the reply that arrives INSIDE attach is applied, not merely recorded', () => {
+  // ⚠ THE REENTRANCY, AND NO SHIPPED HOOK. `FakeMuxSocket` answers a SyncStep1 on
+  // the caller's own stack, so the SyncStep2 answering `attach`'s handshake lands
+  // while `attach` is still executing. A version that handshakes before it assigns
+  // `tier` appends that Step2 to the ledger and never applies it: the document is
+  // empty, `hotSyncDelivered` falls short of `hotSyncFrames`, and the room is
+  // silently a room whose text nobody has.
+  //
+  // The server is made to be AHEAD of the ledger by cutting the room while a peer
+  // writes, so the reentrant answer carries something rather than nothing.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    assert.equal(live.coldSynced, true, 'the cold handshake never completed');
+
+    b.mux.cut(ROOM);
+    b.mux.seed(ROOM, 'written while this client was not listening');
+    b.mux.heal(ROOM);
+    assert.equal(ledgerText(b.ledger, ROOM), '', 'the cut did not cut');
+
+    const before = live.census();
+    const hot = b.hydrate(live);
+
+    assert.equal(
+      hot.doc.getText('content').toString(), 'written while this client was not listening',
+      'the answer that arrived inside attach was recorded and never applied',
+    );
+    assert.equal(
+      ledgerText(b.ledger, ROOM), 'written while this client was not listening',
+      'the answer that arrived inside attach was applied and never recorded',
+    );
+    const after = live.census();
+    assert.ok(after.hotSyncFrames >= 1, 'nothing arrived inside attach at all');
+    assert.equal(after.hotSyncDelivered, after.hotSyncFrames);
+    assert.equal(after.merged, before.merged, 'a frame was recorded as though the room were cold');
+    assertConserved(live, b.mux);
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a hydrate writes exactly ONE question and never the ledger as an update', () => {
+  // ⚠ THE ORDERING THIS CASE PINS is `applyUpdate` BEFORE `make`. Moved below it,
+  // the tier's own `doc.on('update')` is already registered when the hydrate runs
+  // and writes the room's whole history back to the server as one Update frame —
+  // on every note open, growing with the note. It costs nothing anybody would
+  // notice on an empty room, which is why the room here has history first.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const warm = b.hydrate(live, 'a paragraph this client has already published');
+    warm.drop();                                            // evicted, bytes in the ledger
+
+    const socket = b.socket();
+    const mark = socket.sent.filter((f) => f.room === ROOM).length;
+    const hot = b.hydrate(live);
+    const written = socket.sent.filter((f) => f.room === ROOM).slice(mark);
+
+    assert.equal(
+      written.filter((f) => f.payload[0] === MESSAGE_SYNC && f.payload[1] === 0).length, 1,
+      'a hydrate asked something other than exactly one question',
+    );
+    assert.equal(
+      written.filter((f) => f.payload[0] === MESSAGE_SYNC && f.payload[1] === 2).length, 0,
+      'the hydrate echoed the ledger back to the server as a local update',
+    );
+    assert.equal(hot.doc.getText('content').toString(),
+      'a paragraph this client has already published');
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a frame parked across the switch is applied, whichever side of it is released', () => {
+  // `hold`/`release` places a frame before or after any step of `attach` from the
+  // outside. Both orders, one room each, and the text is the same either way.
+  for (const releaseAfter of [true, false]) {
+    const b = bench();
+    try {
+      const live = b.roster.ensure(ROOM);
+      b.mux.hold(ROOM);
+      b.mux.seed(ROOM, 'in flight across the switch');
+
+      if (!releaseAfter) b.mux.release(ROOM);
+      const hot = b.hydrate(live);
+      if (releaseAfter) b.mux.release(ROOM);
+
+      assert.equal(
+        hot.doc.getText('content').toString(), 'in flight across the switch',
+        `a frame released ${releaseAfter ? 'after' : 'before'} the switch was lost`,
+      );
+      assert.equal(ledgerText(b.ledger, ROOM), 'in flight across the switch');
+      assertConserved(live, b.mux);
+      hot.drop();
+    } finally {
+      b.destroy();
+    }
+  }
+});
+
+// ================================================================ (a) and (d)
+
+test('the ledger records on both tiers, and the two agree at every eviction', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+
+    // Cold: a peer writes while this client holds no document at all.
+    b.mux.seed(ROOM, 'from a peer, cold. ');
+    assert.equal(live.isHot, false, 'the room was hot before anybody hydrated it');
+    assert.equal(ledgerText(b.ledger, ROOM), 'from a peer, cold. ');
+
+    // Hot: this client's own typing AND a peer's, on the same document.
+    const hot = b.hydrate(live);
+    hot.doc.getText('content').insert(hot.doc.getText('content').length, 'typed here. ');
+    const peerText = b.mux.doc(ROOM).getText('content');
+    peerText.insert(peerText.length, 'from a peer, hot. ');
+    assert.equal(hot.doc.getText('content').toString(),
+      'from a peer, cold. typed here. from a peer, hot. ');
+
+    const c = live.census();
+    assert.ok(c.localUpdates >= 1, 'the local-update listener never appended anything');
+    assertConserved(live, b.mux);
+
+    // Evicted: the ledger holds everything the document did, with no document left.
+    live.detach();
+    hot.awareness.destroy();
+    hot.doc.destroy();
+    assert.equal(ledgerText(b.ledger, ROOM), 'from a peer, cold. typed here. from a peer, hot. ');
+
+    const row = b.ledger.room(ROOM)!;
+    assert.equal(row.divergences, 0,
+      'the document and the bytes had drifted, so something was appended nowhere');
+    assert.equal(row.evictFallbacks, 0, 'the encode refused on a healthy document');
+    assert.equal(row.frames, row.folded + row.pending + row.malformed, 'the ledger lost count');
+
+    // Cold again, and still recording.
+    peerText.insert(peerText.length, 'and after the evict.');
+    assert.equal(ledgerText(b.ledger, ROOM),
+      'from a peer, cold. typed here. from a peer, hot. and after the evict.');
+
+    const back = b.hydrate(live);
+    assert.equal(back.doc.getText('content').toString(),
+      'from a peer, cold. typed here. from a peer, hot. and after the evict.');
+    back.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a frame that does not decode is counted and is never fatal', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const socket = b.socket();
+
+    // Undecodable as a tagged message at all: counted here, and it must not stop
+    // the room working afterwards.
+    socket.push(ROOM, new Uint8Array([0, 2, 9, 9, 9]));
+    assert.equal(live.census().malformed, 1, 'a frame that decodes as nothing was not counted');
+
+    // Decodable as an update and refused by the MERGE, which is where a merge is
+    // paid anyway. The ledger's row says so; this object counts it as an arrival.
+    socket.push(ROOM, updateFrame(new Uint8Array([0, 2, 9, 9, 9])));
+    b.ledger.fold(ROOM);
+    assert.equal(b.ledger.room(ROOM)!.malformed, 1, 'the merge accepted a malformed update');
+
+    // And a tag this client has nothing to do with while cold.
+    socket.push(ROOM, new Uint8Array([MESSAGE_AWARENESS, 0]));
+    assert.ok(live.census().presenceDropped >= 1, 'a cold room kept an awareness frame');
+    socket.push(ROOM, new Uint8Array([MESSAGE_AUTH, 0]));
+    assert.equal(live.census().ignored, 1, 'an auth frame was accounted as something else');
+
+    // Still working.
+    b.mux.seed(ROOM, 'after four frames the room could not use');
+    assert.equal(ledgerText(b.ledger, ROOM), 'after four frames the room could not use');
+    assert.equal(b.link.stats.handlerThrew, 0, 'a frame took the handler down with it');
+    assertConserved(live, b.mux);
+  } finally {
+    b.destroy();
+  }
+});
+
+// ================================================================ the cold protocol
+
+test('a cold room answers a SyncStep1 from its bytes, and uploads what it holds', () => {
+  // ⚠ THE COLD UPLOAD, with no document anywhere on this client. The room is cut
+  // while a local edit is made, so the ledger holds bytes the server has never
+  // seen; the reconnect's re-handshake is what carries them up, answered out of
+  // `RoomLedger.answerStep1` rather than out of a `Y.Doc`.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+    b.mux.cut(ROOM);
+    hot.doc.getText('content').insert(0, 'typed while the room was cut');
+    assert.equal(b.mux.text(ROOM), '', 'the cut did not cut, so nothing below is offline');
+    hot.drop();                                            // evicted with an unsent edit
+
+    assert.equal(ledgerText(b.ledger, ROOM), 'typed while the room was cut');
+    b.mux.heal(ROOM);
+    b.mux.dropSockets();
+    assert.equal(live.outstanding, 0, 'the close did not reset the count');
+    assert.equal(live.coldSynced, false, 'a room on a dead link still claimed a handshake');
+    b.fire();                                              // the ladder dials again
+
+    assert.equal(b.link.connected, true, 'the link never came back');
+    assert.ok(live.census().answered >= 1, 'the cold room never answered the server');
+    assert.equal(b.mux.text(ROOM), 'typed while the room was cut',
+      'the edit the ledger was holding never reached the server');
+    assert.equal(live.isHot, false, 'a document was built to do it');
+    assert.equal(live.coldSynced, true, 'the re-handshake never completed');
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a SyncStep1 this client cannot decode is answered with nothing, and counted', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const socket = b.socket();
+    const before = socket.sent.filter((f) => f.room === ROOM).length;
+    // The server writes its own SyncStep1 the first time a socket names a room, and
+    // this cold room has already answered it: the case is about the NEXT one.
+    const answered = live.census().answered;
+
+    live.onPayload(step1Frame(new Uint8Array([9, 9, 9, 9, 9])));
+
+    assert.equal(live.census().refused, 1, 'a refusal was accounted as an answer');
+    assert.equal(b.ledger.room(ROOM)!.answersRefused, 1, 'the ledger did not count the refusal');
+    assert.equal(
+      socket.sent.filter((f) => f.room === ROOM).length, before,
+      'a state vector that would not decode was answered anyway',
+    );
+    // A SyncStep1 is a question, and the peer asks it again.
+    live.onPayload(step1Frame(Y.encodeStateVector(new Y.Doc())));
+    assert.equal(live.census().answered, answered + 1, 'the next honest question went unanswered');
+  } finally {
+    b.destroy();
+  }
+});
+
+test('the count resets on close, so the next connect re-handshakes (I24)', () => {
+  // ⚠ THE RESET LIVES IN THIS OBJECT and nothing else would report its absence.
+  // `MuxRoom.onLinkClose` detaches its ack without re-seeding, so an owner carrying
+  // a stale non-zero across a reconnect writes NO re-handshake at all: the room is
+  // subscribed, the link is up, and it never syncs again, with no error anywhere.
+  const b = bench({ deliveryMode: 'deferred' });
+  try {
+    const live = b.roster.ensure(ROOM);
+    assert.equal(live.outstanding, 1, 'the cold handshake was not counted');
+
+    // The socket dies with the question still unanswered — the state that strands a
+    // room for ever if the count survives it.
+    b.mux.dropSockets();
+    assert.equal(live.outstanding, 0, 'a question that died with its socket is still counted');
+
+    b.fire();
+    assert.equal(b.link.connected, true, 'the link never came back');
+    assert.equal(b.mux.step1sFrom(ROOM), 2, 'the room did not re-handshake on the new connection');
+    assert.equal(live.outstanding, 1);
+  } finally {
+    b.destroy();
+  }
+});
+
+// ================================================================ a swap that throws
+
+test('a hydrate that cannot parse its bytes resets the row, counts, and stays subscribed', () => {
+  // ⚠ THE DOUBLE IS THE INSTRUMENT. The ledger's own induction says bytes it
+  // accepted are bytes a document accepts, so this state is unreachable from a
+  // healthy row — and it is exactly what a torn persisted cache produces two slices
+  // from now. A ledger that hands back bytes no document will take is the only
+  // honest way to reach the branch, and the branch has to be reachable or its
+  // counter is decoration.
+  class TornLedger extends RoomLedger {
+    torn = new Set<string>();
+    bytes(room: string): Uint8Array {
+      if (this.torn.has(room)) return new Uint8Array([0, 2, 9, 9, 9]);
+      return super.bytes(room);
+    }
+  }
+  const rows = new TornLedger(TUNING);
+  const b = bench({}, rows);
+  try {
+    const live = b.roster.ensure(ROOM);
+    b.mux.seed(ROOM, 'history the row is about to lose');
+    assert.equal(ledgerText(rows, ROOM), 'history the row is about to lose');
+
+    rows.torn.add(ROOM);
+    const doc = new Y.Doc();
+    assert.throws(
+      () => live.attach(doc, () => { throw new Error('the tier must never be built'); }),
+      'a hydrate that could not parse its bytes was reported as a success',
+    );
+    doc.destroy();
+
+    assert.equal(live.census().hydrateFailed, 1, 'the failure was not counted');
+    assert.equal(rows.room(ROOM)!.resets, 1, 'the row was kept, so the next handshake seeds');
+    assert.equal(live.isHot, false, 'the room is hot with no document');
+    assert.equal(b.link.roomCount, 1, 'the frame stream was torn down with the hydrate');
+    assert.equal(b.mux.leavesFor(ROOM), 0, 'a failed hydrate left the room');
+
+    // I24: the next handshake asks from an EMPTY state vector — a full re-download,
+    // never a seed.
+    rows.torn.delete(ROOM);
+    assert.deepEqual([...rows.bytes(ROOM)], [...EMPTY_UPDATE], 'the row was not reset');
+    b.mux.dropSockets();
+    b.fire();
+    const asked = step1Bodies(b.socket(), ROOM);
+    assert.deepEqual(
+      [...asked[asked.length - 1]!], [...Y.encodeStateVector(new Y.Doc())],
+      'the room re-handshaked from a state vector it could not justify',
+    );
+
+    // And it recovers: the server sends everything again.
+    assert.equal(ledgerText(rows, ROOM), 'history the row is about to lose');
+  } finally {
+    b.destroy();
+  }
+});
+
+test('an eviction whose encode throws folds, counts, and costs no bytes', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live, 'typed and then unencodable');
+
+    // A REAL document with a real history whose encoder refuses — the same shape
+    // the ledger's own harness uses, so the branch is reached through the call
+    // `reconcileFromDoc` actually makes rather than through a duck-typed stand-in.
+    const store = hot.doc.store;
+    Object.defineProperty(hot.doc, 'store', {
+      configurable: true,
+      get(): never { throw new Error('the store is torn'); },
+    });
+    live.detach();
+    Object.defineProperty(hot.doc, 'store', { configurable: true, value: store, writable: true });
+    hot.awareness.destroy();
+    hot.doc.destroy();
+
+    const row = b.ledger.room(ROOM)!;
+    assert.equal(row.evictFallbacks, 1, 'the refusal was not counted');
+    assert.equal(row.divergences, 0, 'a refusal was called a divergence');
+    assert.equal(ledgerText(b.ledger, ROOM), 'typed and then unencodable',
+      'a refused encode cost the room its bytes');
+
+    const back = b.hydrate(live);
+    assert.equal(back.doc.getText('content').toString(), 'typed and then unencodable');
+    back.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a second hydrate of a room that is already hot is refused', () => {
+  // The registry's own guarantee, one level up: a room that already has a document
+  // cannot be given a second one. `MuxLink.subscribe` used to be what refused this,
+  // and it no longer can — `attach` is not a subscribe.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+    const second = new Y.Doc();
+    assert.throws(
+      () => live.attach(second, () => { throw new Error('the tier must never be built'); }),
+      /already subscribed/,
+      'a second document was hydrated onto a live room',
+    );
+    second.destroy();
+    assert.equal(live.census().hydrates, 1);
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+// ================================================================ through the registry
+
+test('the registry path is master\'s wire: one leave at refcount zero, and a warmer re-open', async () => {
+  const mux = new FakeMux();
+  const link = new MuxLink({
+    serverUrl: 'ws://host:1234', serverKey: 'sk', workspaceId: 'ws-1',
+    openSocket: mux.openSocket,
+  });
+  const transport = new MuxRoomTransport(link);
+  const registry = new RoomRegistry(transport);
+  link.connect();
+  try {
+    const first = registry.acquire(ROOM);
+    first.doc.getText('content').insert(0, 'what the user typed');
+    assert.equal(registry.liveDocs(ROOM), 1);
+    assert.equal(registry.docsBuilt(ROOM), 1);
+    assert.deepEqual(link.roomNames(), [ROOM], 'one subscription');
+
+    first.release();
+    assert.equal(registry.liveDocs(ROOM), 0, 'the document outlived its last borrower');
+    assert.deepEqual(link.roomNames(), [], 'the subscription outlived every borrower');
+    assert.equal(mux.leavesFor(ROOM), 1, 'refcount zero did not leave the room');
+    assert.equal(transport.roster.census().rooms, 0, 'the roster kept a room it had left');
+    assert.equal(transport.roster.census().left, 1);
+
+    // And it comes back, with the bytes it had: `docsBuilt` still means "went to
+    // zero and was asked again", which is what it means on master.
+    const second = registry.acquire(ROOM);
+    assert.equal(registry.docsBuilt(ROOM), 2, 'the leak detector stopped detecting');
+    assert.equal(second.doc.getText('content').toString(), 'what the user typed',
+      're-acquiring a room lost what was in it');
+    assert.equal(second.synced, true);
+    assert.equal(mux.openCount(ROOM), 2, 'the room was left, so the server opened it again');
+    second.release();
+  } finally {
+    registry.destroy();
+    link.destroy();
+  }
+});
+
+test('a hot room and a cold room on one link do not reach each other', () => {
+  const b = bench();
+  try {
+    const hotRoom = b.roster.ensure(ROOM);
+    const coldRoom = b.roster.ensure(OTHER);
+    const hot = b.hydrate(hotRoom);
+
+    b.mux.seed(ROOM, 'for the hot one');
+    b.mux.seed(OTHER, 'for the cold one');
+
+    assert.equal(hot.doc.getText('content').toString(), 'for the hot one');
+    assert.equal(ledgerText(b.ledger, ROOM), 'for the hot one');
+    assert.equal(ledgerText(b.ledger, OTHER), 'for the cold one');
+    assert.equal(coldRoom.isHot, false);
+    assertConserved(hotRoom, b.mux);
+    assertConserved(coldRoom, b.mux);
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+// ================================================================ zero disk writes
+
+test('the whole switchover writes no device state and touches no file', async () => {
+  const written: string[] = [];
+  const port: StatePort = {
+    read: async () => null,
+    write: async (_key, data) => { written.push(data); },
+  };
+  const state = new DeviceState(port, 'device-1', 'ws-1', () => 1_700_000_000_000, 0);
+  const vault = new FakeVault();
+  const before = JSON.stringify(state.data);
+
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    for (let i = 0; i < 12; i++) {
+      const hot = b.hydrate(live);
+      hot.doc.getText('content').insert(hot.doc.getText('content').length, `cycle ${i}. `);
+      b.mux.seed(ROOM, `peer ${i}. `);
+      hot.drop();
+    }
+    assert.ok(b.ledger.census().bytes > 0, 'twelve cycles left the ledger with nothing in it');
+  } finally {
+    b.destroy();
+  }
+
+  assert.equal(JSON.stringify(state.data), before, 'the switchover moved something into state.data');
+  assert.deepEqual(written, [], 'a read-only slice reached the device-state port');
+  assert.deepEqual(
+    vault.calls.filter((c) => c.op !== 'stat' && c.op !== 'read' && c.op !== 'list'), [],
+    'a read-only slice wrote to the vault',
+  );
+});
+
+// ================================================================ the source rule
+
+/**
+ * The bodies of `attach` and `detach` may contain no suspension point and no
+ * leave.
+ *
+ * ⚠ WHY A SOURCE RULE RATHER THAN A BEHAVIOUR TEST. The property is that the
+ * switch has NO INTERIOR — that there is no instant between two of its statements
+ * at which the room is neither cold nor hot and a frame could land there. A
+ * behaviour test can only ever say "no frame landed in the interleavings I
+ * happened to write"; it cannot say the interleaving does not exist. One `await`
+ * added for a perfectly good reason — a persisted ledger read, two slices from now
+ * — reintroduces the whole class, and it would pass every case in this file.
+ */
+test('attach and detach contain no await, no timer and no unsubscribe', () => {
+  const source = readFileSync(fileURLToPath(new URL('./LiveRoom.ts', import.meta.url)), 'utf8');
+  for (const name of ['attach', 'detach']) {
+    const start = source.indexOf(`\n  ${name}(`);
+    assert.ok(start > 0, `LiveRoom no longer declares ${name}`);
+    const open = source.indexOf('{', start);
+    let depth = 0;
+    let end = open;
+    for (let i = open; i < source.length; i++) {
+      if (source[i] === '{') depth += 1;
+      else if (source[i] === '}') {
+        depth -= 1;
+        if (depth === 0) { end = i; break; }
+      }
+    }
+    const body = source.slice(open, end + 1);
+    assert.ok(body.length > 20, `${name}'s body was not found`);
+    for (const forbidden of ['await ', '.then(', 'queueMicrotask', 'setTimeout', 'unsubscribe']) {
+      assert.equal(
+        body.includes(forbidden), false,
+        `${name} contains "${forbidden}". A switch with a suspension point has an `
+        + 'interior, and a frame that lands in it belongs to neither tier; an '
+        + 'unsubscribe there is the link holding no handler for a room this client '
+        + 'still wants every frame for.',
+      );
+    }
+  }
+});
+
+test('the cold tier is reachable, from exactly the files that own it', () => {
+  // The inverse of the claim `ledger-differential.test.ts` carried while the ledger
+  // was unreachable: it is wired in now, and this says through what. A consumer
+  // that reached the ledger directly would be a second reader of a room's bytes
+  // with no subscription behind it, which is the shape lock 5 refuses on the wire.
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const importers = ['src/sync/LiveRoom.ts', 'src/sync/RoomRoster.ts', 'src/sync/MuxRoomTransport.ts']
+    .filter((rel) => /from\s*['"][^'"]*RoomLedger(\.ts)?['"]/.test(readFileSync(root + rel, 'utf8')));
+  assert.deepEqual(importers, [
+    'src/sync/LiveRoom.ts', 'src/sync/RoomRoster.ts', 'src/sync/MuxRoomTransport.ts',
+  ], 'the cold tier is not wired through the three files that own it');
+});
+
+// ================================================================ the census
+
+test('the roster leaves at refcount zero today, and the flag is the only thing that changes it', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live, 'held while the flag is false');
+    hot.awareness.destroy();
+    b.roster.evict(ROOM);
+    hot.doc.destroy();
+
+    assert.equal(b.mux.leavesFor(ROOM), 1, 'refcount zero did not leave the room');
+    assert.equal(b.roster.get(ROOM), undefined, 'the roster kept a room it had left');
+    assert.equal(b.roster.census().left, 1);
+
+    // The same call with the flag set is the whole of subscribe-all's wire change,
+    // and it is one flag so the unit that flips it owns the difference.
+    b.roster.keepPastZero = true;
+    const second = b.roster.ensure(ROOM);
+    const warm = b.hydrate(second);
+    warm.awareness.destroy();
+    b.roster.evict(ROOM);
+    warm.doc.destroy();
+
+    assert.equal(b.mux.leavesFor(ROOM), 1, 'the flag did not stop the leave');
+    assert.equal(b.roster.get(ROOM), second, 'the room was dropped with the flag set');
+    assert.equal(second.isHot, false, 'the evict did not evict');
+    assert.equal(b.roster.census().cold, 1);
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a cold room says nothing when the link probes, and a hot one answers', () => {
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const socket = b.socket();
+
+    const coldMark = socket.sent.filter((f) => f.room === ROOM).length;
+    live.onProbe();
+    assert.equal(
+      socket.sent.filter((f) => f.room === ROOM).length, coldMark,
+      'a cold room answered the probe, which it has no awareness to answer with',
+    );
+
+    const hot = b.hydrate(live);
+    hot.awareness.setLocalState({ user: { name: 'Ada' } });
+    const hotMark = socket.sent.filter((f) => f.room === ROOM).length;
+    const questionsBefore = subTags(socket, ROOM).filter((t) => t === 0).length;
+    live.onProbe();
+    assert.equal(
+      subTags(socket, ROOM).filter((t) => t === 0).length, questionsBefore,
+      'the probe put a question on the wire, which is what I17 refuses',
+    );
+    const written = socket.sent.filter((f) => f.room === ROOM).slice(hotMark);
+    assert.equal(written.length, 1, 'a hot room said nothing the server would answer');
+    assert.equal(written[0]!.payload[0], MESSAGE_AWARENESS, 'the probe was not the awareness echo');
+
+    // ⚠ TWO QUESTIONS PER OPEN IS THE FAKE'S SYNCHRONOUS DELIVERY, NOT A DEFECT,
+    // and it is worth naming because it is the one place this fake is not the
+    // production ordering. In `'immediate'` the cold handshake is ANSWERED inside
+    // `ensure`, so `outstanding` is back to zero by the time `attach` runs and the
+    // hot tier asks its own; over a real socket — and in `'deferred'` — the cold
+    // answer cannot have arrived yet and the hot tier writes nothing, which is what
+    // the first two cases in this file assert. What the probe may not do, on either
+    // ordering, is add one.
+    const questions = subTags(socket, ROOM).filter((t) => t === 0).length;
+    assert.equal(questions, 2, 'the open asked something other than the two handshakes');
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});

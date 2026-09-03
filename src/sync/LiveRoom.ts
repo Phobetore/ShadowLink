@@ -49,9 +49,9 @@
 //      document is empty for ever after.
 //
 //  (d) CONSERVATION IS A NUMBER PER ROOM. `frames` equals the sum of the seven
-//      outcomes below, at this object; `hotApplied === hotSyncFrames` while hot;
-//      `frames === FakeMux.framesTo(room)` at the wire. A hydrate that throws is
-//      visible in three places rather than none.
+//      outcomes below, at this object; `hotSyncDelivered === hotSyncFrames` while
+//      the room is hot; `frames === FakeMux.framesTo(room)` at the wire. A hydrate
+//      that throws is visible in three places rather than none.
 //
 // ⚠ AND THE ROOM CARRIES NO `Awareness` WHILE IT IS COLD. That is the structural
 // half of I27's defence and it is why this file imports nothing from
@@ -141,9 +141,18 @@ export interface LiveRoomCensus {
   readonly malformed: number;
   /** Frames with a tag this client has nothing to do with while cold (auth). */
   readonly ignored: number;
-  /** Sync frames seen since the last `attach`, and how many reached the tier. */
+  /**
+   * Sync frames seen since the last `attach`, and how many reached the tier.
+   *
+   * ⚠ DELIVERED, NOT "APPLIED", AND THE WORD IS THE HONEST ONE. What a document
+   * does with a frame is the document's business: a frame the merge refuses is
+   * counted `malformed` on the LEDGER's row, where the merge is being paid anyway,
+   * and the differential harness pins that the ledger is neither stricter nor
+   * looser than a `Y.Doc` on the same bytes. Calling this "applied" would put a
+   * claim about the document behind a counter that only knows about a call.
+   */
   readonly hotSyncFrames: number;
-  readonly hotApplied: number;
+  readonly hotSyncDelivered: number;
   /** Local updates on the hot document appended to the ledger by this object. */
   readonly localUpdates: number;
   readonly hydrates: number;
@@ -269,7 +278,7 @@ export class LiveRoom {
   private malformed = 0;
   private ignored = 0;
   private hotSyncFrames = 0;
-  private hotApplied = 0;
+  private hotSyncDelivered = 0;
   private localUpdates = 0;
   private hydrates = 0;
   private hydrateFailed = 0;
@@ -368,7 +377,7 @@ export class LiveRoom {
       malformed: this.malformed,
       ignored: this.ignored,
       hotSyncFrames: this.hotSyncFrames,
-      hotApplied: this.hotApplied,
+      hotSyncDelivered: this.hotSyncDelivered,
       localUpdates: this.localUpdates,
       hydrates: this.hydrates,
       hydrateFailed: this.hydrateFailed,
@@ -431,7 +440,7 @@ export class LiveRoom {
 
     this.hydrates += 1;
     this.hotSyncFrames = 0;
-    this.hotApplied = 0;
+    this.hotSyncDelivered = 0;
     this.doc = doc;
     this.tier = make(this.carrier, this);
     doc.on('update', this.onLocalUpdate);
@@ -580,7 +589,7 @@ export class LiveRoom {
       this.hotFrames += 1;
       if (isUpdate) this.hotSyncFrames += 1;
       tier.onPayload(raw);
-      if (isUpdate) this.hotApplied += 1;
+      if (isUpdate) this.hotSyncDelivered += 1;
       return;
     }
 
