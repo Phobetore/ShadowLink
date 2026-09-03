@@ -1147,6 +1147,10 @@ test('the bound is taken BEFORE the write: the queue is never seen above it, and
   assert.equal(closeCode, 1006, `the socket closed with ${String(closeCode)}, not 1006`);
   assert.ok(wrote < 8, 'every room was written despite the bound');
   assert.equal(mux.queuedBytes(), 0, 'the terminated socket kept its queue');
+  // ⚠ BOTH SIDES OF THE GAUGE, because `<=` alone is satisfied by a gauge that
+  // never moves — and a peak that reads zero forever would pass every bound
+  // assertion in this file while measuring nothing at all.
+  assert.ok(mux.stats.peakQueuedBytes > 0, 'the peak gauge never moved');
   assert.ok(
     mux.stats.peakQueuedBytes <= bound,
     `the queue was observed at ${mux.stats.peakQueuedBytes} against a bound of ${bound} — `
@@ -1204,8 +1208,11 @@ test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', asyn
   const perRoom = sizing.queuedBytes();
 
   // One wave plus a little headroom — and, stated as the premise it is, far below
-  // what the whole vault costs at once.
-  const bound = perRoom * (WAVE + 4);
+  // what the whole vault costs at once. The headroom is not decoration: a room's
+  // encoded size varies by a few bytes with the varuint width of its document's
+  // random clientID, so `perRoom` is an average taken from one sample and every
+  // comparison below is stated in rooms rather than in bytes.
+  const bound = perRoom * (WAVE + 8);
   assert.ok(perRoom * ROOMS > bound * 4,
     'the bound is not meaningfully below the seeded total; this case proves nothing');
 
@@ -1232,6 +1239,7 @@ test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', asyn
     + 'to avoid one');
   assert.equal(greedy.stats.overflows, 1);
   assert.ok(asked < ROOMS, `the whole vault was asked for before the bound fired (${asked})`);
+  assert.ok(greedy.stats.peakQueuedBytes > perRoom * 2, 'the peak gauge never moved');
   assert.ok(greedy.stats.peakQueuedBytes <= bound,
     'the queue was observed above the bound even in death');
 
@@ -1250,9 +1258,16 @@ test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', asyn
   assert.equal(cut, false, 'the paced client died too — the bound is not about pacing');
   assert.equal(paced.stats.overflows, 0);
   assert.equal(pacedSocket.readyState, 1);
-  assert.ok(paced.stats.peakQueuedBytes <= perRoom * (WAVE + 1),
-    `peak ${paced.stats.peakQueuedBytes} exceeded one wave (${perRoom * WAVE}) — `
-    + 'the pacing is not bounding what is in flight');
+  // ⚠ TWO-SIDED, because `<=` alone is satisfied by a gauge that never moves —
+  // and a peak stuck at zero would pass every bound assertion in this file while
+  // measuring nothing. One wave accumulates between drains and nothing more, so
+  // the peak is one wave to within the clientID variance, and 0.1x of the vault.
+  assert.ok(paced.stats.peakQueuedBytes >= perRoom * (WAVE - 4),
+    `peak ${paced.stats.peakQueuedBytes} is BELOW one wave (about ${perRoom * WAVE}) — `
+    + 'the gauge is not measuring what is actually in flight');
+  assert.ok(paced.stats.peakQueuedBytes <= perRoom * (WAVE + 4),
+    `peak ${paced.stats.peakQueuedBytes} exceeded one wave (about ${perRoom * WAVE}) `
+    + `against a vault of ${perRoom * ROOMS} — the pacing is not bounding what is in flight`);
   let answered = 0;
   for (let i = 0; i < ROOMS; i++) if (paced.step2sTo(burstRoom(i)) > 0) answered += 1;
   assert.equal(answered, ROOMS, `${answered} of ${ROOMS} rooms answered`);
