@@ -36,6 +36,9 @@ import {
   RegistryDocPort, RegistryProviderPort, RoomRegistry,
 } from '../../../src/sync/RoomRegistry.ts';
 import { openTreeTransport } from '../../../src/sync/LegacyTreeTransport.ts';
+import { DeviceState } from '../../../src/sync/DeviceState.ts';
+import { FakeEditorBinding, FakeVault } from '../../../src/sync/fakes.ts';
+import { WorkspaceSession } from '../../../src/sync/WorkspaceSession.ts';
 import { TreeDoc } from '../../../src/tree/TreeDoc.ts';
 
 // The same override `muxtree.mjs` makes and for the same measured reason: Node's
@@ -53,6 +56,11 @@ const KEEP = 'n_KeepTheVaultSocketAliv';
 
 /** What `WorkspaceSession.doOpen` announces, in the shape it announces it. */
 const ADA = { name: 'Ada', color: '#ff0000', colorLight: '#ff000033' };
+
+/** The share root the session's fake vault is rooted at. */
+const SHARE = 'Shared';
+/** A fixed clock, so a tree node's `c` is not a source of variance. */
+const NOW = 1_700_000_000_000;
 
 async function until(predicate, ms) {
   const deadline = Date.now() + ms;
@@ -163,6 +171,94 @@ function compatRuntime(config) {
     destroy() {
       docs.destroy();
       registry.destroy();
+    },
+  };
+}
+
+/** `DeviceState`'s port, in a Map. Nothing here reaches a disk. */
+class MemoryStatePort {
+  #store = new Map();
+  async read(key) {
+    const value = this.#store.get(key);
+    return value === undefined ? null : value;
+  }
+  async write(key, data) {
+    this.#store.set(key, data);
+  }
+}
+
+/**
+ * A runtime with the REAL `WorkspaceSession` on top of it — the layer every
+ * `81x` case so far has done without.
+ *
+ * ⚠ WHY IT HAS TO EXIST, AND WHY IT IS WORTH A PROCESS. Every case above drives
+ * `RegistryProviderPort` directly and calls `announcePresence` itself. That is
+ * the registry's half, and it is pinned; the line that actually shipped slice 3's
+ * defect is the session's — the one that used to write
+ * `provider.awareness.setLocalStateField('user', …)` and announced nothing at all
+ * against the null a previous departure left. It is pinned today only by a unit
+ * case against a double, and a double is precisely what let that defect through
+ * 1,098 green tests. With this the same question is asked of a real peer, across
+ * a real server, with the session doing its own open and its own close.
+ *
+ * Everything the session needs that is not the network is a fake, exactly as the
+ * unit harness builds it: the vault, the editor (which keeps a real
+ * `EditorState` and runs the shipped `CodeMirrorBinding` over it), the tree and
+ * the device state. The network — the part a fake cannot settle — is the caller's
+ * `rt`, which is either route.
+ */
+function sessionRuntime(rt, over = {}) {
+  const vault = new FakeVault();
+  const state = new DeviceState(
+    new MemoryStatePort(), 'device-1', rt.config.workspaceId, () => NOW, 0,
+  );
+  const tree = new TreeDoc();
+  const editor = new FakeEditorBinding(vault);
+  const notices = [];
+  const active = { path: null };
+  vault.seed(SHARE, 'd');
+
+  const session = new WorkspaceSession({
+    vault,
+    state,
+    tree,
+    providers: rt.providers,
+    editor,
+    shareRoot: () => SHARE,
+    activePath: () => active.path,
+    userName: ADA.name,
+    userColor: ADA.color,
+    notice: (msg) => { notices.push(msg); },
+    // Real waits, because the sync on the far side of them is a real one.
+    nodeWaitMs: 3_000,
+    syncTimeoutMs: 8_000,
+    ...over,
+  });
+
+  return {
+    ...rt,
+    vault,
+    state,
+    tree,
+    editor,
+    session,
+    notices,
+    active,
+    /** Mint a live file node, put it on disk, and open a leaf showing it. */
+    add(name, text, opts = {}) {
+      const id = tree.createNode({ k: 'f', d: '', n: name, ...(opts.s ? { s: 1 } : {}) }, NOW);
+      const path = `${SHARE}/${name}`;
+      vault.seed(path, 'f', text);
+      editor.openLeaf(path, text, { initialized: true });
+      state.data.materialized[id] = path;
+      if (opts.owned) state.data.owned[id] = true;
+      active.path = path;
+      return id;
+    },
+    async destroy() {
+      await session.destroy();
+      rt.destroy();
+      tree.doc.destroy();
     },
   };
 }
@@ -630,6 +726,104 @@ export function registerRoomCases(getServer, basePort) {
         rt.destroy();
         peer.destroy();
         peer.awareness.destroy();
+        peerDoc.destroy();
+      }
+    }
+  });
+
+  test('81j the SESSION\'s own arrive / leave / arrive is visible to a real peer, on either route', async () => {
+    // ⚠ THE HALF 81h CANNOT REACH, and the gap the slice-3 follow-up round flagged
+    // as the honest slice-4 addition. 81h drives `RegistryProviderPort` and calls
+    // `announcePresence` itself, so what it pins is the REGISTRY's write. The line
+    // that shipped the defect is the SESSION's: `doOpen` used to announce with
+    // `provider.awareness.setLocalStateField('user', …)`, which `y-protocols`
+    // makes a silent no-op against the null a previous departure left on a shared
+    // `Awareness`. Every `81x` case, and every one of 1,098 client cases, was
+    // green while a real peer saw nothing at all.
+    //
+    // So this one asks the session to do the whole thing — open the note, close
+    // it, open it again — and asks a real peer, on a real server, whether it can
+    // see the user. On BOTH routes, because a mutation sweep in slice 3 found the
+    // mux half pinned and the compatibility half not, and the mutant that
+    // survived was the one that lived on the route nobody was measuring.
+    //
+    // It is a PIN ON TODAY'S BEHAVIOUR, green as written against the shipped
+    // registry: nothing in slice 4 is supposed to move it, and if slice 4 moves
+    // it, that is the finding.
+    const server = getServer();
+    for (const route of ['mux', 'compat']) {
+      const workspace = `rooms81j${route}`;
+      const config = {
+        serverUrl: `ws://127.0.0.1:${server.port}`,
+        serverKey: server.serverKey,
+        workspaceId: workspace,
+      };
+      const base = route === 'mux' ? runtime(server, workspace) : compatRuntime(config);
+      const rt = sessionRuntime(base);
+      const peerDoc = new Y.Doc();
+      let peer = null;
+      try {
+        if (rt.link !== null) rt.link.connect();
+
+        const id = rt.add('note.md', 'first body', { s: 1, owned: true });
+        const room = `n_${id}`;
+
+        // ⚠ The publish queue takes the room FIRST and never lets go, which is
+        // what closing a note actually schedules — so the entry survives the
+        // close and the reopen lands on the very same shared `Awareness`. Without
+        // a second holder the entry is destroyed at refcount zero and the
+        // `Awareness` is rebuilt with a `{}` local state, which the broken field
+        // setter can write into perfectly well. That is not the case the user
+        // hits, and it is not the one that shipped.
+        const held = await rt.docs.openHeadless(room);
+        assert.equal(held.synced, true, `${route}: the queue's handle never synced`);
+        assert.equal(await rt.docs.insertIfEmpty(held.handle, 'first body'), true,
+          `${route}: the room refused its first bytes`);
+
+        peer = new WebsocketProvider(config.serverUrl, room, peerDoc, {
+          connect: true,
+          params: { t: config.serverKey, w: config.workspaceId },
+          disableBc: true,
+        });
+        assert.equal(await until(() => peer.synced, 8_000), true, `${route}: the peer never synced`);
+        const holdsAda = () => [...peer.awareness.getStates().values()]
+          .some((s) => s?.user?.name === 'Ada');
+
+        // ---- arrive
+        await rt.session.open(`${SHARE}/note.md`);
+        assert.equal(rt.session.openNodeId(), id,
+          `${route}: the session never bound the note — ${rt.notices.join(' | ')}`);
+        assert.equal(await until(holdsAda, 8_000), true,
+          `${route}: the session's FIRST arrival never reached the peer`);
+
+        // ---- leave
+        await rt.session.open(null);
+        assert.equal(rt.session.openNodeId(), null, `${route}: the session did not close`);
+        assert.equal(await until(() => !holdsAda(), 8_000), true,
+          `${route}: the departed cursor never left`);
+        assert.equal(rt.registry.liveDocs(room), 1,
+          `${route}: the room went; the queue was meant to be holding it`);
+
+        // ---- and arrive again, onto the entry the queue kept alive
+        const at = Date.now();
+        await rt.session.open(`${SHARE}/note.md`);
+        assert.equal(rt.session.openNodeId(), id,
+          `${route}: the reopen never bound — ${rt.notices.join(' | ')}`);
+        const back = await until(holdsAda, 8_000);
+        const took = Date.now() - at;
+        assert.equal(back, true,
+          `${route}: a peer cannot see a user whose own session reopened their note `
+          + `${took} ms ago — they are editing, and invisible, for as long as this room `
+          + 'entry lives, and every local object looks right');
+        assert.equal(took < 2_000, true, `${route}: the re-announcement took ${took} ms`);
+
+        rt.docs.close(held.handle);
+      } finally {
+        await rt.destroy();
+        if (peer !== null) {
+          peer.destroy();
+          peer.awareness.destroy();
+        }
         peerDoc.destroy();
       }
     }
