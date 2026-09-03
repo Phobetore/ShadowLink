@@ -429,6 +429,37 @@ export class MuxLink {
     bytesOut: 0,
     /** Messages that were not a frame for a room this link ever subscribed. */
     droppedInbound: 0,
+    /**
+     * Frames for a room this link HAS subscribed at some point and is not
+     * holding a handler for right now — unsubscribed while the frame was in
+     * flight.
+     *
+     * ⚠ DELIBERATELY NOT `droppedInbound`, AND THAT SEPARATION IS THE WHOLE
+     * POINT OF THE COUNTER. `droppedInbound` is the one number `noteLegacyEvidence`
+     * reads: a message that is not a frame at all, or names a room nothing ever
+     * asked for, is the positive evidence that condemns a route. A frame for a
+     * room this client subscribed and has since let go is the opposite — proof
+     * the peer speaks the protocol perfectly — and folding it into that number
+     * would make every ordinary unsubscribe a race that can tear the transport
+     * down. §4 SILENCE IS NEVER A VERDICT, and neither is a straggler.
+     *
+     * It exists because from slice 4 this sink is meant to be UNREACHABLE for a
+     * subscribed room: the link's map entry is written once at subscribe and
+     * deleted once at tombstone, and a hydrate/evict switchover never touches
+     * it. A number that stays zero is how "the subscription survived the switch"
+     * stops being indistinguishable from "it was rebuilt and happened to work".
+     */
+    droppedNoHandler: 0,
+    /**
+     * Frames a room's handler THREW on. The link swallows the throw — one room
+     * may not take the socket down — and until this counter the swallow left no
+     * trace anywhere, which is exactly how a hydrate that throws loses a frame
+     * invisibly.
+     *
+     * ⚠ Also never evidence about the peer, and for a stronger reason than the
+     * one above: the throw came from THIS client's own code.
+     */
+    handlerThrew: 0,
     /** Sends made while the link was down. */
     droppedOutbound: 0,
     /**
@@ -1016,12 +1047,22 @@ export class MuxLink {
     }
 
     const handler = this.rooms.get(frame.room);
-    if (handler === undefined) return;      // unsubscribed while in flight
+    if (handler === undefined) {            // unsubscribed while in flight
+      this.stats.droppedNoHandler += 1;
+      return;
+    }
     try {
       handler.onPayload(frame.payload);
     } catch {
       // One room's handler may not take the link down with it. The server half
       // makes the same promise per virtual connection, for the same reason.
+      //
+      // ⚠ Counted, and that is the only thing that changed here. The swallow
+      // stays — it is the containment promise — but a swallow that leaves no
+      // number behind is a frame that vanished, which is slice 3's class of
+      // defect. Neither this nor `droppedNoHandler` reaches
+      // `noteLegacyEvidence`: see their declarations.
+      this.stats.handlerThrew += 1;
     }
   }
 

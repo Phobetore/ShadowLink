@@ -309,6 +309,86 @@ test('a handler that throws does not take the socket or the other rooms with it'
   assert.equal(good.payloads.length, 1, 'one room\'s throw silenced another');
 });
 
+// ------------------------------------------------------- the two silent sinks
+
+test('a straggler for a room this link let go is COUNTED, and is still not evidence', () => {
+  // ⚠ THE FIRST OF THE TWO SINKS, and the counter exists because from slice 4 it
+  // is meant to be unreachable for a subscribed room: the link's map entry is
+  // written once at subscribe and deleted once at tombstone, and a hydrate/evict
+  // switchover never touches it. Before this number, "the subscription survived
+  // the switch" and "it was rebuilt and happened to work" were one observation.
+  const { link, mux } = makeLink();
+  const room = collector();
+  const subscription = link.subscribe('n_a', room);
+  link.connect();
+  const socket = mux.sockets[0];
+  subscription.unsubscribe();
+
+  const droppedBefore = link.stats.droppedInbound;
+  socket.push('n_a', bytes(1));
+  socket.push('n_a', bytes(2));
+
+  assert.equal(room.payloads.length, 0, 'a released room was still delivered to');
+  assert.equal(link.stats.droppedNoHandler, 2, 'the sink still leaves no trace');
+  // ⚠ AND THE HALF THAT MATTERS. `droppedInbound` is the one number the verdict
+  // reads, and a frame for a room we ourselves subscribed proves the peer speaks
+  // this protocol — the opposite of evidence against it. Folding the two together
+  // would make every ordinary unsubscribe a race that can condemn the transport.
+  assert.equal(link.stats.droppedInbound, droppedBefore,
+    'a straggler for a room we left was counted as evidence about the peer');
+  assert.equal(link.unsupportedReason, null);
+  assert.equal(link.connected, true);
+});
+
+test('a handler that throws is COUNTED once per frame, and the count is not evidence either', () => {
+  // ⚠ THE SECOND SINK. The swallow is the containment promise and it stays; what
+  // was wrong is that it left nothing behind, so a hydrate that throws lost a
+  // frame with no number moving anywhere. Slice 3's class of defect exactly.
+  const { link, mux } = makeLink();
+  const good = collector();
+  link.subscribe('n_bad', { onPayload: () => { throw new Error('boom'); } });
+  link.subscribe('n_good', good);
+  link.connect();
+  const socket = mux.sockets[0];
+
+  const droppedBefore = link.stats.droppedInbound;
+  socket.push('n_bad', bytes(1));
+  socket.push('n_bad', bytes(2));
+  socket.push('n_good', bytes(3));
+
+  assert.equal(link.stats.handlerThrew, 2, 'a swallowed throw left no trace');
+  assert.equal(good.payloads.length, 1, 'one room\'s throw silenced another');
+  assert.equal(link.stats.droppedNoHandler, 0,
+    'a throw was counted as a frame with no handler');
+  assert.equal(link.stats.droppedInbound, droppedBefore,
+    'this client\'s own throw was counted as evidence about the peer');
+  assert.equal(link.unsupportedReason, null, 'our own bug condemned the server');
+  assert.equal(link.connected, true);
+});
+
+test('neither sink can reach a verdict, however many times it fires', () => {
+  // The rule stated as the rule: `noteLegacyEvidence` has exactly two inputs —
+  // a message that is not a frame, and a frame for a room nothing ever asked for.
+  // These two counters are neither, and a hundred of each may not add up to one.
+  const { link, mux } = makeLink();
+  const subscription = link.subscribe('n_a', collector());
+  link.subscribe('n_bad', { onPayload: () => { throw new Error('boom'); } });
+  link.connect();
+  const socket = mux.sockets[0];
+  subscription.unsubscribe();
+
+  for (let i = 0; i < 100; i++) {
+    socket.push('n_a', bytes(1));
+    socket.push('n_bad', bytes(1));
+  }
+
+  assert.equal(link.stats.droppedNoHandler, 100);
+  assert.equal(link.stats.handlerThrew, 100);
+  assert.equal(link.stats.droppedInbound, 0);
+  assert.equal(link.unsupportedReason, null, 'a verdict was reached from our own counters');
+  assert.equal(link.connected, true);
+});
+
 // ---------------------------------------------------------------- reconnect
 
 test('reconnect is ONE ladder for the link, walked once however many rooms are on it', () => {
