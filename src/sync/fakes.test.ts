@@ -8,7 +8,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
-import { FakeBlobs, FakeDocs, FakeEditorBinding, FakeVault } from './fakes.ts';
+import * as syncProtocol from 'y-protocols/sync';
+import * as encoding from 'lib0/encoding';
+import { FakeBlobs, FakeDocs, FakeEditorBinding, FakeMux, FakeVault } from './fakes.ts';
+import { encodeMuxFrame } from './MuxLink.ts';
 import {
   BlobDigestMismatch,
   BlobTooLarge,
@@ -954,4 +957,303 @@ test('FakeEditorBinding and CodeMirrorBinding present the same surface', async (
       `${method}() takes a different number of arguments on the fake than on the real port`,
     );
   }
+});
+
+// ================================================ FakeMux — the cost model
+
+// ⚠ WHY THESE EXIST AT ALL. Every failure the P3 spec's §4 measured against a
+// real server process is a COST failure: a socket terminated at a buffer bound,
+// a room past a per-socket cap whose frames are dropped with no reply, a client
+// that asks for a whole vault at once and dies on every reconnect while a paced
+// one completes in 875 ms. Until slice 4 this fake had no buffer, no cap and no
+// per-room counters, so the one thing the client half must guarantee — that it
+// paces itself, because nothing on the server does — had no failure any unit
+// test could produce. An unpaced client and a paced one were the same
+// observation, which is the shape of every defect this project has paid for.
+
+/** A SyncStep1 from an empty document: "send me everything you have". */
+function askForEverything(): Uint8Array {
+  const doc = new Y.Doc();
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 0);                                  // MESSAGE_SYNC
+  syncProtocol.writeSyncStep1(enc, doc);
+  doc.destroy();
+  return encoding.toUint8Array(enc);
+}
+
+const ASK = askForEverything();
+
+/** Fixed-width room names, so one room's measured cost is every room's. */
+function burstRoom(i: number): string {
+  return `n_${String(i).padStart(6, '0')}`;
+}
+
+test('the per-room counters are taken at the CLIENT\'S edge of the wire', () => {
+  // The rule, stated once and pinned here: `framesFrom` / `leavesFor` /
+  // `step1sFrom` are what the client WROTE, and `framesTo` / `step2sTo` are what
+  // reached its `onmessage`. That is the same place `rooms.mjs` reads a real
+  // socket, so a claim written against this fake and the same claim written
+  // against the real server are the same sentence.
+  const mux = new FakeMux();
+  const socket = mux.openSocket('ws://host/_mux');
+  mux.seed('n_000000', 'history');
+
+  socket.send(encodeMuxFrame('n_000000', ASK));
+
+  assert.equal(mux.framesFrom('n_000000'), 1);
+  assert.equal(mux.step1sFrom('n_000000'), 1);
+  assert.equal(mux.leavesFor('n_000000'), 0);
+  assert.equal(mux.openCount('n_000000'), 1);
+  // The server's own SyncStep1 on the lazy open, then the answer to ours.
+  assert.equal(mux.framesTo('n_000000'), 2);
+  assert.equal(mux.step2sTo('n_000000'), 1);
+
+  // A room nothing has named answers zero rather than undefined.
+  assert.equal(mux.framesTo('n_never'), 0);
+  assert.equal(mux.openCount('n_never'), 0);
+});
+
+test('a CUT room still counts what the client wrote, and counts nothing as arriving', () => {
+  // ⚠ The asymmetry is the point. "The client asked" and "the client was
+  // answered" are different facts, and a partition is precisely where they come
+  // apart; a counter that folded them together could not see a cut at all.
+  const mux = new FakeMux();
+  const socket = mux.openSocket('ws://host/_mux');
+  mux.seed('n_000000', 'history');
+  mux.cut('n_000000');
+
+  socket.send(encodeMuxFrame('n_000000', ASK));
+
+  assert.equal(mux.framesFrom('n_000000'), 1, 'the client wrote a frame');
+  assert.equal(mux.step1sFrom('n_000000'), 1);
+  assert.equal(mux.framesTo('n_000000'), 0, 'a cut room answered');
+  assert.equal(mux.openCount('n_000000'), 0, 'a cut room was opened on the server');
+});
+
+test('a DUPLICATED frame counts twice, because the client received it twice', () => {
+  const mux = new FakeMux();
+  const socket = mux.openSocket('ws://host/_mux');
+  const seen: unknown[] = [];
+  socket.onmessage = (event): void => { seen.push(event.data); };
+  socket.send(encodeMuxFrame('n_000000', ASK));                  // opens the room
+  const before = mux.framesTo('n_000000');
+  const arrivedBefore = seen.length;
+
+  mux.duplicate('n_000000');
+  socket.push('n_000000', Uint8Array.from([9, 9, 9]));
+
+  assert.equal(seen.length - arrivedBefore, 2, 'the fake did not duplicate');
+  assert.equal(mux.framesTo('n_000000') - before, 2,
+    'the count disagrees with what the client actually got');
+});
+
+test('a leave is counted whether or not the server was holding the room', () => {
+  // ⚠ A leave for a room the socket does not hold is dropped BEFORE the lazy
+  // open — that ordering is the endpoint's one security-relevant property and it
+  // is unchanged. What is counted is that the CLIENT wrote one, because "a leave
+  // that was never owed" is exactly the mistake the number exists to see.
+  const mux = new FakeMux();
+  const socket = mux.openSocket('ws://host/_mux');
+  const empty = new Uint8Array(0);
+
+  socket.send(encodeMuxFrame('n_held', ASK));
+  socket.send(encodeMuxFrame('n_held', empty));
+  socket.send(encodeMuxFrame('n_never', empty));
+
+  assert.equal(mux.leavesFor('n_held'), 1);
+  assert.equal(socket.hasRoom('n_held'), false, 'the leave did not close the room');
+  assert.equal(mux.leavesFor('n_never'), 1, 'a leave for a room we never held was not counted');
+  assert.equal(mux.openCount('n_never'), 0, 'a leave opened a room — the ordering is broken');
+  assert.equal(mux.framesTo('n_never'), 0);
+});
+
+test('openCount is cumulative across sockets, so a reconnect cannot hide in it', () => {
+  // ⚠ THE STRONGER READING, DELIBERATELY. The claim this counter exists for is
+  // "the room stayed open on the server across N hydrate/evict cycles" — the
+  // switchover never rebuilt the subscription. A per-socket count answers that
+  // for whichever socket the test happened to look at and would walk past a
+  // reconnect that reopened everything. This one reads 2, and a test that also
+  // means "and it never reconnected" gets that for nothing.
+  const mux = new FakeMux();
+  const first = mux.openSocket('ws://host/_mux');
+  first.send(encodeMuxFrame('n_000000', ASK));
+  assert.equal(mux.openCount('n_000000'), 1);
+
+  first.send(encodeMuxFrame('n_000000', ASK));
+  assert.equal(mux.openCount('n_000000'), 1, 'a second frame reopened a room already held');
+
+  mux.dropSockets();
+  const second = mux.openSocket('ws://host/_mux');
+  second.send(encodeMuxFrame('n_000000', ASK));
+  assert.equal(mux.openCount('n_000000'), 2, 'the reconnect\'s reopen is invisible');
+});
+
+test('deferred delivery holds the server\'s writes until the microtask, or until drain()', async () => {
+  // §4's correction, modelled: the server writes every full-state answer BEFORE
+  // any peer can drain one, so the peak is the burst and not the link. A mode
+  // that delivered synchronously would have no burst to measure and would report
+  // every client as well behaved.
+  const mux = new FakeMux({ deliveryMode: 'deferred' });
+  const socket = mux.openSocket('ws://host/_mux');
+  const seen: unknown[] = [];
+  socket.onmessage = (event): void => { seen.push(event.data); };
+  mux.seed('n_000000', 'history');
+  mux.seed('n_000001', 'history');
+
+  socket.send(encodeMuxFrame('n_000000', ASK));
+  assert.equal(seen.length, 0, 'a deferred write reached the client inside the send');
+  assert.ok(mux.queuedBytes() > 0, 'nothing was queued');
+
+  mux.drain();
+  assert.equal(seen.length, 2, 'drain() did not deliver the queue');
+  assert.equal(mux.queuedBytes(), 0);
+
+  // And the same drain arrives on its own, one microtask later.
+  socket.send(encodeMuxFrame('n_000001', ASK));
+  assert.equal(seen.length, 2, 'the second write did not queue');
+  await Promise.resolve();
+  assert.equal(seen.length, 4, 'the queue never drained by itself');
+  assert.equal(mux.queuedBytes(), 0);
+});
+
+test('the bound is taken BEFORE the write: the queue is never seen above it, and crossing it is a 1006', () => {
+  // ⚠ THE ORDER IS THE WHOLE MECHANISM. The first version of the real bound read
+  // `bufferedAmount` AFTER the send, so it terminated on the first observation
+  // above the bound rather than before crossing it — a true bound of "128 MiB
+  // plus one message", where one message is a whole room's state and nothing in
+  // the codebase caps a document. Measured then at 3.56x the bound; measured
+  // after the reorder at 0.70x, with the frame never reaching the wire.
+  const sizing = new FakeMux({ deliveryMode: 'deferred' });
+  const sizingSocket = sizing.openSocket('ws://host/_mux');
+  sizing.seed(burstRoom(0), 'x'.repeat(64));
+  sizingSocket.send(encodeMuxFrame(burstRoom(0), ASK));
+  const perRoom = sizing.queuedBytes();
+  assert.ok(perRoom > 0, 'the sizing probe queued nothing');
+  const bound = perRoom * 3;
+
+  const mux = new FakeMux({ deliveryMode: 'deferred', hardBufferedBytes: bound });
+  for (let i = 0; i < 8; i++) mux.seed(burstRoom(i), 'x'.repeat(64));
+  const socket = mux.openSocket('ws://host/_mux');
+  let closeCode: number | null = null;
+  socket.onclose = (event): void => { closeCode = (event as { code: number }).code; };
+
+  let wrote = 0;
+  for (let i = 0; i < 8 && socket.readyState === 1; i++) {
+    socket.send(encodeMuxFrame(burstRoom(i), ASK));
+    wrote += 1;
+  }
+
+  assert.equal(mux.stats.overflows, 1, 'the bound never fired');
+  assert.equal(closeCode, 1006, `the socket closed with ${String(closeCode)}, not 1006`);
+  assert.ok(wrote < 8, 'every room was written despite the bound');
+  assert.equal(mux.queuedBytes(), 0, 'the terminated socket kept its queue');
+  assert.ok(
+    mux.stats.peakQueuedBytes <= bound,
+    `the queue was observed at ${mux.stats.peakQueuedBytes} against a bound of ${bound} — `
+    + 'the size test is being taken after the write rather than before it',
+  );
+});
+
+test('a socket past maxRooms drops the new room\'s first frame, counts it, and heals on a leave', () => {
+  // The shipped shape: no reply, no error, no close — so from the client's side a
+  // capped room and a slow one are the same silence, and the count is the only
+  // place the refusal exists at all. It heals, because the honest failure is
+  // "refused, and may open later" rather than "dead forever": a client waiting on
+  // a handler the server will never answer is the failure the roster's own
+  // ceiling exists to replace with a number.
+  const mux = new FakeMux({ maxRooms: 2 });
+  const socket = mux.openSocket('ws://host/_mux');
+
+  socket.send(encodeMuxFrame('n_000000', ASK));
+  socket.send(encodeMuxFrame('n_000001', ASK));
+  socket.send(encodeMuxFrame('n_000002', ASK));
+
+  assert.deepEqual(socket.openRooms(), ['n_000000', 'n_000001']);
+  assert.equal(mux.stats.capped, 1, 'the third room was not refused');
+  assert.equal(mux.framesTo('n_000002'), 0, 'a capped room answered something');
+  assert.equal(mux.openCount('n_000002'), 0);
+  assert.equal(socket.readyState, 1, 'the cap closed the socket');
+
+  socket.send(encodeMuxFrame('n_000000', new Uint8Array(0)));            // the leave
+  socket.send(encodeMuxFrame('n_000002', ASK));
+
+  assert.equal(mux.openCount('n_000002'), 1, 'the refusal never healed');
+  assert.ok(mux.framesTo('n_000002') > 0);
+  assert.equal(mux.stats.capped, 1, 'the healed frame was counted as capped again');
+});
+
+test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', async () => {
+  // ⚠ THIS IS THE CONTROL THE WHOLE COST MODEL EXISTS FOR, and if the fake cannot
+  // produce both halves of it then it cannot test the wave and this instrument is
+  // not done. It is §4's measurement in miniature: the same vault that dies
+  // unpaced (133.56 MiB terminated at the bound, 3 of 2,000 rooms delivered)
+  // completes in waves of 200 at a peak of 0.99x of ONE WAVE — 0.099x of the
+  // vault. Nothing on the server enforces the pacing, which is precisely why the
+  // client must, and why "the client paced itself" has to be a thing a unit test
+  // can fail on.
+  const ROOMS = 2_000;
+  const WAVE = 200;
+  const BODY = 'x'.repeat(64);
+
+  // What one room costs, measured rather than guessed, so the bound below stays
+  // meaningful if yjs's encoding moves by a few bytes.
+  const sizing = new FakeMux({ deliveryMode: 'deferred' });
+  const sizingSocket = sizing.openSocket('ws://host/_mux');
+  sizing.seed(burstRoom(0), BODY);
+  sizingSocket.send(encodeMuxFrame(burstRoom(0), ASK));
+  const perRoom = sizing.queuedBytes();
+
+  // One wave plus a little headroom — and, stated as the premise it is, far below
+  // what the whole vault costs at once.
+  const bound = perRoom * (WAVE + 4);
+  assert.ok(perRoom * ROOMS > bound * 4,
+    'the bound is not meaningfully below the seeded total; this case proves nothing');
+
+  const seeded = (): FakeMux => {
+    const mux = new FakeMux({ deliveryMode: 'deferred', hardBufferedBytes: bound });
+    for (let i = 0; i < ROOMS; i++) mux.seed(burstRoom(i), BODY);
+    return mux;
+  };
+
+  // ---- unpaced: everything at once, which is what an unbounded first subscribe is
+  const greedy = seeded();
+  const greedySocket = greedy.openSocket('ws://host/_mux');
+  let died = false;
+  greedySocket.onclose = (): void => { died = true; };
+  let asked = 0;
+  for (let i = 0; i < ROOMS && !died; i++) {
+    greedySocket.send(encodeMuxFrame(burstRoom(i), ASK));
+    asked += 1;
+  }
+
+  assert.equal(died, true,
+    'a 2,000-room burst against a bound below the vault total SURVIVED — the fake '
+    + 'has no wall, so nothing written against it can test the pacing that exists '
+    + 'to avoid one');
+  assert.equal(greedy.stats.overflows, 1);
+  assert.ok(asked < ROOMS, `the whole vault was asked for before the bound fired (${asked})`);
+  assert.ok(greedy.stats.peakQueuedBytes <= bound,
+    'the queue was observed above the bound even in death');
+
+  // ---- paced: the same vault, in waves, with the client reading between them
+  const paced = seeded();
+  const pacedSocket = paced.openSocket('ws://host/_mux');
+  let cut = false;
+  pacedSocket.onclose = (): void => { cut = true; };
+  for (let i = 0; i < ROOMS; i += WAVE) {
+    for (let j = i; j < Math.min(i + WAVE, ROOMS); j++) {
+      pacedSocket.send(encodeMuxFrame(burstRoom(j), ASK));
+    }
+    await Promise.resolve();                     // the wave boundary: the client reads
+  }
+
+  assert.equal(cut, false, 'the paced client died too — the bound is not about pacing');
+  assert.equal(paced.stats.overflows, 0);
+  assert.equal(pacedSocket.readyState, 1);
+  assert.ok(paced.stats.peakQueuedBytes <= perRoom * (WAVE + 1),
+    `peak ${paced.stats.peakQueuedBytes} exceeded one wave (${perRoom * WAVE}) — `
+    + 'the pacing is not bounding what is in flight');
+  let answered = 0;
+  for (let i = 0; i < ROOMS; i++) if (paced.step2sTo(burstRoom(i)) > 0) answered += 1;
+  assert.equal(answered, ROOMS, `${answered} of ${ROOMS} rooms answered`);
 });

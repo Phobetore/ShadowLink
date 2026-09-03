@@ -1282,8 +1282,37 @@ export class FakeBlobs implements BlobPort {
  * the sync tag, and awareness relayed to the room's other sockets. That fidelity
  * is what lets the SAME `MuxRoom` be driven here and against the real server in
  * the structural suite, which is the only way to know the two agree.
+ *
+ * ⚠ AND FROM SLICE 4 IT HAS A COST MODEL, which is the one thing it could not
+ * say. Every failure the P3 spec's §4 measured against a real process is a cost
+ * failure — a socket terminated at a buffer bound, a room past a per-socket cap
+ * whose frames are silently dropped — and this fake had no buffer, no cap and no
+ * per-room counters at all. So "the client must pace itself because the server
+ * does not" (§4, and it is the one thing the client half has to guarantee) had
+ * no failure any unit test could produce: an unpaced client and a paced one were
+ * the same observation. The three knobs below are the whole of that model, and
+ * the control that proves they work is in `fakes.test.ts`: an unpaced burst
+ * against a bound below the seeded total DIES at 1006, and the same burst in
+ * waves LIVES.
  */
 export type FakeMuxOpenMode = 'sync' | 'deferred';
+
+/**
+ * How the server's writes reach the client.
+ *
+ * `'immediate'` hands each frame to `onmessage` inside the call that produced it,
+ * which is what this fake has always done and what every existing test is
+ * written against.
+ *
+ * `'deferred'` puts it in the socket's outbox and drains on a microtask (or on
+ * `FakeMux.drain()`). ⚠ THAT IS THE ONLY MODE IN WHICH THE BOUND MEANS ANYTHING,
+ * and the reason is §4's correction: the server writes every full-state answer
+ * *before any peer can drain one*, so the peak is the BURST and not the link. A
+ * mode that delivers synchronously has no burst to measure — the buffer is empty
+ * again by the time the next frame is written — and would report every client as
+ * well-behaved.
+ */
+export type FakeMuxDeliveryMode = 'immediate' | 'deferred';
 
 export interface FakeMuxOptions {
   /**
@@ -1301,6 +1330,45 @@ export interface FakeMuxOptions {
    * legacy detector testable without a second process.
    */
   legacy?: boolean;
+  /** See `FakeMuxDeliveryMode`. Defaults to `'immediate'`, which is master's. */
+  deliveryMode?: FakeMuxDeliveryMode;
+  /**
+   * `MUX_HARD_BUFFERED_BYTES`, in miniature. Zero (the default) is no bound.
+   *
+   * The server's outbox may not grow past it: a frame that would cross it is not
+   * written, the socket is TERMINATED with 1006, and the queue goes with it.
+   * That is the shipped rule exactly — the test is
+   * `queued + frame.byteLength > bound`, taken BEFORE the write, because the
+   * first version of the real one read the buffer *after* and its true bound was
+   * "128 MiB plus one message", which is one whole room's state and is capped by
+   * nothing.
+   */
+  hardBufferedBytes?: number;
+  /**
+   * `MUX_MAX_ROOMS_PER_SOCKET`, in miniature. Zero (the default) is no cap.
+   *
+   * A socket holding this many rooms silently DROPS the first frame for a new
+   * one — no reply, no error, no close, exactly as `server/mux.js` does. It
+   * counts, and it heals: leave a room and the next frame for the refused one
+   * opens it. That healing is not decoration. It is the difference between "the
+   * client is refused past the cap" and "the client waits forever on a dead
+   * handler", which is the shape the roster's own ceiling exists to avoid.
+   */
+  maxRooms?: number;
+}
+
+/** The per-room wire counters. See `FakeMux.framesTo` for where each is taken. */
+interface RoomCounts {
+  framesTo: number;
+  framesFrom: number;
+  leavesFor: number;
+  opens: number;
+  step1sFrom: number;
+  step2sTo: number;
+}
+
+function emptyCounts(): RoomCounts {
+  return { framesTo: 0, framesFrom: 0, leavesFor: 0, opens: 0, step1sFrom: 0, step2sTo: 0 };
 }
 
 export class FakeMux {
@@ -1313,6 +1381,13 @@ export class FakeMux {
   /** When set, the next `openSocket` throws — a link that cannot even dial. */
   refuseConnect = false;
 
+  /** See `FakeMuxDeliveryMode`. Mutable: a test may switch mid-run. */
+  deliveryMode: FakeMuxDeliveryMode;
+  /** The buffer bound, in bytes. Zero is unbounded. See `FakeMuxOptions`. */
+  hardBufferedBytes: number;
+  /** Rooms one socket may hold at once. Zero is uncapped. See `FakeMuxOptions`. */
+  maxRooms: number;
+
   private readonly openMode: FakeMuxOpenMode;
   private readonly cutRooms = new Set<string>();
   private readonly heldRooms = new Set<string>();
@@ -1324,10 +1399,43 @@ export class FakeMux {
   /** Rooms whose outbound frames are written twice. Duplicate delivery, on demand. */
   private readonly duplicated = new Set<string>();
 
-  readonly stats = { framesIn: 0, framesOut: 0, droppedIn: 0, droppedOut: 0 };
+  /** Every room's wire counters, by name. Rows are never removed. */
+  private readonly perRoom = new Map<string, RoomCounts>();
+
+  readonly stats = {
+    framesIn: 0,
+    framesOut: 0,
+    droppedIn: 0,
+    droppedOut: 0,
+    /**
+     * First frames dropped because the socket already held `maxRooms` rooms.
+     *
+     * The real endpoint answers such a frame with nothing at all, so this counter
+     * is the ONLY way the refusal is visible from anywhere: from the client's
+     * side a capped room and a room whose answer is merely slow are the same
+     * silence.
+     */
+    capped: 0,
+    /** Sockets terminated at `hardBufferedBytes`. The 1006 the client sees. */
+    overflows: 0,
+    /**
+     * The high-water mark of queued bytes across every socket, ever.
+     *
+     * ⚠ MEASURED UNDER THE BOUND, and that is the promise, not an accident of
+     * sampling: the bound is tested BEFORE a frame joins the queue, so this
+     * number can never read above `hardBufferedBytes`. §4 makes exactly that
+     * promise about the real endpoint ("`bufferedAmount` is never observed above
+     * the bound, on any socket, at any instant") and it is the promise the first
+     * version of the real bound broke by reading the buffer after the write.
+     */
+    peakQueuedBytes: 0,
+  };
 
   constructor(options: FakeMuxOptions = {}) {
     this.legacy = options.legacy ?? false;
+    this.deliveryMode = options.deliveryMode ?? 'immediate';
+    this.hardBufferedBytes = options.hardBufferedBytes ?? 0;
+    this.maxRooms = options.maxRooms ?? 0;
     // ⚠ A legacy server's whole tell is a message it writes UNPROMPTED on
     // connect, and a socket that is already open when the link's factory returns
     // has nowhere to put it: the link has not assigned `onmessage` yet. So the
@@ -1410,7 +1518,83 @@ export class FakeMux {
     for (const socket of this.liveSockets) socket.serverClose(code);
   }
 
+  // ---------------------------------------------------------- the cost model
+
+  /**
+   * Deliver every queued frame on every live socket, now.
+   *
+   * The outbox drains on a microtask by itself; this is the same drain taken
+   * synchronously, for a test that wants the wave boundary to be a statement
+   * rather than an `await`. Both paths deliver in arrival order.
+   */
+  drain(): void {
+    for (const socket of this.liveSockets) socket.drainOutbox();
+  }
+
+  /** Bytes queued on every live socket right now. The live gauge under the peak. */
+  queuedBytes(): number {
+    let total = 0;
+    for (const socket of this.liveSockets) total += socket.queuedBytes;
+    return total;
+  }
+
+  // ---------------------------------------------------------- per-room counters
+
+  /**
+   * Frames this room DELIVERED to a client, on any socket.
+   *
+   * ⚠ ALL FIVE OF THE CLIENT-FACING COUNTERS ARE TAKEN AT THE CLIENT'S EDGE OF
+   * THE WIRE, which is the same place `rooms.mjs`'s `framesFor` reads them off a
+   * real socket — so a claim written against this fake and the same claim written
+   * against the real server are the same sentence. `framesTo` therefore counts
+   * what reached `onmessage`: a room that is `cut` counts none, and a room that
+   * is `duplicate`d counts two per frame, because that is what the client got.
+   */
+  framesTo(room: string): number { return this.perRoom.get(room)?.framesTo ?? 0; }
+
+  /** Frames the CLIENT wrote for this room, gated or not — what it put on the wire. */
+  framesFrom(room: string): number { return this.perRoom.get(room)?.framesFrom ?? 0; }
+
+  /**
+   * Leaves the client wrote for this room: frames with an empty payload.
+   *
+   * Counted whether or not the socket held the room, because the question it
+   * answers is "did this client write a leave", and a leave written for a room
+   * the server does not hold is exactly the mistake worth seeing.
+   */
+  leavesFor(room: string): number { return this.perRoom.get(room)?.leavesFor ?? 0; }
+
+  /**
+   * Times the SERVER lazily opened this room — cumulative, across every socket.
+   *
+   * ⚠ CUMULATIVE IS THE STRONGER READING, and it is deliberate. The claim this
+   * exists for is "the room was continuously open on the server across N
+   * hydrate/evict cycles", i.e. the switchover never rebuilt the subscription.
+   * A per-socket count would answer that question for whichever socket the test
+   * happened to look at, and would silently miss a reconnect that reopened
+   * everything. This one catches it: a link that reconnected legitimately reads
+   * 2, and a test that means "and it never reconnected either" gets that for
+   * free.
+   */
+  openCount(room: string): number { return this.perRoom.get(room)?.opens ?? 0; }
+
+  /** SyncStep1s the client wrote for this room. The outstanding-question numerator. */
+  step1sFrom(room: string): number { return this.perRoom.get(room)?.step1sFrom ?? 0; }
+
+  /** SyncStep2s the server delivered for this room. The answers, counted where they land. */
+  step2sTo(room: string): number { return this.perRoom.get(room)?.step2sTo ?? 0; }
+
   // ---------------------------------------------------------- internals
+
+  /** @internal — the row for `room`, created on first mention. */
+  counts(room: string): RoomCounts {
+    let row = this.perRoom.get(room);
+    if (row === undefined) {
+      row = emptyCounts();
+      this.perRoom.set(room, row);
+    }
+    return row;
+  }
 
   /** @internal — routed by `FakeMuxSocket`. */
   gate(
@@ -1437,6 +1621,26 @@ export class FakeMux {
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 
+const SYNC_STEP1 = 0;
+const SYNC_STEP2 = 1;
+
+/**
+ * The sync sub-tag of a payload, or null when it is not a sync message at all.
+ *
+ * Read-only and total: a malformed payload, an empty one and an awareness
+ * message all answer null rather than throwing, because this is an instrument
+ * and an instrument that can take the run down is worse than no instrument.
+ */
+function syncSubTag(payload: Uint8Array): number | null {
+  try {
+    const dec = decoding.createDecoder(payload);
+    if (decoding.readVarUint(dec) !== MESSAGE_SYNC) return null;
+    return decoding.readVarUint(dec);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One socket to `FakeMux`, satisfying `MuxLink`'s `MuxSocket` structurally.
  *
@@ -1459,11 +1663,30 @@ export class FakeMuxSocket {
   /** Raw bytes written that were not decodable frames. Only legacy mode makes any. */
   readonly sentRaw: Uint8Array[] = [];
 
-  /** When true, `bufferedAmount` grows by what is written and never drains. */
+  /**
+   * When true, `bufferedAmount` grows by what is written and never drains.
+   *
+   * ⚠ NOT THE SERVER'S BOUND, and the two must not be confused. This is the
+   * CLIENT's send buffer, which is what `MuxRoom`'s ack reads through
+   * `link.rawSocket.bufferedAmount` to decide whether a flush should wait. The
+   * outbox below is the SERVER's, which is what `MUX_HARD_BUFFERED_BYTES`
+   * bounds. Opposite ends of one wire, and only one of them can terminate a
+   * socket.
+   */
   holdsWrites = false;
 
   private readonly rooms = new Set<string>();
   private readonly updateHandlers = new Map<string, (u: Uint8Array, o: unknown) => void>();
+
+  /**
+   * The SERVER's unsent frames for this socket, and their encoded sizes.
+   *
+   * Only ever non-empty in `'deferred'` delivery. It is the thing the bound
+   * bounds, and the thing a burst fills before the client can read a byte of it.
+   */
+  private readonly outbox: Array<{ room: string; payload: Uint8Array; size: number }> = [];
+  private queued = 0;
+  private drainScheduled = false;
 
   constructor(
     private readonly mux: FakeMux,
@@ -1487,6 +1710,13 @@ export class FakeMuxSocket {
     if (frame === null) { this.sentRaw.push(data.slice()); return; }
     this.sent.push({ room: frame.room, payload: frame.payload });
     this.mux.stats.framesIn += 1;
+    // ⚠ COUNTED HERE, BEFORE THE GATES AND BEFORE THE LEGACY BRANCH: these three
+    // are facts about what the CLIENT wrote, and a room that is `cut` was still
+    // written to. See `FakeMux.framesTo` for the rule.
+    const from = this.mux.counts(frame.room);
+    from.framesFrom += 1;
+    if (frame.payload.byteLength === 0) from.leavesFor += 1;
+    else if (syncSubTag(frame.payload) === SYNC_STEP1) from.step1sFrom += 1;
     // A pre-P3 server reads this as a y-websocket message whose tag is the room
     // name's length, finds no handler for it, and does nothing at all.
     if (this.mux.legacy) return;
@@ -1502,6 +1732,29 @@ export class FakeMuxSocket {
 
   /** Drain whatever `holdsWrites` accumulated, the way a reading peer would. */
   drain(): void { this.bufferedAmount = 0; }
+
+  /** Bytes the SERVER is holding for this socket right now. Never above the bound. */
+  get queuedBytes(): number { return this.queued; }
+
+  /**
+   * Deliver everything queued, in arrival order, now.
+   *
+   * ⚠ IT DRAINS WHAT THE DRAIN ITSELF PRODUCES. Handing a frame to the client
+   * makes the client answer on this same stack, and the answer makes the server
+   * write again; a drain that stopped at the frames it found would leave the
+   * second half of every handshake sitting in the outbox until some later
+   * microtask, which is not what a socket that is being read does. The loop
+   * terminates because the sync protocol does: a Step2 is answered with nothing.
+   */
+  drainOutbox(): void {
+    this.drainScheduled = false;
+    while (this.outbox.length > 0 && this.readyState === 1) {
+      const next = this.outbox.shift();
+      if (next === undefined) return;
+      this.queued -= next.size;
+      this.deliverToClient(next.room, next.payload);
+    }
+  }
 
   /** The SERVER hangs up: `MuxLink` sees a close it did not ask for. */
   serverClose(code = 1006): void { this.shut(code); }
@@ -1545,7 +1798,18 @@ export class FakeMuxSocket {
       this.leaveRoom(room);
       return;
     }
-    if (!this.rooms.has(room)) this.openRoom(room);
+    if (!this.rooms.has(room)) {
+      // ⚠ THE ROOM CAP, where `server/mux.js` puts it: the frame is dropped with
+      // NO reply, no error and no close, so from the client's side a capped room
+      // and a slow one are the same silence. The count is the only place the
+      // refusal is visible. It heals — leaving a room frees the slot — because
+      // the honest failure is "refused, and may open later", not "dead forever".
+      if (this.mux.maxRooms > 0 && this.rooms.size >= this.mux.maxRooms) {
+        this.mux.stats.capped += 1;
+        return;
+      }
+      this.openRoom(room);
+    }
     const doc = this.mux.doc(room);
     try {
       const dec = decoding.createDecoder(payload);
@@ -1568,14 +1832,30 @@ export class FakeMuxSocket {
   /** @internal — one frame from the server to this client. */
   deliverToClient(room: string, payload: Uint8Array): void {
     if (this.readyState !== 1) return;
-    this.mux.stats.framesOut += 1;
     const frame = encodeMuxFrame(room, payload);
+    this.arrived(room, payload);
     this.onmessage?.({ data: frame });
-    if (this.mux.isDuplicated(room)) this.onmessage?.({ data: frame });
+    if (!this.mux.isDuplicated(room)) return;
+    // ⚠ Counted TWICE, because the client received it twice. `framesOut` used to
+    // tick once for a duplicated frame, which made the fake's own count disagree
+    // with the client's — and conservation ("every frame the wire delivered has
+    // exactly one accounted outcome") is a claim that can only be checked
+    // against what actually arrived.
+    this.arrived(room, payload);
+    this.onmessage?.({ data: frame });
+  }
+
+  /** @internal — one frame reached `onmessage`. The only place that is counted. */
+  private arrived(room: string, payload: Uint8Array): void {
+    this.mux.stats.framesOut += 1;
+    const to = this.mux.counts(room);
+    to.framesTo += 1;
+    if (syncSubTag(payload) === SYNC_STEP2) to.step2sTo += 1;
   }
 
   private openRoom(room: string): void {
     this.rooms.add(room);
+    this.mux.counts(room).opens += 1;
     const doc = this.mux.doc(room);
     // DocHub writes its own SyncStep1 the moment a connection joins a room, and
     // that is the frame the legacy detector's positive test looks for.
@@ -1614,7 +1894,42 @@ export class FakeMuxSocket {
   private write(room: string, payload: Uint8Array): void {
     if (this.readyState !== 1) return;
     if (this.mux.gate(this, room, payload, false) !== 'pass') return;
-    this.deliverToClient(room, payload);
+    if (this.mux.deliveryMode === 'immediate') {
+      this.deliverToClient(room, payload);
+      return;
+    }
+    this.enqueue(room, payload);
+  }
+
+  /**
+   * @internal — the server's write, held until the client is read.
+   *
+   * This is `MUX_HARD_BUFFERED_BYTES`'s rule and nothing else: the size test is
+   * taken BEFORE the frame joins the queue, so the queue is never observed above
+   * the bound, and a socket that would cross it is TERMINATED rather than
+   * written to — terminated, because a graceful close waits for a handshake from
+   * a peer that is by definition not reading, and would keep the memory it was
+   * meant to release. The queue goes with the socket, which is what makes the
+   * client's view of this exactly one thing: close 1006.
+   */
+  private enqueue(room: string, payload: Uint8Array): void {
+    const size = encodeMuxFrame(room, payload).byteLength;
+    const bound = this.mux.hardBufferedBytes;
+    if (bound > 0 && this.queued + size > bound) {
+      this.mux.stats.overflows += 1;
+      this.outbox.length = 0;
+      this.queued = 0;
+      this.shut(1006);
+      return;
+    }
+    this.outbox.push({ room, payload, size });
+    this.queued += size;
+    if (this.queued > this.mux.stats.peakQueuedBytes) {
+      this.mux.stats.peakQueuedBytes = this.queued;
+    }
+    if (this.drainScheduled) return;
+    this.drainScheduled = true;
+    queueMicrotask(() => { this.drainOutbox(); });
   }
 
   private openNow(): void {
@@ -1640,6 +1955,11 @@ export class FakeMuxSocket {
     if (this.closeDelivered) return;
     this.closeDelivered = true;
     this.readyState = 3;
+    // Whatever the server was still holding for this socket dies with it. That
+    // is the whole of what a terminate costs a client: the frames it never got
+    // are not resent, and the next connection asks again from its own state.
+    this.outbox.length = 0;
+    this.queued = 0;
     for (const [room, handler] of this.updateHandlers) this.mux.doc(room).off('update', handler);
     this.updateHandlers.clear();
     this.rooms.clear();
