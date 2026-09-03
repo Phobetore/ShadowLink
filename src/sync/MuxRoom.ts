@@ -491,11 +491,23 @@ export class MuxRoom {
     // decided by the same bytes and neither trusts the other: `LiveRoom.onPayload`
     // retires its own question from its own parse, ABOVE the delegation, and
     // `ProviderAck.onMessage` retires its own from `isSyncStep2` on the raw frame.
-    // A SyncStep2 whose body `readSyncMessage` refused therefore decremented the
-    // owner and not the ack, leaving the owner's count LOWER — the unsafe end,
-    // because it is the number the next `attach` seeds the next ack from, and a
-    // seed too low confirms a flush with somebody else's reply (I17: permanent
-    // content loss, not a retry).
+    // A SyncStep2 whose body `readSyncMessage` refused therefore reached the owner
+    // and not the ack.
+    //
+    // ⚠ THE OWNER'S COUNT WAS THE CORRECT ONE, AND THE ACK'S WAS LEFT ONE TOO HIGH.
+    // Measured on the old shape with a throw injected after `readSyncMessage` for a
+    // Step2 — the future this is written for, a `y-protocols` that stops swallowing:
+    // the owner retired its question, the ack never saw the frame, so the ack kept an
+    // `unanswered` it had already been answered and missed the `step2` that answered
+    // it. `ProviderAck.flush` computes `target = step2 + unanswered + 1`, so every
+    // later target on that connection is one beyond anything the server will send.
+    // Both flushes in the probe returned FALSE, including one run against a live fake
+    // server that was answering; on this shape the same second flush returns true.
+    // The failure was a PERMANENT STALL of every flush on the connection until a
+    // reconnect re-seeds — the safe end, a publish that will not confirm rather than
+    // one confirmed too early. It is not I17's premature confirmation: no flush ever
+    // returned true early on either shape, and the seed the next `attach` hands the
+    // next ack comes from the owner, whose count was right.
     //
     // Delivering unconditionally is also what a real socket does, which is the
     // reason to prefer it over teaching `LiveRoom` to decrement only what this

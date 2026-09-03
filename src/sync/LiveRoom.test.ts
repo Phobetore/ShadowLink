@@ -1078,9 +1078,18 @@ test('attach and detach contain no await, no timer and no unsubscribe', () => {
  * payload; neither consults the other; and the ONLY thing that could ever have
  * separated them was a path through `onPayload` that reached one and not the
  * other. A `return` in the catch was that path: the owner retired its question
- * above the delegation and the ack never saw the frame, leaving the owner one
- * LOWER — the number the next `attach` seeds the next ack from, and I17 calls a
- * seed too low permanent content loss rather than a retry.
+ * above the delegation and the ack never saw the frame.
+ *
+ * ⚠ AND THE OWNER WAS THE ONE THAT HAD IT RIGHT. The server's Step2 answers the
+ * outstanding Step1 positionally whether or not its body turns out to be usable, so
+ * retiring the question is correct and it is the ACK that was left one too high —
+ * holding an `unanswered` that had been answered and missing the `step2` that
+ * answered it. `flush` targets `step2 + unanswered + 1`, so the cost was every later
+ * flush on that connection stalling until a reconnect re-seeds: measured with a
+ * throw injected after `readSyncMessage` for a Step2, both flushes returned false on
+ * the old shape — the second against a live fake server that was answering — where
+ * on this shape that second flush returns true. That is the SAFE end. Nothing here
+ * confirms early, so it is not the I17 seed-too-low this comment used to name.
  *
  * No frame can demonstrate it. On y-protocols 1.0.6 `readSyncStep2` swallows its
  * own errors, so the only payloads that throw out of `readSyncMessage` are ones
