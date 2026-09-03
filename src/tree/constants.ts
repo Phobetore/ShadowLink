@@ -313,3 +313,142 @@ export const REMOTE_DELETE_BYTES_ALERT = 104_857_600;   // 100 MB
  * an upload) of bytes that were about to change again.
  */
 export const MODIFY_COALESCE_MS = 2_000;
+
+// ---------------------------------------------------------------- the cold tier (P3 spec §8.1)
+
+/**
+ * How many rooms may have an unanswered SyncStep1 on the wire at once while a
+ * vault cold-syncs or re-handshakes (spec §8.1, §4).
+ *
+ * ⚠ LOAD-BEARING, AND IT IS THE CLIENT HALF OF A SERVER BOUND. The server's
+ * `MUX_HARD_BUFFERED_BYTES` is 128 MiB, tested against the frame BEFORE the write,
+ * per socket, and it bounds the BURST rather than the link — so a client that
+ * subscribes to a whole vault at once is what decides whether the server has to
+ * buffer one wave or one vault. Measured on a 133.56 MiB vault: unpaced, the
+ * socket dies at 1006 and the client sees a bare close; in waves of 200, peak
+ * 13.23 MiB — 0.99x of one wave, 0.099x of the vault — and 2,000 of 2,000 rooms
+ * byte-correct in 875 ms. Nothing on the server enforces the pacing, which is
+ * exactly why the bound has to exist here.
+ *
+ * It paces BOTH the first subscribe and the reconnect, because a reconnect
+ * re-handshakes every subscribed room and is therefore the same burst arriving
+ * unannounced.
+ */
+export const MUX_SUBSCRIBE_WAVE = 200;
+export const MUX_SUBSCRIBE_WAVE_MOBILE = 64;
+
+/**
+ * How long one wave slot waits for its room's SyncStep2 before the slot is
+ * released to the next room.
+ *
+ * ⚠ IT CONDEMNS NOTHING AND MARKS NOTHING (I1). A released slot is flow control:
+ * the room stays subscribed, stays unsynced, and re-asks on the next connect and
+ * on its next probe. Nothing about the room is concluded from the silence.
+ *
+ * Derived rather than measured, and the derivation is why it is its own constant
+ * rather than a reuse: it is EQUAL to `MUX_IDLE_TIMEOUT_MS`, so a DEAD link is
+ * always closed by the liveness watchdog — which resets on every frame, including
+ * the frames the other rooms in the wave are answering with — before any slot can
+ * expire. A slot therefore only ever expires on a LIVE link that answered other
+ * rooms and not this one, which is the server's `roomFailed`/`capped` drop
+ * (`server/mux.js`), and that heals by itself on the next ask. A shorter one would
+ * buy a timer that fires on a link the watchdog is about to close anyway.
+ */
+export const MUX_SUBSCRIBE_SLOT_MS = 30_000;
+
+/**
+ * How many rooms this client will subscribe on one socket before it refuses, and
+ * counts the refusal.
+ *
+ * A documented MIRROR of the server's `MUX_MAX_ROOMS_PER_SOCKET` (8,192, in
+ * `server/mux.js`) minus the one the tree holds, and a mirror is what it has to
+ * be: the server drops the 8,193rd room's frames with NO REPLY, so the client
+ * cannot learn the cap by hitting it. Without the mirror, a vault past the cap
+ * gets dead handlers the link goes on probing and a wave waiting on a cohort that
+ * will never answer — quiet idle-closes every few minutes at 20,000 notes. With
+ * it, the excess is refused, counted, and named in the tooltip.
+ *
+ * ⚠ IT IS A MIRROR, SO IT CAN DRIFT. If the server's cap moves, this moves with
+ * it; the two are not derived from one another, because the client does not import
+ * the server.
+ *
+ * Which rooms are refused is tree order, which is arbitrary. Priority subscription
+ * (open folders first) is P4's, and a vault over the cap gets an honest number
+ * rather than a choice.
+ */
+export const MUX_SUBSCRIBE_CEILING = 8_191;
+
+/**
+ * How many rooms hold a hydrated `Y.Doc` at once (spec §8.1).
+ *
+ * ⚠ REPORTED AT SLICE 4, NOT ENFORCED, and that is a decision rather than an
+ * omission. Enforcing it means an LRU of UNLEASED documents plus a pin list for
+ * the ones a flush still needs — two mechanisms and a second copy of the truth
+ * about who holds what. At slice 4 refcount-to-zero evicts to the ledger instead,
+ * so the hot set is bounded BY CONSTRUCTION at one session plus
+ * `PUBLISH_CONCURRENCY` drains plus one reconciler, and there is no constant being
+ * tuned. §8.1's "bound + unflushed rooms pinned" reads, on this shape, as "a
+ * pinned room is a leased room" — every path that needs a room hot already holds a
+ * lease — so the pin list dissolves rather than being built. The LRU belongs to
+ * the slice that first wants a WARM document; until then the census reports
+ * `hotPeak` against this number and says when it was passed.
+ *
+ * ⚠ AND THE MOBILE FIGURE CANNOT BE MET AS A BOUND while `PUBLISH_CONCURRENCY` is
+ * 4: one drain holds four leases plus the session. That it is reported rather than
+ * enforced is what makes the number honest instead of aspirational.
+ */
+export const HOT_DOCS_MAX = 16;
+export const HOT_DOCS_MAX_MOBILE = 2;
+
+/**
+ * How many frames a room may take before its stored bytes are compacted (I26).
+ *
+ * y-indexeddb's own trim constant, adopted rather than invented. `Y.mergeUpdates`
+ * does not garbage-collect: measured on this yjs, 500 sequential append keystrokes
+ * merged doc-free are 3,884 B against 519 B for the compacted encoding — 7.5x, and
+ * linear, forever. Without a schedule, a long-lived vault drifts toward 7-10x its
+ * budget.
+ */
+export const LEDGER_COMPACT_FRAMES = 500;
+
+/**
+ * How far a room's stored bytes may grow past their LAST COMPACTED SIZE before
+ * they are compacted again (I26).
+ *
+ * ⚠ A RECORDED DEVIATION FROM I26 AS WRITTEN, and it is the cold tier's own
+ * premise. I26 says "bytes exceed `LEDGER_COMPACT_RATIO` x its PROJECTED TEXT",
+ * and a cold room has no projected text: projecting it means hydrating a document,
+ * and not hydrating a document for a closed note is the entire point of the tier.
+ * At 2,000 rooms, projecting merely to SCHEDULE a compaction costs ~137 ms and
+ * ~173 MB of transient allocation per sweep — spending the slice's thesis to
+ * decide whether to spend it. The last compacted size is the same order as the
+ * projected text (it is an encoding of exactly that text and its tombstones) and
+ * it is a number the row already holds.
+ *
+ * The trigger is armed only AFTER a first compaction has established a baseline,
+ * so a fresh room is not compacted on its first frame against EMPTY's two bytes.
+ *
+ * ⚠ THE RATIO IS ALSO THE HEAP BAND. A room sits anywhere up to this multiple of
+ * its compacted encoding between compactions, so the honest steady-state budget is
+ * `RATIO x sum(compacted) + pending`, and never `1x`.
+ */
+export const LEDGER_COMPACT_RATIO = 4;
+
+/**
+ * How long an appended frame may sit before the ledger writes it down (spec §8.1).
+ *
+ * The RAM fold at slice 4; the disk append when the ledger gains a file. Named
+ * here now because the constant is the spec's and the fold is what it debounces.
+ */
+export const LEDGER_APPEND_DEBOUNCE_MS = 1_000;
+
+/**
+ * How many appended frames may sit unfolded before `append` folds them anyway.
+ *
+ * Equal to `LEDGER_COMPACT_FRAMES`, because it answers the same question from the
+ * other side: `append` is a push, so an unfolded pending list is O(session) in
+ * memory and O(session) in the merge that eventually reads it. Bounding it is what
+ * makes a long typing session O(1) memory per keystroke on either tier, and it is
+ * the bound the per-room heap figure is quoted against.
+ */
+export const LEDGER_FOLD_PENDING_MAX = LEDGER_COMPACT_FRAMES;
