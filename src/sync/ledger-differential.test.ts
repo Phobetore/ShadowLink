@@ -39,9 +39,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
 
 import { EMPTY_UPDATE, RoomLedger, type RoomLedgerOptions } from './RoomLedger.ts';
@@ -971,35 +968,4 @@ test('a room reset to EMPTY re-asks from nothing, and keeps its lifetime counter
 
   empty.destroy();
   ledger.destroy();
-});
-
-// ================================================================ the unit's own DoD
-
-test('nothing imports the ledger yet', () => {
-  // ⚠ THIS CLAIM IS DELETED BY THE UNIT THAT WIRES THE COLD TIER IN, and it is
-  // here on purpose until then. The ledger lands complete and unreachable, so it
-  // can be reviewed as a function of its inputs and so that nothing it gets wrong
-  // can reach a user's vault in the meantime. When `LiveRoom` arrives, this test
-  // goes with it — but it is what says the byte counts, the mutation probes and
-  // the differential above were run against a file nothing else could influence.
-  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-  const importers: string[] = [];
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir).sort()) {
-      if (entry === 'node_modules') continue;
-      const full = join(dir, entry);
-      if (statSync(full).isDirectory()) { walk(full); continue; }
-      if (!entry.endsWith('.ts')) continue;
-      if (full.endsWith('ledger-differential.test.ts')) continue;
-      if (/from\s*['"][^'"]*RoomLedger(\.ts)?['"]/.test(readFileSync(full, 'utf8'))) {
-        importers.push(full.slice(repoRoot.length).replace(/\\/g, '/'));
-      }
-    }
-  };
-  walk(join(repoRoot, 'src'));
-  if (statSync(join(repoRoot, 'main.ts')).isFile()
-    && /RoomLedger/.test(readFileSync(join(repoRoot, 'main.ts'), 'utf8'))) {
-    importers.push('main.ts');
-  }
-  assert.deepEqual(importers, [], 'the cold tier is wired in; delete this test with the wiring');
 });

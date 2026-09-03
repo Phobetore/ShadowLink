@@ -325,6 +325,11 @@ const IN_MEMORY: Record<string, string[]> = {
   // `this.live` is one port's handle -> lease Map; `this.syncHandlers` is a room
   // entry's observer Set, cleared on teardown. None of the three can name a file.
   'src/sync/RoomRegistry.ts': ['this.entries', 'this.live', 'this.syncHandlers'],
+  // P3 slice 4. `this.rooms` is the roster's room -> LiveRoom Map, and the delete
+  // is a room whose last borrower let go: the LiveRoom that comes off it gives its
+  // subscription back on the way out. A room NAME is `n_<nodeId>` and names no
+  // file — the tree is what maps a node to a path, and this file cannot see it.
+  'src/sync/RoomRoster.ts': ['this.rooms'],
   'src/sync/ProviderAck.ts': ['this.listeners'],
   // `parkedStat` is an in-memory Map of what a parked entry's file looked like,
   // so `repark` can answer with one `stat` instead of a pass. `blockedNodes` is

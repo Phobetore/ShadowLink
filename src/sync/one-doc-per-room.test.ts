@@ -35,10 +35,14 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
+import { Awareness } from 'y-protocols/awareness';
 
 import { FakeMux } from './fakes.ts';
 import { MuxLink } from './MuxLink.ts';
+import { MuxRoom } from './MuxRoom.ts';
 import { MuxRoomTransport } from './MuxRoomTransport.ts';
+import { RoomLedger } from './RoomLedger.ts';
+import { RoomRoster } from './RoomRoster.ts';
 import { RegistryDocPort, RegistryProviderPort, RoomRegistry } from './RoomRegistry.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -319,6 +323,100 @@ test('the shipped link REFUSES a second subscription for a room', () => {
 
   registry.destroy();
   link.destroy();
+});
+
+// ================================================================ lock 5
+
+/**
+ * Where a room may be TAKEN ONTO THE LINK, and what each one is.
+ *
+ * ⚠ THIS IS THE LOCK SLICE 4 ADDS, and it is about a lifetime rather than a
+ * count. From this slice a room's subscription outlives the document built over
+ * it: `LiveRoom` takes it once when the roster first hears the name and gives it
+ * back once when the roster is finished, and hydrating or evicting touches
+ * neither. That is what makes `MuxLink`'s `handler === undefined` branch —
+ * `MuxLink.ts:1050`, which drops a frame and counts it `droppedNoHandler` —
+ * unreachable for a room between the two.
+ *
+ * The way it stops being true is not malice either. It is somebody adding a
+ * consumer that needs a room and writing the two obvious lines: `link.subscribe`,
+ * then build something over it. That works perfectly, and the frames it loses are
+ * the ones that land in the window where the room was unsubscribed — a user's
+ * keystrokes, arriving for a room this client is in the middle of rebuilding, with
+ * nothing counting them. Slice 3 had exactly that window every time a note was
+ * closed and reopened; it was invisible because a document that misses a frame is
+ * still internally consistent.
+ *
+ * `MuxRoom` is on the list for its DEFAULT mode, which is `_tree`'s and the
+ * compatibility route's: a room that owns its own subscription. Its
+ * external-subscription mode subscribes to nothing, which is the mode `LiveRoom`
+ * hands it.
+ */
+const MAY_SUBSCRIBE: Record<string, string> = {
+  'src/sync/MuxRoom.ts': 'a room that owns its subscription — default mode, which is the tree\'s',
+  'src/sync/LiveRoom.ts': 'the owner of a room\'s subscription for the room\'s whole life',
+};
+
+test('only a room\'s OWNER may take it onto the link (S10 lock 5)', () => {
+  let checked = 0;
+  for (const file of shippedSources()) {
+    const rel = relativeTo(file);
+    const source = code(readFileSync(file, 'utf8'));
+    const hits = [...source.matchAll(/\blink\.subscribe\s*\(/g)];
+    if (hits.length === 0) continue;
+    checked += hits.length;
+    assert.ok(
+      MAY_SUBSCRIBE[rel] !== undefined,
+      `${rel} subscribes a room on the link. A room's subscription is taken once, by its `
+      + 'LiveRoom, and given back once by the roster; anything else opens a window in '
+      + 'which the link holds no handler for the room and drops whatever lands in it. If '
+      + 'this really does own a room for its whole life, add it to MAY_SUBSCRIBE.',
+    );
+  }
+  assert.ok(checked >= 2, `expected both owners' subscriptions, matched ${checked}`);
+});
+
+test('hydrating and evicting touch the link\'s map in neither direction (lock 5)', () => {
+  // The runtime half, and the one that would catch a subscribe written through a
+  // name the scan above does not spell. One room, fifty hydrate/evict cycles: the
+  // server opened it once, this client left it never, and the link's map held one
+  // entry throughout.
+  const room = 'n_gggggggggggggggggggggg';
+  const mux = new FakeMux();
+  const link = new MuxLink({
+    serverUrl: 'ws://host:1234', serverKey: 'sk', workspaceId: 'ws-1',
+    openSocket: mux.openSocket,
+  });
+  const ledger = new RoomLedger({ compactFrames: 500, compactRatio: 4, foldPendingMax: 500 });
+  const roster = new RoomRoster(link, ledger);
+  link.connect();
+  try {
+    const live = roster.ensure(room);
+    for (let i = 0; i < 50; i++) {
+      const doc = new Y.Doc();
+      const awareness = new Awareness(doc);
+      const tier = live.attach(doc, (sub, owner) => new MuxRoom(link, room, doc, {
+        awareness,
+        subscription: { sub, outstandingStep1s: () => owner.outstanding },
+      }));
+      doc.getText('content').insert(doc.getText('content').length, `${i},`);
+      assert.equal(tier.synced, true, `cycle ${i} never handshook`);
+      live.detach();
+      awareness.destroy();
+      doc.destroy();
+      assert.equal(link.roomCount, 1, `cycle ${i} left the link holding ${link.roomCount} rooms`);
+    }
+
+    assert.equal(mux.openCount(room), 1, 'the server opened the room more than once');
+    assert.equal(mux.leavesFor(room), 0, 'a hydrate/evict cycle wrote a leave');
+    assert.equal(link.stats.droppedNoHandler, 0, 'a frame arrived with no handler for its room');
+    assert.equal(live.census().tierLeaveAttempts, 0, 'a tier tried to leave a room it was evicted from');
+    assert.equal(mux.text(room), [...Array(50).keys()].map((i) => `${i},`).join(''),
+      'a cycle lost what the one before it typed');
+  } finally {
+    roster.destroy();
+    link.destroy();
+  }
 });
 
 // ================================================================ the behaviour
