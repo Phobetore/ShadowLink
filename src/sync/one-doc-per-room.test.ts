@@ -144,6 +144,30 @@ const MAY_BUILD_A_DOC: Record<string, string> = {
   // them. `FakeMux`'s documents are the SERVER's copy of a room, which is the one
   // thing that is supposed to be a second document.
   'src/sync/fakes.ts': 'the fake SERVER\'s own copy of a room',
+  // P3 slice 4, the cold tier. A TRANSIENT, NEVER-CONNECTED document built from
+  // the ledger's own bytes so a closed room's history can be compacted (I26), and
+  // destroyed in the same synchronous call — so there is at most one alive at a
+  // time and no lease, port or subscription can ever reach it. It is not a room's
+  // document in any sense that matters: nothing can write into it, nothing sends
+  // from it, and the only thing that leaves it is an encoding of bytes the ledger
+  // already held. The registry's remains the only document a lease can reach.
+  'src/sync/RoomLedger.ts':
+    'a transient never-connected document built from the ledger\'s own bytes for '
+    + 'cold compaction, destroyed in the same call',
+};
+
+/**
+ * Files whose construction count is pinned EXACTLY, and why one is not enough.
+ *
+ * `RoomLedger` answers a SyncStep1 for an unknown or empty room from a constant —
+ * `EMPTY_UPDATE`, which is what an empty document encodes to. Answering it from
+ * `new Y.Doc()` instead would be two lines that work perfectly, pass every
+ * behavioural test in this file, and reintroduce the S10 shape one throwaway
+ * document at a time. The allowlist entry above cannot see that, because the file
+ * is already allowed to build one; the COUNT can.
+ */
+const HOW_MANY_DOCS: Record<string, number> = {
+  'src/sync/RoomLedger.ts': 1,
 };
 
 test('only the registry may construct a room\'s document (S10, unconstructible)', () => {
@@ -161,9 +185,29 @@ test('only the registry may construct a room\'s document (S10, unconstructible)'
       + 'for one room and neither can see the other (the S10 defect class). If it is '
       + 'genuinely not a room, add it to MAY_BUILD_A_DOC with what it is.',
     );
+    const pinned = HOW_MANY_DOCS[rel];
+    if (pinned !== undefined) {
+      assert.equal(
+        hits.length,
+        pinned,
+        `${rel} constructs ${hits.length} Yjs documents and is pinned at ${pinned}. `
+        + 'This file answers a handshake for an unknown room from a CONSTANT; a second '
+        + 'construction here is either that constant replaced by a throwaway document, '
+        + 'or a transient that outlives its call.',
+      );
+    }
   }
   // A scan that stopped matching would pass every assertion above.
   assert.ok(checked >= 2, `expected the two allowed constructions, matched ${checked}`);
+});
+
+test('the pinned counts name files the allowlist admits', () => {
+  for (const rel of Object.keys(HOW_MANY_DOCS)) {
+    assert.ok(
+      MAY_BUILD_A_DOC[rel] !== undefined,
+      `${rel} has a pinned count but is not on MAY_BUILD_A_DOC, so the pin is dead`,
+    );
+  }
 });
 
 test('the allowlist names only files that are actually shipped', () => {
