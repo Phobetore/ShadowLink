@@ -374,10 +374,14 @@ export class MuxRoom {
    * the same state vector over the same ordered socket, and its answer is a valid
    * answer for this document.
    *
-   * The read happens FIRST, before the view is replaced, so that the count and the
-   * seed handed to `ProviderAck` below describe the same instant. The awareness
-   * announcement is NOT gated — presence is not a question and skipping it would
-   * make this client invisible for the life of the connection.
+   * The read happens FIRST, before anything below it can fire an observer, so a
+   * carrier that throws leaves this room exactly as it was. `ProviderAck` takes its
+   * own reading through the provider surface a line later — that is its contract,
+   * not a duplicate — and the two agree because nothing between them writes a frame.
+   *
+   * The awareness announcement is NOT gated. Presence is not a question, and
+   * skipping it would make this client invisible to every peer for the life of the
+   * connection, which is I27's failure and not I17's.
    */
   onLinkOpen(): void {
     if (this.destroyed) return;

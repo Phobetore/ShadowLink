@@ -466,6 +466,52 @@ test('a flush that spans a reconnect FAILS — the new socket answers a differen
   }
 });
 
+test('a flush inside the reconnect handshake\'s own window is not confirmed by its reply', async () => {
+  // ⚠ THE ~1 RTT WINDOW, ON A ROOM THAT OWNS ITS SUBSCRIPTION. `ProviderAck` seeds
+  // `unanswered` at one because the room writes a SyncStep1 the moment a connection
+  // comes up; a flush entering before that reply lands would otherwise compute a
+  // target the HANDSHAKE's answer satisfies, and that answer was generated before
+  // the server read the edit the flush exists to prove.
+  //
+  // Unreachable against a fake that answers synchronously, which is why it went
+  // unpinned at this level and a mutation dropping the seed to zero survived the
+  // whole file. Holding the room across the reconnect is what opens the window:
+  // the handshake's question and the flush's are both in flight, and the one reply
+  // delivered by hand is the handshake's.
+  const mux = new FakeMux();
+  const client = peer(mux);
+  try {
+    assert.equal(client.room.synced, true, 'the baseline connection never synced');
+
+    mux.dropSockets();
+    mux.hold('_tree');
+    client.reconnect();
+    assert.equal(client.link.connected, true, 'the ladder never brought the link back');
+    assert.equal(client.room.synced, false, 'a parked handshake was counted as an answer');
+
+    client.doc.getText('content').insert(0, 'written into the reconnect window');
+    const flush = client.room.flush(2_000);
+    const state = watch(flush);
+    await tick();
+
+    client.room.onPayload(step2Frame());        // the HANDSHAKE's reply, and only it
+    await tick();
+    assert.equal(
+      state.done, false,
+      'the reply to the connect-time handshake confirmed a flush it says nothing about',
+    );
+
+    mux.release('_tree');
+    assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
+    assert.equal(
+      mux.text('_tree'), 'written into the reconnect window',
+      'the flush confirmed bytes the server does not hold',
+    );
+  } finally {
+    client.destroy();
+  }
+});
+
 test('a destroyed room flushes false and stops writing, having said goodbye exactly once', async () => {
   const mux = new FakeMux();
   const client = peer(mux);
