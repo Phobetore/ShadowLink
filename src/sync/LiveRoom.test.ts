@@ -36,7 +36,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
-import { Awareness } from 'y-protocols/awareness';
+import { Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
@@ -180,6 +180,28 @@ function step1Frame(stateVector: Uint8Array): Uint8Array {
   return encoding.toUint8Array(enc);
 }
 
+/**
+ * An awareness frame from a PEER, encoded the way `DocHub` relays one.
+ *
+ * The peer is a throwaway document and awareness of its own, so the state that
+ * lands carries a client id this room has never seen — which is what makes "the
+ * peers were swept when the link went" a countable thing rather than a shape.
+ */
+function peerAwarenessFrame(name: string): Uint8Array {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  try {
+    awareness.setLocalState({ user: { name } });
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, MESSAGE_AWARENESS);
+    encoding.writeVarUint8Array(enc, encodeAwarenessUpdate(awareness, [doc.clientID]));
+    return encoding.toUint8Array(enc);
+  } finally {
+    awareness.destroy();
+    doc.destroy();
+  }
+}
+
 /** A frame carrying a document update, the tag `DocHub` relays for a keystroke. */
 function updateFrame(update: Uint8Array): Uint8Array {
   const enc = encoding.createEncoder();
@@ -224,7 +246,15 @@ function ledgerText(ledger: RoomLedger, room: string): string {
   }
 }
 
-/** Every frame left with exactly ONE outcome, and the outcomes sum to the arrivals. */
+/**
+ * Every frame left with exactly ONE outcome, and the outcomes sum to the arrivals.
+ *
+ * ⚠ THE SECOND EQUALITY IS ONLY TRUE OF A CASE THAT INJECTED NOTHING PAST THE
+ * WIRE. A case that calls `onPayload` directly — which is what the link's handler
+ * does, and the only way to deliver an answer to a question the server has not
+ * read — has one more arrival at the room than the fake ever wrote, and should not
+ * ask this.
+ */
 function assertConserved(live: LiveRoom, mux: FakeMux): void {
   const c = live.census();
   assert.equal(
@@ -538,6 +568,41 @@ test('a frame that does not decode is counted and is never fatal', () => {
   }
 });
 
+test('J counts what changed while the room was CLOSED, and not the storm that opened it', () => {
+  // ⚠ THE ONLY HONEST LOWER BOUND ON DRIFT this build can offer, and the reason it
+  // cannot be derived from the ledger's frame count. The ledger has no idea what a
+  // handshake is, so `frames` includes the cold-storm SyncStep2 that delivers
+  // history this device's FILE already reflects — which is not drift, it is the
+  // room catching up with itself. What "changed while closed" means is: after this
+  // room's first completed handshake this session, while nothing was holding a
+  // document for it. The unit that renders it must not reach for `frames`.
+  const b = bench();
+  try {
+    b.mux.seed(ROOM, 'history the server had before anybody connected');
+    const live = b.roster.ensure(ROOM);
+    assert.ok(live.census().merged >= 1, 'the cold handshake delivered nothing');
+    assert.equal(
+      live.census().mergedSinceSync, 0,
+      'a cold-storm answer delivering history the file already reflects was called drift',
+    );
+
+    b.mux.seed(ROOM, 'and a peer wrote after that. ');
+    assert.equal(live.census().mergedSinceSync, 1, 'a change to a closed room was not counted');
+
+    const hot = b.hydrate(live);
+    const before = live.census().mergedSinceSync;
+    const peer = b.mux.doc(ROOM).getText('content');
+    peer.insert(peer.length, ' while it was open');
+    assert.equal(
+      live.census().mergedSinceSync, before,
+      'a change to an OPEN room was counted as having changed while it was closed',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
 // ================================================================ the cold protocol
 
 test('a cold room answers a SyncStep1 from its bytes, and uploads what it holds', () => {
@@ -622,7 +687,138 @@ test('the count resets on close, so the next connect re-handshakes (I24)', () =>
   }
 });
 
+test('a HOT room re-handshakes when the link comes back, and converges (I24)', () => {
+  // ⚠ THE OTHER ARM OF `onOpen`, and the one nothing else in this file exercises.
+  // A cold room asks from the ledger; a hot one hands the connect to its tier,
+  // which re-epochs the ack before it asks. A version that treated a hot room as
+  // cold would ask from the LEDGER's state vector — behind the document by
+  // everything typed offline — and the server would answer with history the
+  // document already has while never being told what it does not.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+    assert.equal(hot.tier.synced, true);
+
+    // A peer is in the room when the wire dies. ⚠ THE CLOSE HAS TO REACH THE TIER:
+    // the sweep of everybody else's awareness states is `MuxRoom.onLinkClose`'s,
+    // and an owner that kept the close to itself would leave every peer's cursor on
+    // this user's screen until the awareness protocol's own 30-second staleness
+    // sweep — which is the ghost this project has already measured once, from the
+    // other end.
+    // Through the socket rather than straight at the handler, so the wire counts it
+    // too: `assertConserved` compares this room's arrivals with the fake's.
+    b.socket().push(ROOM, peerAwarenessFrame('Grace'));
+    assert.equal(hot.awareness.getStates().size, 2, 'the peer never arrived');
+
+    b.mux.dropSockets();
+    assert.equal(hot.tier.synced, false, 'a room on a dead link still claimed a handshake');
+    assert.equal(live.outstanding, 0, 'the close did not reset the count');
+    assert.deepEqual(
+      [...hot.awareness.getStates().keys()], [hot.doc.clientID],
+      'a peer\'s cursor outlived the connection it arrived on',
+    );
+
+    // Both sides move while the wire is gone.
+    hot.doc.getText('content').insert(0, 'typed offline. ');
+    const peer = b.mux.doc(ROOM).getText('content');
+    peer.insert(peer.length, 'and a peer wrote too.');
+
+    b.fire();
+    assert.equal(b.link.connected, true, 'the link never came back');
+    assert.equal(hot.tier.synced, true, 'the hot room never re-handshaked');
+    // ⚠ CONVERGENCE, NOT A CHOSEN ORDER. Two clients inserted concurrently at
+    // opposite ends of an empty document, and which one Yjs puts first is decided
+    // by a `clientID` that is random per `Y.Doc`. Asserting one of the two
+    // concatenations is a case that fails on two runs in five and says nothing
+    // about the reconnect; what I24 claims is that both edits survived and that all
+    // three copies agree.
+    const converged = hot.doc.getText('content').toString();
+    assert.ok(converged.includes('typed offline. '), 'the offline edit did not survive');
+    assert.ok(converged.includes('and a peer wrote too.'), 'the peer\'s edit did not survive');
+    assert.equal(b.mux.text(ROOM), converged,
+      'the server never received what was typed offline');
+    assert.equal(ledgerText(b.ledger, ROOM), converged,
+      'the ledger stopped recording across the reconnect');
+    assert.equal(b.mux.openCount(ROOM), 2, 'a genuine reconnect did not reopen the room');
+    assertConserved(live, b.mux);
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('a hot room can still PROVE something after a reconnect', async () => {
+  // ⚠ THE HALF `synced` DOES NOT COVER, and it survives every convergence
+  // assertion in the case above. `MuxRoom.onLinkOpen` builds a fresh
+  // `RoomSocketView` and notifies the ack, which is how `ProviderAck` follows the
+  // new socket and re-epochs; `onLinkClose` leaves it holding nothing. An owner
+  // that handled a hot room's connect as though the room were cold re-handshakes
+  // from the ledger's state vector — which equals the document's, so the text
+  // converges and every text assertion passes — and the ack is never re-attached.
+  // The room is then a room that syncs and can never confirm a flush again, which
+  // is I17's other direction: not a premature confirmation but a publish that can
+  // never be recorded.
+  const b = bench();
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+    assert.equal(await hot.tier.flush(2_000), true, 'a flush failed before anything went wrong');
+
+    b.mux.dropSockets();
+    b.fire();
+    assert.equal(b.link.connected, true, 'the link never came back');
+
+    hot.doc.getText('content').insert(0, 'published after the reconnect');
+    assert.equal(
+      await hot.tier.flush(2_000), true,
+      'the room converges but can no longer prove anything: the ack never followed '
+      + 'the new socket',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
 // ================================================================ a swap that throws
+
+test('a cold room asked to open TWICE on one connection asks once (I17)', () => {
+  // ⚠ `onOpen` MAY FIRE MORE THAN ONCE PER CONNECTION and the handler has to be
+  // idempotent about questions. `MuxLink.subscribe` fires it synchronously for a
+  // room joining a live link and again on every later connect, and the unit that
+  // paces subscribe-all adds a second caller — the window, which re-asks for a room
+  // whose slot came round. Two SyncStep1s on one wire are indistinguishable coming
+  // back, so the second one costs the ack every way of telling the replies apart.
+  //
+  // The room is held so the first question stays unanswered, which is the only
+  // state in which the guard has anything to do.
+  const b = bench();
+  try {
+    b.mux.hold(ROOM);
+    const live = b.roster.ensure(ROOM);
+    assert.equal(b.mux.step1sFrom(ROOM), 1, 'the cold handshake never went');
+    assert.equal(live.outstanding, 1);
+
+    live.onOpen();
+    live.onOpen();
+
+    assert.equal(
+      b.mux.step1sFrom(ROOM), 1,
+      'a cold room asked again while its own question was still unanswered',
+    );
+    assert.equal(live.outstanding, 1, 'and counted questions it did not write');
+
+    // And once the answer lands it will ask again when it is asked to, because the
+    // guard is about an OUTSTANDING question and not about having asked once.
+    b.mux.release(ROOM);
+    assert.equal(live.outstanding, 0, 'the answer did not retire the question');
+    live.onOpen();
+    assert.equal(b.mux.step1sFrom(ROOM), 2, 'a cold room with nothing outstanding stayed silent');
+  } finally {
+    b.destroy();
+  }
+});
 
 test('a hydrate that cannot parse its bytes resets the row, counts, and stays subscribed', () => {
   // ⚠ THE DOUBLE IS THE INSTRUMENT. The ledger's own induction says bytes it
