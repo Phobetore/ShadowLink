@@ -199,16 +199,16 @@ export interface LedgerCensus {
    * to, `rows - rooms` is what is retained for rooms that are gone, and the two
    * names can no longer be read as each other.
    *
-   * ⚠ `rows - rooms` IS EXACT ONLY ONCE EVERY SUBSCRIBED ROOM HAS TAKEN A FRAME. A
-   * row is created by the first `append`, not by the subscription, so a room the
-   * roster holds and nothing has sent anything for has no row: the difference reads
-   * one LOW per such room, measured `rows 0, rooms 3, rows - rooms -3` for three
-   * subscribed rooms whose cold handshake had not yet been answered, climbing by one
-   * as each takes its first frame. That is not a rounding error at the scale this is
-   * being built for — U5's 2,000 cold rooms are
-   * mostly in exactly that state at startup, so the difference there is a large
-   * negative number and NOT a count of retained rooms. Anything that draws this as
-   * "retained" must say so against rooms that have received a frame.
+   * ⚠ `rows - rooms` IS NEGATIVE AT STARTUP, BY ONE PER SUBSCRIBED ROOM THAT HAS NOT
+   * YET TAKEN A FRAME. Not approximate, not noisy: negative, and by a known amount. A
+   * row is created by the first `append` and not by the subscription, so a room the
+   * roster holds and nothing has sent anything for has no row at all — measured
+   * `rows 0, rooms 3, rows - rooms -3` for three subscribed rooms whose cold
+   * handshake had not been answered, climbing by one as each takes its first frame.
+   * U5's 2,000 cold rooms are mostly in exactly that state at startup, so the
+   * difference there is about -2,000 and it is not a count of anything retained.
+   * Anything that draws this as "retained" must draw it only over rooms that have
+   * received a frame.
    */
   readonly rows: number;
   /** THE shipped heap number: `Σ bytes.byteLength + Σ pendingBytes`, exact. */

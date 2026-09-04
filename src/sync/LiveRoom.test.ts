@@ -1091,6 +1091,14 @@ test('attach and detach contain no await, no timer and no unsubscribe', () => {
  * on this shape that second flush returns true. That is the SAFE end. Nothing here
  * confirms early, so it is not the I17 seed-too-low this comment used to name.
  *
+ * ⚠ AND THE STALL IS PERMANENT ONLY BECAUSE THE MISSED STEP2 WAS AN ANSWER THE
+ * SERVER WILL NOT RESEND. The miss does not ratchet — `step2` is left one low,
+ * `unanswered` one high, the two cancel in the target, and `unanswered` floors at 0
+ * — so ONE extra SyncStep2 from anywhere clears it: injected against an answering
+ * fake, the old shape's second flush returns TRUE. The sentence above says "both
+ * flushes returned false" and that is true of the probe as run, not of the shape in
+ * general; `MuxRoom.onPayload`'s comment carries the four-arm table.
+ *
  * No frame can demonstrate it. On y-protocols 1.0.6 `readSyncStep2` swallows its
  * own errors, so the only payloads that throw out of `readSyncMessage` are ones
  * `LiveRoom` retires nothing for — the divergence has no witness, which is exactly

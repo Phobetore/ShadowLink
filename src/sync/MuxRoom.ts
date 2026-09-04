@@ -501,13 +501,35 @@ export class MuxRoom {
     // `unanswered` it had already been answered and missed the `step2` that answered
     // it. `ProviderAck.flush` computes `target = step2 + unanswered + 1`, so every
     // later target on that connection is one beyond anything the server will send.
-    // Both flushes in the probe returned FALSE, including one run against a live fake
-    // server that was answering; on this shape the same second flush returns true.
     // The failure was a PERMANENT STALL of every flush on the connection until a
     // reconnect re-seeds — the safe end, a publish that will not confirm rather than
     // one confirmed too early. It is not I17's premature confirmation: no flush ever
     // returned true early on either shape, and the seed the next `attach` hands the
     // next ack comes from the owner, whose count was right.
+    //
+    // ⚠ AND WHAT MAKES THE STALL PERMANENT IS THAT THE MISSED STEP2 WAS A REAL ANSWER
+    // THE SERVER WILL NOT RESEND, WHICH IS NARROWER THAN THE FIRST WRITE-UP CLAIMED.
+    // The miss does not ratchet: `step2` is left one LOW and `unanswered` one high,
+    // the two cancel in `target = step2 + unanswered + 1`, and `unanswered` floors at
+    // 0 (`ProviderAck.onMessage`), so what remains is a `step2` permanently one behind
+    // its own target. Any one extra SyncStep2 covers it. Measured against a fake that
+    // answers every question the way a live server does, `{flushA, flushB}`:
+    //
+    //   healthy control                 true  true
+    //   one Step2 missed                false false   <- the permanent stall
+    //   healthy, plus one extra Step2   true  true
+    //   missed, plus one extra Step2    false TRUE    <- and it is cleared
+    //
+    // So the two shapes differ only when the answer that went missing is one nothing
+    // else will replace — which is every ordinary flush on a quiet connection, and is
+    // why the fix is still the right one. "Both flushes returned false on both shapes"
+    // was the earlier sentence and it overstated what the probe had shown.
+    //
+    // ⚠ AND `21f1560`'s COMMIT BODY HAS THIS BACKWARDS. It says the old `return` left
+    // the OWNER one lower and calls it I17's seed-too-low content loss. `d978633`
+    // corrects it, but a commit body can only be superseded forward, so the line a
+    // reader reaches from `git blame` on this file is the wrong one. It is the ACK
+    // that was left high, the direction is safe, and this comment is the correction.
     //
     // Delivering unconditionally is also what a real socket does, which is the
     // reason to prefer it over teaching `LiveRoom` to decrement only what this
