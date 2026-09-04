@@ -48,8 +48,16 @@
 // HAS. The hold suppresses the transient document and I26's FRAME trigger; it does
 // not suppress I26. The size trigger stays armed for a held row and compacts it
 // from the live document — no hydrate, no second copy, and the document is the
-// caller's own. `setDocHold` carries the measurement and the one case where the
-// attempt stands down.
+// caller's own. `setDocHold` carries the measurement.
+//
+// ⚠ AND A HELD ROW'S SCHEDULE IS RUN BY THE DOCUMENT'S HOLDER, NOT BY `fold`. This
+// is the one thing about this file that a caller has to know. `LiveRoom.onPayload`
+// appends every inbound frame BEFORE it hands it to the document — that is what
+// makes a lost frame unrepresentable and it must not move — so inside that append
+// the row is one frame ahead of the document, and a compaction decided there is
+// decided against a document that has not caught up. `fold` therefore merges and
+// stops while a row is held, and `compactIfDue` is called by `LiveRoom` once the
+// document has taken the frame. See `fold` and `compactFromHeldDoc`.
 //
 // WHAT THE LEDGER IS NOT (I25). It is a cache. Losing it costs a re-download and
 // may downgrade an offline merge from operation-level to text-level; it may never
@@ -123,17 +131,28 @@ export interface LedgerRoomCensus {
    */
   readonly compactionsFailed: number;
   /**
-   * Held compactions that stood down because the document was BEHIND the row.
+   * Held compactions that stood down because the row and the document disagreed.
    *
-   * ⚠ THE ONE WAY THE HELD BOUND CAN QUIETLY WEAKEN, SO IT IS A NUMBER AND NOT A
-   * COMMENT. A held row is compacted from the live document, and that is only safe
-   * when the two hold the same state — otherwise the document's encoding is not an
-   * encoding of what the row holds. The row can be one frame AHEAD: `onPayload`
-   * appends before it delegates (`LiveRoom` (a)), so a fold triggered by the 500th
-   * REMOTE frame runs one frame before the tier applies it. The attempt stands down
-   * and re-arms, which defers the compaction by another quadrupling rather than
-   * dropping it — but a row where every fold is remote-triggered would defer for
-   * ever, and this counter climbing while `bytes` grows is what that looks like.
+   * ⚠ IT SHOULD BE ZERO, AND IT USED TO BE THE ORDINARY CASE. A held row is
+   * compacted from the live document, and that is only safe when the two hold the
+   * same state. They used to differ by exactly one frame at every remote-triggered
+   * fold — `onPayload` appends before it delegates (`LiveRoom` (a), which must not
+   * move), so the schedule ran before the tier applied the frame that triggered it —
+   * and every attempt in a peer-typed session stood down: measured `compactions 0,
+   * deferred 2` over 6,000 all-remote keystrokes at shipped tuning, with the row at
+   * 3.58x a baseline the stand-downs themselves had moved. The held schedule is now
+   * driven from BELOW that delegation, so the two agree at every attempt.
+   *
+   * ⚠ AND IT IS NOT THE INSTRUMENT FOR THE DEFECT THAT DEFERRAL WAS COVERING FOR. A
+   * delete-only frame moves no state vector, so a row one deletion ahead of its
+   * document does NOT stand down here — it passes, and the replacement used to drop
+   * the deletion. That is `compactFromHeldDoc`'s merge, not this counter, and the
+   * case that reads it asserts TEXT.
+   *
+   * So: this number climbing is a room whose row and document have genuinely drifted
+   * on STRUCTS, which after the ordering fix is a defect rather than the schedule
+   * working. `LiveRoom.test.ts` asserts it stays at or below one across an
+   * all-remote session.
    */
   readonly compactionsDeferred: number;
   /** Reconciles where the document and the bytes disagreed and were unioned. */
@@ -330,12 +349,26 @@ export class RoomLedger {
    * is still unreachable from a frame and so still has no case of its own; what it
    * leaves behind is measured with an injected refusal, on both triggers, and the
    * half of that invariant a frame CAN reach is pinned in the differential harness.
+   *
+   * ⚠ AND A HELD ROW FOLDS WITHOUT SCHEDULING, BECAUSE THE SCHEDULE IS THE
+   * DOCUMENT-HOLDER'S TO RUN AND THIS IS THE WRONG MOMENT FOR IT. The fold that a
+   * remote frame triggers runs INSIDE `LiveRoom.onPayload`'s append, which is
+   * deliberately above the tier delegation (property (a), and it must stay there) —
+   * so at this line the row holds a frame the document has not applied yet. That is
+   * survivable for the frame trigger and fatal for the check `compactFromHeldDoc`
+   * makes: a delete-only frame moves no state vector, the check passes, and the row
+   * is replaced by an encoding of a document that is missing the deletion. Measured
+   * at shipped tuning, 9 of 9 seeds, 20,000 characters resurrected with
+   * `compactions` rising and every other counter still. So the held schedule is run
+   * by `LiveRoom` AFTER the tier has applied the frame, where the two genuinely
+   * agree, and the row's size is the same either way because it only ever changes
+   * at a fold.
    */
   fold(room: string): void {
     const row = this.rows.get(room);
     if (row === undefined) return;
     this.foldPending(row);
-    this.compactIfDue(room);
+    if (row.heldDoc === null) this.compactIfDue(room);
   }
 
   /**
@@ -569,6 +602,7 @@ export class RoomLedger {
    * that encoded differently for the same state would read as a divergence, and a
    * divergence unions. The cost of being wrong is a compaction not taken and a
    * counter that rose; the cost of the other direction would be content.
+   *
    */
   reconcileFromDoc(room: string, doc: Y.Doc): ReconcileOutcome {
     // `foldPending` and NOT `fold`: this call is the compaction, and folding through
@@ -634,6 +668,14 @@ export class RoomLedger {
    * room a document is holding skips the FRAME trigger and compacts from that
    * document instead of from a scratch one — see `compactFromHeldDoc` just below,
    * and `setDocHold` for what each of those two decisions costs.
+   *
+   * ⚠ WHO CALLS THIS, AND WHEN, IS PART OF ITS CONTRACT WHEN THE ROW IS HELD. `fold`
+   * calls it for a COLD row and deliberately does not for a held one; a held row's
+   * caller must call it only once the held document has taken whatever was just
+   * appended, because `compactFromHeldDoc` compares the two and a row that is one
+   * frame ahead is a row whose deletion the comparison cannot see. `LiveRoom` does
+   * that from below its tier delegation and from its own `'update'` listener, and
+   * nowhere else.
    */
   compactIfDue(room: string): boolean {
     const row = this.rows.get(room);
@@ -649,9 +691,10 @@ export class RoomLedger {
       //
       // The baseline is the size the row is at NOW, which is the same rule the vain
       // branch below uses: `lastCompactedBytes` is what the last attempt LEFT, not
-      // what some compaction produced. This runs at `attach`'s fold, after the
-      // pending frames are in, so it is the row's true size. Arming is not
-      // compacting: this call takes nothing, and the next quadrupling fires.
+      // what some compaction produced. It runs at the first update the held room
+      // takes — its own or a peer's — so the pending frames behind it are in and it
+      // is the row's true size. Arming is not compacting: this call takes nothing,
+      // and the next quadrupling fires.
       this.rearm(row);
       return false;
     }
@@ -744,19 +787,29 @@ export class RoomLedger {
    * defers the compaction by another quadrupling instead of dropping it, and the
    * eviction reconcile unions whatever is still apart.
    *
-   * The disagreement is real and ordinary: `LiveRoom.onPayload` appends before it
-   * delegates, so a fold triggered by a REMOTE frame runs one frame before the tier
-   * applies it, and `attach` takes the hold before the hydrate so the first check for
-   * a room can see an empty document. That last one is short-circuited on the
-   * document's own state vector, which is O(clients) rather than O(row).
+   * ⚠ A STAND-DOWN IS NOW A DEFECT SIGNAL AND NOT THE ORDINARY CASE. It used to be
+   * ordinary — `LiveRoom.onPayload` appends above the tier delegation, so a fold
+   * triggered by a remote frame ran one frame ahead of the document, and every
+   * attempt in a peer-typed session stood down: measured `compactions 0, deferred 2`
+   * over 6,000 all-remote keystrokes at shipped tuning, with the row at 3.58x a
+   * baseline the stand-down itself had moved. The caller now runs this schedule
+   * AFTER the tier has applied the frame (`fold`'s note), so the two agree at every
+   * attempt and `compactionsDeferred` sitting near zero is the assertion that says
+   * the cap is landing rather than following the row up.
+   *
+   * ⚠ THE STATE VECTORS ARE COMPARED BEFORE THE ENCODE, NOT AFTER. Encoding a
+   * fragmented held document is 35-75 ms, and paying it to then discover the two
+   * sides disagree is the whole cost thrown away. The document's own vector is
+   * O(clients) — 0.00-0.01 ms measured against 2.6-6.0 ms for the encode — and it is
+   * byte-identical to the vector of the encoding it would have produced on all 300
+   * random multi-client, shuffled-delivery histories the probe generated. If it ever
+   * is not, the cost is a compaction deferred and counted, never a byte.
    *
    * ⚠ NOTHING HERE WRITES INTO THE DOCUMENT. It is encoded and its state vector is
    * read; the row is the only thing that changes.
    */
   private compactFromHeldDoc(row: Row, doc: Y.Doc): boolean {
-    if (Y.encodeStateVector(doc).byteLength <= 1) {
-      // The document holds nothing — `attach`'s fold, before the hydrate. There is
-      // nothing to compact from and no encode worth paying for to find that out.
+    if (!sameBytes(Y.encodeStateVector(doc), Y.encodeStateVectorFromUpdate(row.bytes))) {
       row.compactionsDeferred += 1;
       this.rearm(row);
       return false;
@@ -769,15 +822,6 @@ export class RoomLedger {
       // The same arm `reconcileFromDoc` counts: a document that will not encode
       // leaves the bytes exactly as they were, which costs a re-download at worst.
       row.evictFallbacks += 1;
-      this.rearm(row);
-      return false;
-    }
-
-    if (!sameBytes(
-      Y.encodeStateVectorFromUpdate(compact),
-      Y.encodeStateVectorFromUpdate(row.bytes),
-    )) {
-      row.compactionsDeferred += 1;
       this.rearm(row);
       return false;
     }

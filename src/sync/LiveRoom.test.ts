@@ -1464,6 +1464,269 @@ test('I26: a held row still has a cap, and it is under it after a long hot sessi
   }
 });
 
+/** The TEXT a row is holding, which is the only thing a state vector cannot tell you. */
+function rowText(rows: RoomLedger, room: string): string {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, rows.bytes(room));
+    return doc.getText('content').toString();
+  } finally {
+    doc.destroy();
+  }
+}
+
+test('I25: a peer\'s DELETE-only frame at a due held fold does not resurrect what it deleted', () => {
+  // ⚠ THIS CASE ASSERTS THE TEXT AND NEVER THE STATE VECTORS, BECAUSE THE STATE
+  // VECTORS ARE WHAT LIED. In Yjs a state vector covers struct clocks only — it
+  // says nothing about the delete set. A frame that only DELETES carries no
+  // structs, so it moves no clock, so `sameBytes(sv(compact), sv(row.bytes))`
+  // passes over a row and a document that hold different text. Every counter in
+  // the ledger and every gate in this repository was green on a tip that dropped a
+  // peer's backspace here: `compactions` rose, `compactionsDeferred` did not, and
+  // 1,447 cases, two e2e suites, the differential harness, tsc, eslint, the bundle
+  // and the DocHub pin all passed. The only instrument that can see it is a
+  // comparison of what the two sides SAY.
+  //
+  // The shape is the ordinary one and not a contrivance: `LiveRoom.onPayload`
+  // appends before it delegates — property (a), which is what makes a lost frame
+  // unrepresentable and must not move — so a fold triggered by a REMOTE frame used
+  // to run one frame ahead of the document. On a delete-only frame that one frame
+  // is invisible to the check, and the row was replaced by the document's encoding
+  // WITHOUT the deletion the row had just journaled. Measured at shipped tuning
+  // over nine seeds, 9 of 9: row text 21,999 characters against the document's
+  // 1,999, `compactions 1`, `compactionsDeferred 0`.
+  //
+  // That row is what `attach` hydrates the next open from and what
+  // `answerColdStep1` serves a peer's Step1 from, so the deleted text comes back on
+  // an offline reopen and on a peer's fresh device, until a server Step2 re-delivers
+  // the whole delete set.
+  //
+  // ⚠ THE ROW HAS TO BE THE BIGGER OF THE TWO, OR THE COMPACTION IS DECLINED AND
+  // THE CASE PROVES NOTHING. One bulk insert and a long run of single-character
+  // frames is the shape that does it: the DOCUMENT merges the run into one item and
+  // the row's `mergeUpdates` keeps every frame's item split, so the document's
+  // encoding is the smaller one and taking it is the right call — which is why the
+  // loss is silent. (A deletion-heavy history inverts the ratio, the row wins, and
+  // the vain branch keeps it; that is the case this one must not accidentally be.)
+  // `compactRatio: 1` puts the size trigger within reach of one fold; the frame
+  // trigger is out of reach and a held row does not use it in any case.
+  const rows = new RoomLedger({
+    compactFrames: Number.MAX_SAFE_INTEGER, compactRatio: 1, foldPendingMax: 300,
+  });
+  const b = bench({}, rows);
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+
+    // A peer on the same room, writing what the server would really relay.
+    const peer = new Y.Doc();
+    const outbound: Uint8Array[] = [];
+    peer.on('update', (update: Uint8Array) => { outbound.push(update); });
+    const relay = (): void => {
+      while (outbound.length > 0) b.socket().push(ROOM, updateFrame(outbound.shift()!));
+    };
+    const peerText = peer.getText('content');
+
+    // One bulk paragraph, then keystrokes until the row is one frame short of a
+    // fold — counted off the ROW rather than off a loop, because the handshake's own
+    // SyncStep2 is an append like any other and an off-by-one here would put the
+    // delete on an ordinary frame and pass vacuously.
+    peerText.insert(0, 'A'.repeat(4_000));
+    relay();
+    while (rows.room(ROOM)!.pending < 299) {
+      peerText.insert(peerText.length, 'z');
+      relay();
+    }
+    assert.equal(
+      rows.room(ROOM)!.pending, 299,
+      'the fold did not land where this case puts it, so the delete below is an ordinary '
+      + `frame (frames ${rows.room(ROOM)!.frames}, folded ${rows.room(ROOM)!.folded})`,
+    );
+
+    const before = rows.room(ROOM)!;
+    const compactionsBefore = before.compactions;
+
+    // The three hundredth: the peer deleting the whole paragraph — a frame with NO
+    // structs at all, so it moves no clock and no state vector.
+    peerText.delete(0, 4_000);
+    assert.equal(outbound.length, 1, 'the peer wrote more than the one frame this case drives');
+    assert.equal(
+      Y.decodeUpdate(outbound[0]!).structs.length, 0,
+      'the frame carries structs, so it moves the state vector and the check would '
+      + 'have caught it — this case is then not about a delete-only frame',
+    );
+    relay();
+
+    const after = rows.room(ROOM)!;
+    assert.equal(
+      after.compactions, compactionsBefore + 1,
+      `the fold on the delete frame did not compact (compactions ${after.compactions}, `
+      + `deferred ${after.compactionsDeferred}, vain ${after.compactionsVain}), so the `
+      + 'replacement this case is about never happened and nothing below is being tested',
+    );
+    assert.equal(
+      rowText(rows, ROOM), hot.doc.getText('content').toString(),
+      'the row and the document hold different TEXT after a compaction that both of '
+      + 'their state vectors agreed about. A state vector covers struct clocks and '
+      + 'not the delete set, so "equal state vectors" is not "the same state".',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('I26: the held cap lands in an ALL-REMOTE session, measured against a real compaction', () => {
+  // ⚠ THE CAP THAT ONLY EVER RE-ARMS IS INDISTINGUISHABLE FROM THE CAP THAT WORKS,
+  // AND THAT IS WHAT THIS CASE EXISTS TO SEPARATE. `rearm` moves
+  // `lastCompactedBytes` to the size the row KEPT on every branch — including a
+  // stand-down — so `bytes <= ratio x lastCompactedBytes` reads satisfied while
+  // nothing has ever compacted. The case above this one is true of such a row. So
+  // the baseline here is the size a REAL compaction produced, sampled as it
+  // happens, and the re-armed number is never used.
+  //
+  // Measured at shipped tuning over 6,000 keystrokes before the ordering was fixed:
+  // solo `compactions 1, deferred 0`; ALL-REMOTE `compactions 0, deferred 2`; mixed
+  // one mine to nine the peer's `compactions 0, deferred 2`, with the row at 3.58x a
+  // baseline the deferral itself had moved. Every attempt on a peer-typed room
+  // deferred, because the fold ran before the tier applied the frame that triggered
+  // it — so the cap was vacuous in exactly the session this slice is built for.
+  const rows = new RoomLedger(TUNING);
+  const b = bench({}, rows);
+  try {
+    const live = b.roster.ensure(ROOM);
+    const hot = b.hydrate(live);
+
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, rows.bytes(ROOM));
+    const outbound: Uint8Array[] = [];
+    peer.on('update', (update: Uint8Array) => { outbound.push(update); });
+    const peerText = peer.getText('content');
+    peerText.insert(0, 'a note nobody on this device is typing into. ');
+
+    // ⚠ THE PEER APPENDS RATHER THAN SCATTERS, AND THAT IS SO THE COMPACTION IS
+    // WORTH TAKING. Scattered edits are the history whose document encoding is
+    // BIGGER than the merged row — the inverted ratio this file counts `vain` — and
+    // against that workload `compactions > 0` would be asserting something untrue of
+    // correct code. Somebody adding to the end of a shared note is the ordinary
+    // remote session in which I26's cap has real work to do: the document merges the
+    // run into one item and the row keeps every frame's item split.
+    let compactions = 0;
+    /** The size the last REAL compaction left, which no stand-down can move. */
+    let baseline = 0;
+    for (let i = 0; i < 6_000; i++) {
+      peerText.insert(peerText.length, 'x');
+      while (outbound.length > 0) b.socket().push(ROOM, updateFrame(outbound.shift()!));
+      const row = rows.room(ROOM)!;
+      if (row.compactions > compactions) {
+        compactions = row.compactions;
+        baseline = row.bytes;
+      }
+    }
+
+    const row = rows.room(ROOM)!;
+    assert.ok(
+      row.compactions > 0,
+      `6,000 frames a peer typed produced ${row.compactions} compactions and `
+      + `${row.compactionsDeferred} stand-downs, and the row is ${row.bytes} B against a `
+      + `re-armed ${row.lastCompactedBytes} B. The cap is not holding this row down; it `
+      + 'is following it up.',
+    );
+    assert.ok(
+      row.bytes <= TUNING.compactRatio * baseline,
+      `the row is ${row.bytes} B against the ${baseline} B a real compaction left, which is `
+      + `past ${TUNING.compactRatio}x`,
+    );
+    assert.ok(
+      row.compactionsDeferred <= 1,
+      `${row.compactionsDeferred} held compactions stood down in a session where every `
+      + 'frame was already in the document by the time the schedule ran. A stand-down '
+      + 'is the row and the document disagreeing, and after the ordering fix that is '
+      + 'a defect rather than the ordinary case.',
+    );
+    assert.equal(row.scratchDocs, 0, 'a held row built a transient document');
+    assert.equal(
+      rowText(rows, ROOM), hot.doc.getText('content').toString(),
+      'the row and the document hold different text after 6,000 peer frames',
+    );
+    hot.drop();
+  } finally {
+    b.destroy();
+  }
+});
+
+test('I26: reopening a note that grew while it was closed compacts at the open, not one frame later', () => {
+  // ⚠ THE ONE MOMENT THE HELD SCHEDULE IS DRIVEN BY SOMETHING THAT IS NOT A FRAME,
+  // AND WHAT IT COSTS TO SKIP IT. Every other held compaction runs after the tier has
+  // applied the frame that triggered it, so the row and the document hold the same
+  // state and the check means what it says. A row that grew while the note was CLOSED
+  // arrives at the open already past the ratio, and if nothing compacts it there, the
+  // first frame to arrive finds the trigger already true — with that frame appended
+  // and not yet folded, so the row is behind the document, the vectors disagree, and
+  // the attempt stands down and re-arms on the bigger row. One deferral per reopen,
+  // silently, on exactly the rooms that most need the cap.
+  //
+  // The whole point is a row that grows in `pending` while the room is COLD and lands
+  // as one jump at the open: a cold fold compacts, so the growth has to stay under
+  // `foldPendingMax` for the row to reach `attach` past the ratio at all.
+  const rows = new RoomLedger({ compactFrames: 1, compactRatio: 4, foldPendingMax: 500 });
+  const b = bench({}, rows);
+  try {
+    // A closed room this client is subscribed to, whose cold handshake has already
+    // compacted it once — so the size trigger has a real baseline to be past.
+    const writer = new Y.Doc();
+    const frames: Uint8Array[] = [];
+    writer.on('update', (update: Uint8Array) => { frames.push(update); });
+    const writerText = writer.getText('content');
+    // One character per frame, so the merged row is bigger than the document's
+    // encoding and a compaction has something to do.
+    for (let i = 0; i < 300; i++) writerText.insert(writerText.length, 'abcdefghij'[i % 10]!);
+    for (const frame of frames.splice(0)) rows.append(ROOM, frame);
+
+    const live = b.roster.ensure(ROOM);
+    assert.ok(
+      rows.room(ROOM)!.compactions >= 1,
+      'the cold handshake did not compact, so there is no baseline to be past',
+    );
+    const baseline = rows.room(ROOM)!.lastCompactedBytes;
+    // Those compactions built transient documents, legitimately — a room with no
+    // document has no other way. Nothing after the open may add to the count.
+    const scratchWhileCold = rows.room(ROOM)!.scratchDocs;
+
+    // Then a peer edits it, while it is closed here, without ever reaching a fold.
+    for (let i = 0; i < 300; i++) writerText.insert(writerText.length, 'x');
+    for (const frame of frames.splice(0)) b.socket().push(ROOM, updateFrame(frame));
+    assert.ok(rows.room(ROOM)!.pending > 0, 'the growth folded on its own, so the open sees no jump');
+    const compactionsBeforeOpen = rows.room(ROOM)!.compactions;
+
+    const hot = b.hydrate(live);
+    assert.ok(
+      rows.room(ROOM)!.compactions > compactionsBeforeOpen,
+      `the row came in past 4x its ${baseline} B baseline and the open did not compact it`,
+    );
+
+    // One ordinary peer frame, which is where the deferral would land.
+    writerText.insert(0, 'and a peer says something. ');
+    for (const frame of frames.splice(0)) b.socket().push(ROOM, updateFrame(frame));
+
+    const row = rows.room(ROOM)!;
+    assert.equal(
+      row.compactionsDeferred, 0,
+      'the first frame after the open found the trigger already true and stood down, '
+      + 'which re-arms the cap on the bigger row instead of applying it',
+    );
+    assert.equal(row.scratchDocs, scratchWhileCold, 'a HELD row built a transient document');
+    assert.equal(
+      rowText(rows, ROOM), hot.doc.getText('content').toString(),
+      'the row and the document hold different text after the reopen',
+    );
+    hot.drop();
+    writer.destroy();
+  } finally {
+    b.destroy();
+  }
+});
+
 // ================================================================ the two counters
 
 /** A SyncStep2 carrying a body of this case's choosing — including an unusable one. */

@@ -320,6 +320,11 @@ export class LiveRoom {
     if (origin === this.tier || origin === HYDRATE) return;
     this.localUpdates += 1;
     this.ledger.append(this.room, update);
+    // ⚠ THE SCHEDULE, AND IT IS SOUND HERE FOR FREE. A `'update'` listener fires
+    // AFTER the transaction that produced the update has been applied, so the
+    // document already holds what was just appended. See `onPayload` for the remote
+    // half, where the ordering has to be arranged rather than inherited.
+    this.ledger.compactIfDue(this.room);
   };
 
   constructor(link: MuxLink, ledger: RoomLedger, room: string) {
@@ -441,10 +446,11 @@ export class LiveRoom {
     }
 
     // ⚠ THE HOLD IS TAKEN BEFORE THE FOLD, AND THE FOLD IS WHY. `fold` ends in
-    // `compactIfDue`, so without this line OPENING a note built a transient
-    // document from the row and encoded it — one statement before handing the same
-    // bytes to a real document that gets encoded again at eviction. From here
-    // until `detach` the row is a journal and the DOCUMENT is what compacts it.
+    // `compactIfDue` for a COLD row, so without this line OPENING a note built a
+    // transient document from the row and encoded it — one statement before handing
+    // the same bytes to a real document that gets encoded again at eviction. From
+    // here until `detach` the row is a journal and the DOCUMENT is what compacts it,
+    // and the fold below therefore merges without scheduling anything.
     this.ledger.setDocHold(this.room, doc);
     this.ledger.fold(this.room);
     try {
@@ -470,6 +476,16 @@ export class LiveRoom {
     this.hotSyncFrames = 0;
     this.hotSyncDelivered = 0;
     this.doc = doc;
+    // ⚠ AND NOTHING HERE DRIVES I26's SCHEDULE, DELIBERATELY. `attach` used to reach
+    // it through `fold`, one statement BEFORE the hydrate — so the ledger was asked
+    // to compare the row against an empty document, and the branch that caught that
+    // was a short-circuit apologising for the ordering. A held row's schedule is now
+    // driven from exactly the two places where the document is known to already hold
+    // what was appended: this object's `'update'` listener and `onPayload` below the
+    // tier delegation. Arming it here as well was measured redundant — the handshake
+    // three lines down is answered synchronously, and that answer drives the
+    // schedule itself — and a third caller with no failure a test can express is a
+    // rule with an exception in it.
     // ⚠ THE ONE PATH THAT LEAVES THE HOLD TAKEN, NAMED RATHER THAN GUARDED. Every
     // step from here on leaves `tier !== null` or throws before assigning it, and
     // `detach` gives the hold back unconditionally — so the hold is released by the
@@ -644,6 +660,24 @@ export class LiveRoom {
       if (isUpdate) this.hotSyncFrames += 1;
       tier.onPayload(raw);
       if (isUpdate) this.hotSyncDelivered += 1;
+      // ⚠ I26's SCHEDULE FOR A HELD ROW RUNS HERE, AFTER THE TIER HAS APPLIED THE
+      // FRAME, AND THE ORDER IS THE WHOLE POINT. The append above is deliberately
+      // ABOVE this delegation — that is (a), and it must not move — which leaves the
+      // row exactly one frame ahead of the document for the length of this method.
+      // A schedule that ran inside the append therefore compared a row that had the
+      // frame against a document that did not; on a DELETE-only frame that
+      // difference is invisible to a state vector, and the row was replaced by an
+      // encoding missing the deletion it had just journaled. Measured at shipped
+      // tuning, 9 of 9 seeds, 20,000 characters resurrected with every counter
+      // reading success. Below the delegation the two hold the same frames, the
+      // check means what it says, and no attempt has to stand down — which is also
+      // what puts the cap back: `compactions 0, deferred 2` over 6,000 all-remote
+      // keystrokes before, with the row at 3.58x a baseline the stand-downs moved.
+      //
+      // It costs two integer comparisons on a frame that is not due, and the row's
+      // size only ever changes at a fold, so nothing is measured more often than it
+      // used to be.
+      if (isUpdate) this.ledger.compactIfDue(this.room);
       return;
     }
 
