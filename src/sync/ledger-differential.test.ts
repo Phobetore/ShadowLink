@@ -824,6 +824,141 @@ test('reconcile folds and counts a fallback when the document refuses to encode'
   ledger.destroy();
 });
 
+// ============================================ a state vector is not a state (I25)
+
+/**
+ * A typed history, plus ONE more frame that only DELETES — no structs, no clock.
+ *
+ * ⚠ THE FRAME THIS FIXTURE EXISTS FOR IS THE ONE NO STATE VECTOR CAN SEE. In Yjs a
+ * state vector covers struct clocks and the delete set is not in it, so a peer's
+ * backspace moves nothing a vector comparison can compare. Everything downstream of
+ * "the state vectors agree, so both sides hold the same state" is false in exactly
+ * this case, and it is not exotic: it is a peer pressing backspace.
+ *
+ * Typing rather than scattered editing, because these cases are about the branch
+ * that REPLACES, and only typing makes the document's encoding the smaller one
+ * (0.11x; see `typing`).
+ */
+function typingThenOneDelete(ops: number, cut: number): {
+  frames: Uint8Array[];
+  deleteFrame: Uint8Array;
+  /** The text a side that took the delete frame holds. */
+  text: string;
+  /** The text a side that did NOT take it holds. */
+  textWithout: string;
+} {
+  const doc = new Y.Doc();
+  const frames: Uint8Array[] = [];
+  doc.on('update', (update: Uint8Array) => { frames.push(update); });
+  const text = doc.getText('content');
+  for (let i = 0; i < ops; i++) text.insert(text.length, 'abcdefghij'[i % 10]);
+  const before = frames.splice(0);
+  const textWithout = text.toString();
+  text.delete(0, cut);
+  assert.equal(frames.length, 1, 'the cut wrote more than one frame');
+  const deleteFrame = frames[0]!;
+  assert.equal(
+    Y.decodeUpdate(deleteFrame).structs.length, 0,
+    'the cut carried structs, so it moves the state vector and these cases are vacuous',
+  );
+  const out = { frames: before, deleteFrame, text: text.toString(), textWithout };
+  doc.destroy();
+  return out;
+}
+
+test('reconcile keeps a DELETION the document has not heard of, which no state vector reports', () => {
+  // ⚠ THE PREMISE UNDER "VERIFY THEN REPLACE", TESTED DIRECTLY. `reconcileFromDoc`
+  // compares state vectors and then replaces the row with the document's encoding.
+  // That was only ever safe because both sides happened to hold identical FRAME
+  // SETS — at eviction they do. Hand it a row one delete-only frame ahead and the
+  // vectors still agree, the replacement is still taken, and the deletion is gone
+  // from the row: measured over 300 random histories, 193 reached this state and the
+  // replacement lost text in every one of them.
+  //
+  // The row is what `attach` hydrates the next open from and what a peer's Step1 is
+  // answered from, so what this case is really asserting is that a closed note does
+  // not hand back text its owner deleted.
+  const h = typingThenOneDelete(400, 300);
+  const name = room(26);
+  const ledger = new RoomLedger(NEVER);
+  for (const frame of h.frames) ledger.append(name, frame);
+  ledger.append(name, h.deleteFrame);
+
+  // The document holds every frame EXCEPT the delete, which is the whole fixture.
+  const doc = replay(h.frames);
+  assert.deepEqual(
+    ledger.stateVector(name), Y.encodeStateVector(doc),
+    'the two sides differ by something a state vector CAN see, so this case is not '
+    + 'about the delete set at all',
+  );
+  const rowBefore = ledger.bytes(name).byteLength;
+  assert.ok(
+    Y.encodeStateAsUpdate(doc).byteLength < rowBefore,
+    'the document would not encode smaller, so the replacing branch is never reached',
+  );
+
+  assert.equal(ledger.reconcileFromDoc(name, doc), 'compacted');
+  const after = ledger.room(name)!;
+  assert.equal(after.divergences, 0, 'the state vectors agreed; this was not a divergence');
+  assert.equal(after.compactions, 1);
+  assert.ok(after.bytes < rowBefore, `the row did not shrink: ${after.bytes} vs ${rowBefore}`);
+  assert.equal(
+    textOf(ledger.bytes(name)), h.text,
+    'the row came back holding text the delete frame had removed. Equal state vectors '
+    + 'are equal STRUCT CLOCKS and nothing else — the replacement has to carry the '
+    + 'row\'s own delete set, or a peer\'s backspace is undone by a compaction.',
+  );
+  assert.notEqual(h.text, h.textWithout, 'the fixture deleted nothing');
+
+  doc.destroy();
+  ledger.destroy();
+});
+
+test('the HELD schedule keeps a DELETION the document has not heard of, on the same rule', () => {
+  // The same premise at I26's schedule rather than at eviction. `compactFromHeldDoc`
+  // is the other verify-then-replace in this file and it inherited the same false
+  // reading of a state vector; the ordering fix in `LiveRoom` means a held row and
+  // its document now hold the same frames whenever this runs, and this case is what
+  // says the replacement is sound WITHOUT that guarantee — because the next caller
+  // to reach it may not carry one.
+  const h = typingThenOneDelete(400, 300);
+  const name = room(27);
+  const ledger = new RoomLedger({
+    compactFrames: Number.MAX_SAFE_INTEGER, compactRatio: 1,
+    foldPendingMax: Number.MAX_SAFE_INTEGER,
+  });
+
+  // Half the history, then a hold, so the size trigger has a baseline to fire past.
+  const half = Math.floor(h.frames.length / 2);
+  for (const frame of h.frames.slice(0, half)) ledger.append(name, frame);
+  const doc = replay(h.frames);
+  ledger.setDocHold(name, doc);
+  assert.equal(ledger.compactIfDue(name), false, 'the arming call compacted something');
+  assert.ok(ledger.room(name)!.lastCompactedBytes > 0, 'the hold armed no baseline');
+
+  // The rest of the history, and then the frame the document will never see.
+  for (const frame of h.frames.slice(half)) ledger.append(name, frame);
+  ledger.append(name, h.deleteFrame);
+  ledger.fold(name);
+  assert.deepEqual(ledger.stateVector(name), Y.encodeStateVector(doc));
+
+  const rowBefore = ledger.bytes(name).byteLength;
+  assert.equal(ledger.compactIfDue(name), true, 'the size trigger did not fire, so nothing was replaced');
+
+  const after = ledger.room(name)!;
+  assert.equal(after.compactions, 1);
+  assert.equal(after.compactionsDeferred, 0, 'the vectors agreed; nothing should have stood down');
+  assert.ok(after.bytes < rowBefore, `the row did not shrink: ${after.bytes} vs ${rowBefore}`);
+  assert.equal(after.scratchDocs, 0, 'a held row built a transient document');
+  assert.equal(
+    textOf(ledger.bytes(name)), h.text,
+    'the held compaction put back text the row had journaled as deleted',
+  );
+
+  doc.destroy();
+  ledger.destroy();
+});
+
 test('a room evicted, re-fed and evicted again keeps everything, across fifty cycles', () => {
   // The whole seam, run until an off-by-one would show. Nothing here is allowed to
   // discard: after every cycle the ledger's text is the text of every frame it has

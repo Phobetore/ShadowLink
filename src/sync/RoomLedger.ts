@@ -59,6 +59,16 @@
 // stops while a row is held, and `compactIfDue` is called by `LiveRoom` once the
 // document has taken the frame. See `fold` and `compactFromHeldDoc`.
 //
+// ⚠ AND A STATE VECTOR IS NOT A STATE. THIS IS THE GENERAL FACT AND EVERY LATER
+// SLICE WILL MEET IT. A Yjs state vector covers STRUCT CLOCKS; the delete set is
+// not in it. So "the state vectors agree" is not "the two sides hold the same
+// text", and a frame that only DELETES moves no vector at all. Every
+// verify-then-replace here therefore merges the row's own diff into the
+// replacement instead of trusting the comparison — `reconcileFromDoc` carries the
+// measurement, and `compactFromHeldDoc` follows the same rule. Any future
+// verify-then-replace on this ledger must merge the diff, compare delete sets, or
+// know from its caller that the frame is already in the document.
+//
 // WHAT THE LEDGER IS NOT (I25). It is a cache. Losing it costs a re-download and
 // may downgrade an offline merge from operation-level to text-level; it may never
 // cost a byte, because the `.md` file is the backstop. Nothing here is evidence
@@ -603,6 +613,48 @@ export class RoomLedger {
    * divergence unions. The cost of being wrong is a compaction not taken and a
    * counter that rose; the cost of the other direction would be content.
    *
+   * ⚠ AND A STATE VECTOR IS NOT A STATE. THIS IS THE FACT THE FILE MOST NEEDS TO
+   * CARRY, AND IT OUTLIVES EVERY CALLER HERE. In Yjs a state vector covers STRUCT
+   * CLOCKS and nothing else — the delete set is not in it. So two sides can hold
+   * byte-identical state vectors and different text, and a frame that only DELETES
+   * moves no clock at all. "Verify then replace" was therefore never verifying what
+   * it was replacing; it was safe only while both sides happened to hold identical
+   * FRAME SETS, which at eviction they do and on the held schedule they did not.
+   * Measured: 193 of 300 random histories reached "vectors agree, row one
+   * delete-only frame ahead", and the encoding replaced the row in every one of them.
+   *
+   * So the replacement is not `compact`. It is `compact` MERGED WITH the row's own
+   * diff against the document's state vector — and `diffUpdate` writes the source
+   * update's WHOLE delete set, so whatever the row knew is deleted survives the
+   * replacement whether or not the document has heard of it. That candidate is a
+   * superset of both sides by construction: it is a union that is also compact, so
+   * I25's "verifies first or unions" is true of this branch without qualification.
+   * Measured at the same frame: row 29,141 B, plain encoding 12,598 B, candidate
+   * 12,646 B and text-equal to the row — 48 bytes, and 8-10 bytes on the smaller
+   * histories the differential harness generates. Text lost in 0 of 300.
+   *
+   * The two shapes not taken, measured against it rather than argued about:
+   * comparing the DELETE SETS as well as the vectors detects the same gap (20
+   * entries against 8) but costs a full decode of the row — cheaper at 196 KB
+   * (4.19 ms against 8.27) and DEARER at 743 KB (33.33 against 22.09) — and on
+   * detection it can only union, and the union available to it is
+   * `mergeUpdates([row, compact])`, measured 94,036 B against a row of 94,026 and
+   * an encoding of 71,046: bigger than both sides, so the compaction is defeated and
+   * the trigger re-arms on a larger row for ever, which is the vacuous cap this
+   * round is also here to close. Having `LiveRoom` declare that the trigger frame is
+   * already in the document is what the ordering fix makes unnecessary on the held
+   * path, and it does nothing at all for eviction, which is this function's other
+   * caller — it puts a correctness precondition in a caller's hands with no way for
+   * this file to check it.
+   *
+   * ⚠ WHAT THE "KEEP THE SMALLER" BRANCH STILL RESTS ON, SAID OUT LOUD. Keeping the
+   * row is safe only while the row is not MISSING something the document has, and
+   * that is property (a) in `LiveRoom` rather than anything checkable here: every
+   * inbound frame is appended before it is delegated and every local update is
+   * appended by the room's own listener, so the row is never behind the document.
+   * Any future path that can hand this function a document that is AHEAD on
+   * deletions must union rather than keep, and it will not be a state vector that
+   * tells it so.
    */
   reconcileFromDoc(room: string, doc: Y.Doc): ReconcileOutcome {
     // `foldPending` and NOT `fold`: this call is the compaction, and folding through
@@ -626,9 +678,23 @@ export class RoomLedger {
         row.lastCompactedBytes = row.bytes.byteLength;
         return 'verified';
       }
-      row.bytes = compact;
+      let candidate: Uint8Array;
+      try {
+        candidate = Y.mergeUpdates([compact, Y.diffUpdate(row.bytes, Y.encodeStateVector(doc))]);
+      } catch {
+        // The row is kept exactly as it was, which is the same cost as an encode
+        // that threw: a re-download at worst, never a byte.
+        row.evictFallbacks += 1;
+        return 'folded';
+      }
+      if (candidate.byteLength >= row.bytes.byteLength) {
+        row.compactionsVain += 1;
+        row.lastCompactedBytes = row.bytes.byteLength;
+        return 'verified';
+      }
+      row.bytes = candidate;
       row.compactions += 1;
-      row.lastCompactedBytes = compact.byteLength;
+      row.lastCompactedBytes = candidate.byteLength;
       return 'compacted';
     }
 
@@ -805,19 +871,35 @@ export class RoomLedger {
    * random multi-client, shuffled-delivery histories the probe generated. If it ever
    * is not, the cost is a compaction deferred and counted, never a byte.
    *
+   * ⚠ AND THE REPLACEMENT CARRIES THE ROW'S DELETE SET, BECAUSE THE VECTORS DO NOT.
+   * See `reconcileFromDoc`: agreeing state vectors are agreeing struct clocks and
+   * say nothing about deletions, so the encoding is merged with the row's own diff
+   * before it replaces anything. On the histories this file is tuned against that
+   * costs 8-10 bytes, and nothing at all when the row holds no deletion the document
+   * does not.
+   *
    * ⚠ NOTHING HERE WRITES INTO THE DOCUMENT. It is encoded and its state vector is
    * read; the row is the only thing that changes.
    */
   private compactFromHeldDoc(row: Row, doc: Y.Doc): boolean {
-    if (!sameBytes(Y.encodeStateVector(doc), Y.encodeStateVectorFromUpdate(row.bytes))) {
+    const docStateVector = Y.encodeStateVector(doc);
+    if (!sameBytes(docStateVector, Y.encodeStateVectorFromUpdate(row.bytes))) {
       row.compactionsDeferred += 1;
       this.rearm(row);
       return false;
     }
 
-    let compact: Uint8Array;
+    let candidate: Uint8Array;
     try {
-      compact = Y.encodeStateAsUpdate(doc);
+      const compact = Y.encodeStateAsUpdate(doc);
+      if (compact.byteLength >= row.bytes.byteLength) {
+        // Not smaller before the delete set is even added to it, so it cannot be
+        // smaller after: the merge below is skipped rather than built and thrown away.
+        row.compactionsVain += 1;
+        this.rearm(row);
+        return false;
+      }
+      candidate = Y.mergeUpdates([compact, Y.diffUpdate(row.bytes, docStateVector)]);
     } catch {
       // The same arm `reconcileFromDoc` counts: a document that will not encode
       // leaves the bytes exactly as they were, which costs a re-download at worst.
@@ -826,13 +908,13 @@ export class RoomLedger {
       return false;
     }
 
-    if (compact.byteLength >= row.bytes.byteLength) {
+    if (candidate.byteLength >= row.bytes.byteLength) {
       row.compactionsVain += 1;
       this.rearm(row);
       return false;
     }
 
-    row.bytes = compact;
+    row.bytes = candidate;
     row.compactions += 1;
     this.rearm(row);
     return true;
