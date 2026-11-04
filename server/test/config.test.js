@@ -12,8 +12,7 @@ test('loadConfig returns defaults when no env vars set', () => {
   // client on the far end could honour (spec §7.4).
   assert.equal(cfg.maxFileSizeMb, 100);
   // 10 GB, not unlimited: `incoming/` counts against this, and a store with no
-  // ceiling fills the volume DocHub writes its snapshots to, which fails into
-  // `lastPersistError` where nothing surfaces it. 0 still means unlimited.
+  // ceiling fills the volume DocHub writes its snapshots to. 0 still means unlimited.
   assert.equal(cfg.maxTotalStorageGb, 10);
   assert.equal(cfg.incompleteUploadTtlHours, 24);
   assert.equal(cfg.maxBlobConcurrency, 6);

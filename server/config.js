@@ -46,8 +46,7 @@ export function loadConfig(env = process.env) {
     maxFileSizeMb:            whole(env, 'MAX_FILE_SIZE_MB', 100, { min: 1 }),
     /**
      * Across the whole blob store, `incoming/` included. 10, up from 0: an
-     * unbounded store fills the volume `DocHub` writes its snapshots to, and that
-     * failure lands in `lastPersistError` where nothing surfaces it. 0 still means
+     * unbounded store fills the volume `DocHub` writes its snapshots to. 0 still means
      * unlimited, for a self-hoster who would rather watch the disk themselves.
      */
     maxTotalStorageGb:        whole(env, 'MAX_TOTAL_STORAGE_GB', 10),

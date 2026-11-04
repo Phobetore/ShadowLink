@@ -25,8 +25,7 @@
 //    total lose the smaller of the pair — silently, monotonically, and without ever
 //    producing a torn file the rebuild path would notice.
 //  * `incoming/` COUNTS TOWARDS THE QUOTA. Otherwise partials are invisible to it,
-//    the volume fills, and `DocHub._writeSnapshot` starts failing into
-//    `lastPersistError` where nothing surfaces it.
+//    the volume fills, and `DocHub._writeSnapshot` starts failing.
 //  * BYTES ARE NOT SHARED ACROSS WORKSPACES even though the hash is global. Under
 //    one shared SERVER_KEY a cross-workspace store would let any key holder use
 //    HEAD to prove a specific file exists in a workspace they cannot otherwise
