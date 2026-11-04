@@ -704,6 +704,7 @@ test('a download that failed is asked for again, and reaches the bar', () => {
 test('a reconnect retries what failed while the server was gone', () => {
   const reconnect = block('\n  private onReconnect(): void {', 'main.ts no longer has onReconnect');
   assert.ok(reconnect.includes('this.queue.retryNow()'));
+  assert.ok(reconnect.includes('this.reconciler.fetchFailure !== null'));
   assert.ok(reconnect.includes("this.scheduleReconcile('retry')"));
 });
 

@@ -1123,7 +1123,9 @@ class SyncRuntime {
       }
       if (this.bootstrap.phase !== 'ready') return;
       this.queue.retryNow();
-      this.scheduleReconcile('retry');
+      if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
+        this.scheduleReconcile('retry');
+      }
     });
   }
 
