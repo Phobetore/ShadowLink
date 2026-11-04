@@ -517,6 +517,7 @@ function makeHarness(
     // sit through the production 3 s / 8 s windows.
     nodeWaitMs: 20,
     syncTimeoutMs: 20,
+    editorWaitMs: 20,
     ...over,
   });
 
@@ -2838,6 +2839,60 @@ test('a brand-new note with no leaf at all refuses at once and writes nothing', 
   assert.equal(h.session.openNodeId(), null);
   assert.equal(h.providers.created[0].destroyed, true);
 });
+
+test('a note opened before its leaf has loaded it binds once the leaf has', async () => {
+  const h = makeHarness({ editorWaitMs: 5_000 });
+  const id = h.add('a.md', 'body', { s: 1 });
+  h.providers.configure(`n_${id}`, { remote: 'body' });
+  h.editor.missing.add(`${SHARE}/a.md`);
+
+  await h.session.open(`${SHARE}/a.md`);
+  assert.equal(h.session.openNodeId(), null);
+  await tick(60);
+  assert.equal(h.session.openNodeId(), null, 'nothing to bind yet');
+
+  h.editor.missing.delete(`${SHARE}/a.md`);
+  await until(() => h.session.openNodeId() === id, 'the bind');
+
+  assert.equal(h.editor.mounts.length, 1);
+  assert.deepEqual(h.notices, [], 'a leaf loading is nothing to tell anybody');
+});
+
+test('a leaf that loads after the bound is left to the next open', async () => {
+  const h = makeHarness({ editorWaitMs: 40 });
+  const id = h.add('a.md', 'body', { s: 1 });
+  h.providers.configure(`n_${id}`, { remote: 'body' });
+  h.editor.missing.add(`${SHARE}/a.md`);
+
+  await h.session.open(`${SHARE}/a.md`);
+  await tick(120);
+  h.editor.missing.delete(`${SHARE}/a.md`);
+  await tick(120);
+
+  assert.equal(h.session.openNodeId(), null);
+  assert.equal(h.providers.created.length, 1, 'no second open was made');
+});
+
+for (const [name, supersede] of [
+  ['a newer open', (h: Harness) => h.session.open(null)],
+  ['destroy', (h: Harness) => h.session.destroy()],
+] as const) {
+  test(`${name} calls off the retry`, async () => {
+    const h = makeHarness({ editorWaitMs: 5_000 });
+    const id = h.add('a.md', 'body', { s: 1 });
+    h.providers.configure(`n_${id}`, { remote: 'body' });
+    h.editor.missing.add(`${SHARE}/a.md`);
+
+    await h.session.open(`${SHARE}/a.md`);
+    await supersede(h);
+    h.editor.missing.delete(`${SHARE}/a.md`);
+    await tick(120);
+
+    assert.equal(h.session.openNodeId(), null);
+    assert.equal(h.editor.mounts.length, 0);
+    assert.equal(h.providers.created.length, 1);
+  });
+}
 
 test('opening a second note closes the first', async () => {
   const h = makeHarness();

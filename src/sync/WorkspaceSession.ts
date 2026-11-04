@@ -76,7 +76,9 @@ import type { Extension } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
 
-import { NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR } from '../tree/constants.ts';
+import {
+  EDITOR_POLL_MS, EDITOR_WAIT_MS, NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR,
+} from '../tree/constants.ts';
 import {
   assertInsideShare, fallbackForkName, fold, forkName, hashOf, validateRel,
 } from '../tree/paths.ts';
@@ -624,6 +626,8 @@ export interface WorkspaceSessionDeps {
   nodeWaitMs?: number;
   /** Bound wait for a GENUINE content-doc sync. */
   syncTimeoutMs?: number;
+  /** How long a note with no bindable leaf is retried. */
+  editorWaitMs?: number;
 }
 
 interface ActiveSession {
@@ -637,6 +641,7 @@ export class WorkspaceSession {
   private readonly deps: WorkspaceSessionDeps;
   private readonly nodeWaitMs: number;
   private readonly syncTimeoutMs: number;
+  private readonly editorWaitMs: number;
 
   private active: ActiveSession | null = null;
 
@@ -730,6 +735,7 @@ export class WorkspaceSession {
     this.deps = deps;
     this.nodeWaitMs = deps.nodeWaitMs ?? NODE_WAIT_MS;
     this.syncTimeoutMs = deps.syncTimeoutMs ?? NOTE_SYNC_TIMEOUT_MS;
+    this.editorWaitMs = deps.editorWaitMs ?? EDITOR_WAIT_MS;
   }
 
   /**
@@ -938,7 +944,10 @@ export class WorkspaceSession {
       let preserved: string[] = [];
       for (let attempt = 0; attempt < 2; attempt++) {
         const B = this.deps.editor.bufferOf(notePath);
-        if (B === null) return;      // arm 0: no bindable leaf
+        if (B === null) {            // arm 0: no bindable leaf
+          this.reopenOnceLive(notePath, token);
+          return;
+        }
         buffer = B;
         // A string comparison, deliberately: this sits between `bufferOf` and
         // `apply`, where there is no `await` to be raced.
@@ -1217,6 +1226,19 @@ export class WorkspaceSession {
       this.waiters.add(wake);
       const timer = setTimeout(() => finish(provider.synced), ms);
     });
+  }
+
+  /** A new leaf has its view before its note: `file-open` fires, then Obsidian loads the file. */
+  private reopenOnceLive(notePath: string, token: number): void {
+    const deadline = Date.now() + this.editorWaitMs;
+    const poll = setInterval(() => {
+      if (token !== this.token || Date.now() >= deadline) {
+        clearInterval(poll);
+      } else if (this.deps.editor.bufferOf(notePath) !== null) {
+        clearInterval(poll);
+        void this.open(notePath);
+      }
+    }, EDITOR_POLL_MS);
   }
 
   /**
