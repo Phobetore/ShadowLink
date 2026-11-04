@@ -24,7 +24,7 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import {
   attachMux, encodeMuxFrame, decodeMuxFrame, encodeMuxLeave, MUX_DOC_ID,
   MUX_MAX_ROOMS_PER_SOCKET, MUX_MAX_BUFFERED_BYTES, MUX_BACKPRESSURE_GRACE_MS,
-  MUX_HARD_BUFFERED_BYTES,
+  MUX_HARD_BUFFERED_BYTES, MAX_FRAME_BYTES,
 } from '../mux.js';
 import { authorizeUpgrade, isValidDocId } from '../upgradeAuth.js';
 import {
@@ -33,7 +33,7 @@ import {
 } from '../mux.js';
 import {
   FakeSocket, FlakyHub, MuxClient, RoomClient, startMuxHub, instrumentWrites, seedRoom,
-  syncPayload, awarenessPayload, updateFor, textOfUpdate,
+  syncPayload, awarenessPayload, updateFor, updateFrameOfLength, textOfUpdate,
   SYNC, EMPTY_SV, sleep, until,
 } from './harness/mux.mjs';
 
@@ -364,6 +364,55 @@ test('MUX_MAX_ROOMS_PER_SOCKET caps new rooms and leaves the open ones alone', (
   assert.equal(ws.terminated, false);
 
   assert.equal(MUX_MAX_ROOMS_PER_SOCKET, 8_192, 'the shipped cap moved (spec §8.1)');
+});
+
+test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that socket with 1009', async () => {
+  const server = await startMuxHub({ persistDebounceMs: 600_000 });
+  const sender = new MuxClient(server.muxUrl('w1'));
+  const peer = new MuxClient(server.muxUrl('w1'));
+  const perRoom = new RoomClient(server.roomUrl('small', 'w1'));
+  try {
+    await sender.connect();
+    await peer.connect();
+    await sender.syncAll(['big', 'small']);
+    await peer.syncAll(['big', 'small']);
+    const muxSender = server.muxes[0];
+
+    sender.sendRaw(updateFrameOfLength('big', MAX_FRAME_BYTES));
+    assert.equal(
+      await until(() => peer.bytesIn >= MAX_FRAME_BYTES, 30_000), true,
+      'the largest legitimate frame never reached a peer',
+    );
+    assert.equal(sender.closeInfo, null, 'the largest legitimate frame cost its sender the socket');
+    const size = peer.textOf('big').length;
+    assert.equal(size > 0, true, 'the largest legitimate frame did not apply');
+    assert.equal(server.hub.getText('w1/big').length, size);
+
+    sender.sendRaw(updateFrameOfLength('big', MAX_FRAME_BYTES + 1));
+    assert.equal(await until(() => sender.closeInfo !== null, 10_000), true, 'an oversized frame was accepted');
+    assert.equal(sender.closeInfo.code, 1009);
+    assert.equal(await until(() => muxSender.roomCount === 0, 3000), true, 'the refused socket kept its rooms');
+    assert.equal(server.hub.getText('w1/big').length, size, 'an oversized frame reached the room');
+    assert.equal(peer.connected, true, 'an oversized frame cost a peer its socket');
+    peer.pushUpdate('small', updateFor('still relaying'));
+    assert.equal(await until(() => server.hub.getText('w1/small') === 'still relaying', 3000), true);
+
+    await perRoom.connect();
+    const closed = new Promise((resolve) => { perRoom.ws.on('close', resolve); });
+    perRoom.ws.send(Buffer.alloc(MAX_FRAME_BYTES + 1));
+    assert.equal(await closed, 1009, 'the per-room route has no limit');
+
+    assert.equal(MAX_FRAME_BYTES, 32 * 1024 * 1024, 'the shipped limit moved');
+    assert.equal(
+      MAX_FRAME_BYTES < MUX_HARD_BUFFERED_BYTES, true,
+      'a frame the limit accepts would be refused on its way to a peer',
+    );
+  } finally {
+    sender.abort();
+    peer.abort();
+    perRoom.destroy();
+    await server.stop();
+  }
 });
 
 test('a socket that never reads is terminated once it has stayed over the ceiling', async () => {

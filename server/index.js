@@ -6,7 +6,7 @@ import { loadConfig } from './config.js';
 import { Auth } from './auth.js';
 import { DocHub } from './DocHub.js';
 import { authorizeUpgrade } from './upgradeAuth.js';
-import { attachMux, MUX_DOC_ID } from './mux.js';
+import { attachMux, MAX_FRAME_BYTES, MUX_DOC_ID } from './mux.js';
 import { BlobStore } from './blobStore.js';
 import { createBlobRoutes } from './blobRoutes.js';
 
@@ -48,7 +48,7 @@ const httpServer = createServer((req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
 
 httpServer.on('upgrade', (req, socket, head) => {
   const result = authorizeUpgrade(req.url, (key) => auth.validateServerKey(key));

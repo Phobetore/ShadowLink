@@ -35,10 +35,10 @@ import * as decoding from 'lib0/decoding';
 import { DocHub } from '../../DocHub.js';
 import { authorizeUpgrade } from '../../upgradeAuth.js';
 import {
-  attachMux, encodeMuxFrame, decodeMuxFrame, MUX_DOC_ID, snapshotWriteGovernor,
+  attachMux, encodeMuxFrame, decodeMuxFrame, MAX_FRAME_BYTES, MUX_DOC_ID, snapshotWriteGovernor,
 } from '../../mux.js';
 
-export { encodeMuxFrame, decodeMuxFrame, MUX_DOC_ID };
+export { encodeMuxFrame, decodeMuxFrame, MAX_FRAME_BYTES, MUX_DOC_ID };
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
@@ -85,6 +85,23 @@ export function updateFor(text, field = 'content') {
   const update = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return update;
+}
+
+/** A valid update frame for `room` that is exactly `bytes` long. */
+export function updateFrameOfLength(room, bytes) {
+  const clientID = Math.floor(Math.random() * 2 ** 31);   // its varint is part of the length
+  const frameFor = (chars) => {
+    const doc = new Y.Doc();
+    doc.clientID = clientID;
+    doc.getText('content').insert(0, 'x'.repeat(chars));
+    const frame = encodeMuxFrame(room, syncPayload(SYNC_UPDATE, Y.encodeStateAsUpdate(doc)));
+    doc.destroy();
+    return frame;
+  };
+  const probe = bytes - 64;
+  const frame = frameFor(bytes - (frameFor(probe).byteLength - probe));
+  if (frame.byteLength !== bytes) throw new Error(`built ${frame.byteLength} B, not ${bytes} B`);
+  return frame;
 }
 
 /** The text a stored update blob decodes to. Hydrate, read, destroy. */
@@ -285,7 +302,7 @@ export async function startMuxHub({
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'sl-mux-'));
   const hub = new DocHub(dataDir, { persistDebounceMs });
   const httpServer = createServer((_req, res) => { res.writeHead(404).end(); });
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   /** Every mux handle this server created, newest last. */
   const muxes = [];
   /** Upgrades the shipped auth refused, as `{ url, code }`. */
