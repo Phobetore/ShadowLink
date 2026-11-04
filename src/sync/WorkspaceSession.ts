@@ -73,8 +73,7 @@ import * as Y from 'yjs';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
-import { keymap } from '@codemirror/view';
-import type { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 
 import {
   EDITOR_POLL_MS, EDITOR_WAIT_MS, NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR,
@@ -1684,11 +1683,20 @@ export class CodeMirrorBinding implements EditorBinding {
     // A stack per bind that tracks only y-sync's local edits, so the keyboard and the menu reach
     // neither a peer's text nor anything from before this bind. Its keys must beat Obsidian's,
     // which go to CodeMirror's history.
-    this.undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
+    const undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
+    this.undoManager = undoManager;
     view.dispatch({
       effects: this.compartment.reconfigure([
-        yCollab(text, awareness, { undoManager: this.undoManager }),
+        yCollab(text, awareness, { undoManager }),
         Prec.high(keymap.of(yUndoManagerKeymap)),
+        // Obsidian's Edit > Redo sends Mod-Shift with a lowercase `z`, which a keymap reads as Mod-z.
+        Prec.high(EditorView.domEventHandlers({
+          keydown: (event) => {
+            if (event.key !== 'z' || !event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
+            undoManager.redo();
+            return true;
+          },
+        })),
         // That history, which `Editor.undo()` pops, is for local edits: y-sync dispatches a peer's
         // edit, or the stack's own undo, once the `Y.Text` holds it, and a local edit before.
         EditorState.transactionExtender.of((tr) => (
@@ -1731,7 +1739,7 @@ export class CodeMirrorBinding implements EditorBinding {
       // `replaced` is reported all the same, and this is the whole reason it is
       // on the failure arm too: the displaced characters are exactly as gone as
       // they would be after a success, so the caller owes them the same copy.
-      this.undoManager.destroy();
+      undoManager.destroy();
       this.undoManager = null;
       try {
         view.dispatch({ effects: this.compartment.reconfigure([]) });
