@@ -781,15 +781,11 @@ test('close fan-out fires every room, and DocHub flushes every one of them', asy
 
     client.abort();
 
-    assert.equal(await until(() => server.lastMux().roomCount === 0, 3000), true, 'the fan-out never ran');
-    // DocHub's flush-on-last-peer-left is async; it runs per room, untouched.
-    const allWritten = await until(
-      () => rooms.every((r) => existsSync(join(snapshotDir, `${r}.bin`))),
-      5000,
-    );
-    assert.equal(allWritten, true, 'a room was not flushed when the socket dropped');
+    assert.equal(await until(() => mux.roomCount === 0, 3000), true, 'the fan-out never ran');
+    await mux.drained;
 
     for (const [i, room] of rooms.entries()) {
+      assert.equal(existsSync(join(snapshotDir, `${room}.bin`)), true, `${room} was not flushed`);
       assert.equal(server.hub.writeCount(`wf/${room}`) >= 1, true, `${room} was never written`);
       assert.equal(server.hub.getText(`wf/${room}`), `body ${i}`);
     }
