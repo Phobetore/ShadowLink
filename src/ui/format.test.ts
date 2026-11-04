@@ -519,8 +519,14 @@ test('attachments that keep failing say so, instead of syncing for ever', () => 
       tooltip: attachmentFailure,
     });
   }
-  assert.equal(statusLine({ ...bar, attachmentFailure, offline: true }).text, 'ShadowLink: offline');
-  assert.equal(statusLine({ ...bar, attachmentFailure, paused: 'stopped' }).text, 'ShadowLink: paused');
+  assert.equal(
+    statusLine({ ...bar, attachmentFailure, offline: true }).text,
+    'ShadowLink: offline',
+  );
+  assert.equal(
+    statusLine({ ...bar, attachmentFailure, paused: 'stopped' }).text,
+    'ShadowLink: paused',
+  );
 });
 
 // ------------------------------------------- the transport's own sentence (§4)

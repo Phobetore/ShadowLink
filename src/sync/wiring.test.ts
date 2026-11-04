@@ -680,7 +680,10 @@ test('the status bar reads the count that excludes parked entries (§6.2)', () =
 });
 
 test('the bar reads the transport carrying the tree, whichever one that is', () => {
-  const status = body('\n  status(): { text: string; tooltip: string } {', 'main.ts no longer has status()');
+  const status = body(
+    '\n  status(): { text: string; tooltip: string } {',
+    'main.ts no longer has status()',
+  );
   assert.ok(status.includes('this.treeLink.connected'));
   assert.ok(status.includes('offline: linkOffline('));
 });
@@ -691,7 +694,10 @@ test('a download that failed is asked for again, and reaches the bar', () => {
     'main.ts no longer defines drainTick',
   );
   assert.ok(tick.includes('this.reconciler.fetchFailure !== null'));
-  const status = body('\n  status(): { text: string; tooltip: string } {', 'main.ts no longer has status()');
+  const status = body(
+    '\n  status(): { text: string; tooltip: string } {',
+    'main.ts no longer has status()',
+  );
   assert.ok(status.includes('this.reconciler.fetchFailure'));
 });
 

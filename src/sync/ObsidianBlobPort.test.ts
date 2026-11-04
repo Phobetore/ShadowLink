@@ -438,7 +438,7 @@ test('an aborted get returns null and never a partial object', async () => {
   });
 });
 
-test('the abort is honoured by the port itself, because nothing can cancel a request', async () => {
+test('the abort is honoured by the port, because nothing can cancel a request', async () => {
   await withPort({ chunkBytes: 4096 }, async ({ port, requests }) => {
     const data = bytes(60_000, 35);
     const hash = sha256(data);
@@ -509,7 +509,7 @@ test('every request bypasses the HTTP cache', async () => {
   });
 });
 
-test('a chunk is sent as exactly its own ArrayBuffer, whatever kind of array held it', async () => {
+test('a chunk is sent as its own ArrayBuffer, whatever kind of array held it', async () => {
   for (const wrap of [(b: Uint8Array) => b, (b: Uint8Array) => Buffer.from(b)]) {
     await withPort({ chunkBytes: 4096 }, async ({ port, requests }) => {
       const data = bytes(10_000, 41);

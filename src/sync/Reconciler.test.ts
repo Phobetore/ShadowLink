@@ -2682,7 +2682,7 @@ test('a fetch that failed is reported until a pass gets it, and says why', async
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
 });
 
-test('bytes the store no longer holds are its own report, not a fetch to keep retrying', async () => {
+test('bytes the store no longer holds are their own report, not a retry', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
   const node = await publishedBlob(h.blobs, '', 'gone.png', png(1, 64));

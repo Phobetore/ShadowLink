@@ -570,7 +570,9 @@ export class PublishQueue {
     ]);
 
     const failure = this.uploadFailure();
-    if (failure !== null && !this.uploadFailureAnnounced) this.deps.notice?.(`ShadowLink: ${failure}`);
+    if (failure !== null && !this.uploadFailureAnnounced) {
+      this.deps.notice?.(`ShadowLink: ${failure}`);
+    }
     this.uploadFailureAnnounced = failure !== null;
 
     // The ladder is only useful if it survives a restart, so it is written out at

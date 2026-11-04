@@ -1695,7 +1695,8 @@ test('uploads that keep failing are announced once, and say what failed', async 
   assert.equal(h.queue.uploadFailure(), null);
 
   await failUpload(h, 1);
-  const sentence = '"diagram.png" could not be uploaded: the server refused the key. Still trying.';
+  const sentence = '"diagram.png" could not be uploaded: the server refused the key. '
+    + 'Still trying.';
   assert.deepEqual(h.notices, [`ShadowLink: ${sentence}`]);
   assert.equal(h.queue.uploadFailure(), sentence);
 

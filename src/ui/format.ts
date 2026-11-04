@@ -314,9 +314,9 @@ export function compatibilityLine(state: BarCompatibility): string | null {
  * measurably delivering nothing says the specific thing first; a share that has
  * stopped writing says so next; one that has not joined yet is not "synced"; a lost
  * connection and attachments that keep failing are said ahead of any work they are
- * holding up; work owed is named as a count; and only then does §7.3's wording get a
- * say. The compatibility line is appended to whichever of the seven wins, because
- * it is true of all of them.
+ * holding up; work owed is named as a count; and only then does the synced wording
+ * get a say. The compatibility line is appended to whichever of the seven wins,
+ * because it is true of all of them.
  *
  * ⚠ `routeUnserved` OUTRANKS `paused`, and that is not a cosmetic ordering. In
  * that state the pause reads "ShadowLink could not reach the workspace", which is

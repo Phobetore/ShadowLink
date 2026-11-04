@@ -37,7 +37,9 @@
 //    cancelled first sync) survives until it is lifted. A latched one-shot event
 //    would show the first kind for ever.
 
-import { MarkdownView, Notice, Platform, Plugin, TFolder, normalizePath, requestUrl } from 'obsidian';
+import {
+  MarkdownView, Notice, Platform, Plugin, TFolder, normalizePath, requestUrl,
+} from 'obsidian';
 import type { TAbstractFile } from 'obsidian';
 import type { EditorView } from '@codemirror/view';
 
@@ -52,7 +54,9 @@ import {
   warnAttachmentFolder,
 } from './src/ui/modals';
 import { deferredEmbedProcessor, matchDeferred } from './src/ui/DeferredEmbeds';
-import { formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus } from './src/ui/format';
+import {
+  formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus,
+} from './src/ui/format';
 import { DEFAULT_SETTINGS, ShadowLinkSettings } from './src/types';
 
 import {
@@ -110,8 +114,8 @@ const PUBLISH_RETRY_MS = 30_000;
 /**
  * Spec §7.4's `memoryCapBytes`, the platform half of it.
  *
- * Obsidian's `createBinary` takes a whole `ArrayBuffer`, `requestUrl` buffers a whole
- * response and Web Crypto has no incremental digest, so every attachment this
+ * Obsidian's `createBinary` takes a whole `ArrayBuffer`, `requestUrl` buffers a
+ * whole response and Web Crypto has no incremental digest, so every attachment this
  * plugin touches is held whole in memory once. A phone cannot do that with a
  * 100 MB screen recording, so the cap is lower there — and it is applied to
  * uploads as well as downloads, because the file the user made ON the phone is
