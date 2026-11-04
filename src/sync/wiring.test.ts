@@ -679,6 +679,12 @@ test('the status bar reads the count that excludes parked entries (§6.2)', () =
   );
 });
 
+test('the bar reads the transport carrying the tree, whichever one that is', () => {
+  const status = body('\n  status(): { text: string; tooltip: string } {', 'main.ts no longer has status()');
+  assert.ok(status.includes('this.treeLink.connected'));
+  assert.ok(status.includes('offline: linkOffline('));
+});
+
 test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
 });

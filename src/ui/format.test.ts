@@ -8,10 +8,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import type { ParkReason } from '../sync/PublishQueue.ts';
+import { MUX_RECONNECT_BACKOFF_MS, MUX_RECONNECT_JITTER } from '../tree/constants.ts';
 import {
   COMPATIBILITY_FALLBACK_LINE, COMPATIBILITY_LINE, COMPATIBILITY_PENDING_LINE,
   COMPATIBILITY_STALE_LINE, compatibilityLine, formatBytes, nothingToDownload, parkedLine,
-  routeUnserved, statusLine, syncedStatus, unservedLine,
+  linkOffline, OFFLINE_AFTER_MS, routeUnserved, statusLine, syncedStatus, unservedLine,
   type MuxRouteFacts, type StatusLine,
 } from './format.ts';
 
@@ -387,6 +388,7 @@ const SYNCED: StatusLine = { text: 'ShadowLink: synced', tooltip: 'Sharing Share
 const bar = {
   paused: null as string | null,
   ready: true,
+  offline: false,
   busy: false,
   pending: 0,
   parked: [] as ReadonlyArray<{ reason: ParkReason }>,
@@ -474,6 +476,38 @@ test('the synced line is not built unless it is going to be shown', () => {
   assert.equal(built, 0);
   statusLine({ ...bar, synced });
   assert.equal(built, 1);
+});
+
+// ---------------------------------------------------------------- losing the server
+
+test('a lost connection says offline, and it outranks the work it is holding up', () => {
+  assert.equal(statusLine({ ...bar, offline: true }).text, 'ShadowLink: offline');
+  assert.equal(statusLine({ ...bar, offline: true, busy: true }).text, 'ShadowLink: offline');
+  const owed = statusLine({ ...bar, offline: true, pending: 2 });
+  assert.equal(owed.text, 'ShadowLink: offline');
+  assert.match(owed.tooltip, /Nothing is being shared/);
+  assert.match(owed.tooltip, /2 file\(s\) waiting to upload/);
+});
+
+test('offline leaves the states that already say more, and the first sync, alone', () => {
+  assert.equal(statusLine({ ...bar, offline: true, ready: false }).text, 'ShadowLink: starting…');
+  assert.equal(statusLine({ ...bar, offline: true, paused: 'stopped' }).text, 'ShadowLink: paused');
+  assert.equal(
+    statusLine({ ...bar, offline: true, route: DELIVERING_NOTHING(3) }).text,
+    'ShadowLink: not syncing',
+  );
+});
+
+test('the link has to stay down for a while before the bar says so', () => {
+  assert.equal(linkOffline(null, 1_000_000), false, 'up');
+  assert.equal(linkOffline(1_000_000, 1_000_000), false, 'just dropped');
+  assert.equal(linkOffline(1_000_000, 1_000_000 + OFFLINE_AFTER_MS - 1), false);
+  assert.equal(linkOffline(1_000_000, 1_000_000 + OFFLINE_AFTER_MS), true);
+});
+
+test('one reconnect fits inside the wait, so a replaced socket does not flicker', () => {
+  const slowestFirstRung = MUX_RECONNECT_BACKOFF_MS[0] * (1 + MUX_RECONNECT_JITTER);
+  assert.ok(OFFLINE_AFTER_MS > slowestFirstRung);
 });
 
 // ------------------------------------------- the transport's own sentence (§4)

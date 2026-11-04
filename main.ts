@@ -52,7 +52,7 @@ import {
   warnAttachmentFolder,
 } from './src/ui/modals';
 import { deferredEmbedProcessor, matchDeferred } from './src/ui/DeferredEmbeds';
-import { formatBytes, nothingToDownload, statusLine, syncedStatus } from './src/ui/format';
+import { formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus } from './src/ui/format';
 import { DEFAULT_SETTINGS, ShadowLinkSettings } from './src/types';
 
 import {
@@ -267,6 +267,7 @@ class SyncRuntime {
    */
   private readonly compatibilityChosen: boolean;
   private compatibilityFellBack = false;
+  private linkDownSince: number | null = null;
   readonly session: WorkspaceSession;
   readonly queue: PublishQueue;
   readonly watcher: VaultWatcher;
@@ -877,9 +878,12 @@ class SyncRuntime {
    * will change until the plugin reloads.
    */
   status(): { text: string; tooltip: string } {
+    const now = Date.now();
+    this.linkDownSince = this.treeLink.connected ? null : this.linkDownSince ?? now;
     return statusLine({
       paused: this.bootstrap.readOnlyReason ?? this.reconciler.readOnlyReason,
       ready: this.bootstrap.phase === 'ready',
+      offline: linkOffline(this.linkDownSince, now),
       busy: this.reconciler.reconciling || this.reconcileRunning
         || this.reconcileTimer !== null,
       pending: this.queue.pendingCount(),
