@@ -28,9 +28,10 @@ function bench(t, { retryMs = 3_600_000 } = {}) {
       ? Promise.reject(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }))
       : rename(from, to)
   );
-  t.after(() => {
+  t.after(async () => {
     snapshots.stop();
     hub.cancelPending();
+    await Promise.all([...hub._persistChain.values()]);
     rmSync(dir, { recursive: true, force: true });
   });
   const lines = (spy) => spy.mock.calls.map((call) => String(call.arguments[0]));
