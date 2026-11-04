@@ -3160,6 +3160,26 @@ test('a change the Y.Text already holds stays out of the history, and a local ed
   assert.equal(last(), undefined, 'one that keeps the length');
 });
 
+test('a pane that mirrors the bound note keeps what it is handed out of its history', () => {
+  const { binding, leaf } = boundLeaf('shared');
+  const other = leafOf('shared', binding.editorExtension());
+  const elsewhere = leafOf('another note', binding.editorExtension());
+  const last = (l: typeof leaf): boolean | undefined => l.transactions.at(-1)?.annotation(Transaction.addToHistory);
+
+  leaf.view.dispatch({ changes: { from: 6, insert: ' and a peer' } });
+  other.view.dispatch({ changes: { from: 6, insert: ' and a peer' }, userEvent: 'set' });
+  assert.equal(last(other), false);
+
+  other.view.dispatch({ changes: { from: 0, insert: 'typed here ' }, userEvent: 'input.type' });
+  assert.equal(last(other), undefined, 'what the pane itself typed stays undoable there');
+  elsewhere.view.dispatch({ changes: { from: 0, to: 12, insert: 'reloaded' }, userEvent: 'set' });
+  assert.equal(last(elsewhere), undefined, 'a set edit on a pane of another note is not a mirror');
+
+  binding.unmount();
+  other.view.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'set' });
+  assert.equal(last(other), undefined, 'and with nothing bound nothing is a mirror');
+});
+
 // ================================================================ I19, as a table
 //
 // `decide` is pure, so the whole of I19 is a table rather than a set of

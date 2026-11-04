@@ -1546,7 +1546,15 @@ export class CodeMirrorBinding implements EditorBinding {
   constructor(private readonly viewFor: (path: string) => EditorView | null) {}
 
   editorExtension(): Extension {
-    return this.compartment.of([]);
+    return [
+      this.compartment.of([]),
+      // Obsidian copies a note into its other panes as a `set` edit, peers' text included.
+      EditorState.transactionExtender.of((tr) => (
+        tr.isUserEvent('set') && this.mounted !== null && tr.newDoc.eq(this.mounted.state.doc)
+          ? { annotations: Transaction.addToHistory.of(false) }
+          : null
+      )),
+    ];
   }
 
   /**
