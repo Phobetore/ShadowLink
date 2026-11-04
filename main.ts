@@ -727,7 +727,10 @@ class SyncRuntime {
    * a tree derivation and a stat per attachment every 30 seconds for ever.
    */
   private async drainTick(): Promise<void> {
-    if (this.queue.pendingCount() > 0) { this.scheduleReconcile('retry'); return; }
+    if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
+      this.scheduleReconcile('retry');
+      return;
+    }
     if (await this.queue.repark()) this.scheduleReconcile('retry');
   }
 
@@ -884,7 +887,7 @@ class SyncRuntime {
       paused: this.bootstrap.readOnlyReason ?? this.reconciler.readOnlyReason,
       ready: this.bootstrap.phase === 'ready',
       offline: linkOffline(this.linkDownSince, now),
-      attachmentFailure: this.queue.uploadFailure(),
+      attachmentFailure: this.queue.uploadFailure() ?? this.reconciler.fetchFailure,
       busy: this.reconciler.reconciling || this.reconcileRunning
         || this.reconcileTimer !== null,
       pending: this.queue.pendingCount(),

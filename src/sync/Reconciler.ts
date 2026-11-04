@@ -32,7 +32,7 @@ import {
   assertInsideShare, extOf, fallbackForkName, fold, forkName, hashOf, hashOfBytes, isLive,
   nodeKindOf, relPath, replaceVerdict, splitRel, validateRel, type BlobRef,
 } from '../tree/paths.ts';
-import { BlobUnavailable, type BlobPort } from './BlobPort.ts';
+import { BlobUnavailable, blobFailureReason, type BlobPort } from './BlobPort.ts';
 import type { DeviceState } from './DeviceState.ts';
 import { fetchVerdict, type FetchLimits } from './FetchPolicy.ts';
 import { DiskIndex } from './DiskIndex.ts';
@@ -447,6 +447,10 @@ export class Reconciler {
    * into a session-long read-only.
    */
   private lastPassFailed = false;
+  /** Why each fetch of the running pass failed. A definite 404 has its own bucket. */
+  private fetchFailures: unknown[] = [];
+  /** The same for the last pass to finish, so the bar does not flicker during the next. */
+  private lastFetchFailures: unknown[] = [];
   /**
    * fold() of every directory that was already under the share when this session
    * ran its first pass, and null until that pass has run.
@@ -561,6 +565,13 @@ export class Reconciler {
    */
   get fetchedThisSession(): number {
     return this.sessionFetchedBytes;
+  }
+
+  /** What to tell the user about attachments the last pass could not download, or null. */
+  get fetchFailure(): string | null {
+    if (this.lastFetchFailures.length === 0) return null;
+    return `${this.lastFetchFailures.length} attachment(s) could not be downloaded: `
+      + `${blobFailureReason(this.lastFetchFailures[0])}. Still trying.`;
   }
 
   /**
@@ -681,6 +692,7 @@ export class Reconciler {
     }
 
     this.running = true;
+    this.fetchFailures = [];
     const failures: ReconcileFailure[] = [];
     const diagnostics: ReconcileDiagnostics = {
       pending: [], invalid: [], deletedButPresent: [], tooLarge: [], deferred: [],
@@ -733,6 +745,7 @@ export class Reconciler {
         await this.persist();
       } finally {
         this.lastPassFailed = failures.length > 0;
+        this.lastFetchFailures = this.fetchFailures;
         this.running = false;
       }
     }
@@ -1468,7 +1481,11 @@ export class Reconciler {
    */
   private async fetchBlob(ref: BlobRef): Promise<Uint8Array | null> {
     const bytes = await this.deps.blobs.get(ref.sha256, ref.bytes);
-    if (bytes === null) return null;
+    if (bytes === null) {
+      const why = this.deps.blobs.lastError;
+      if (!(why instanceof BlobUnavailable)) this.fetchFailures.push(why);
+      return null;
+    }
     this.sessionFetchedBytes += bytes.length;
     return bytes;
   }

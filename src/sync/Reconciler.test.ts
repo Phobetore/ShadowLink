@@ -23,7 +23,7 @@ import { fold, forkName, hashOfBytes, parseBlobRef } from '../tree/paths.ts';
 import { TreeDoc } from '../tree/TreeDoc.ts';
 import { Deletions, type BulkChoice, type BulkSummary } from './Deletions.ts';
 import { DeviceState, type StatePort } from './DeviceState.ts';
-import type { BlobPort } from './BlobPort.ts';
+import { BlobTransport, type BlobPort } from './BlobPort.ts';
 import {
   DESKTOP_MEMORY_CAP, DESKTOP_PASS_LIMITS, FakeBlobs, FakeDocs, FakeVault,
 } from './fakes.ts';
@@ -2662,6 +2662,35 @@ test('a fetch that returns nothing for any other reason is a retry, never "unava
   assert.equal(r.failures.length, 1, 'a RetryLater, so the next pass asks again');
   assert.ok(r.failures[0].err instanceof RetryLater);
   assert.deepEqual(inShare(h.vault), {});
+});
+
+test('a fetch that failed is reported until a pass gets it, and says why', async () => {
+  const h = makeHarness();
+  h.vault.seed(SHARE, 'd');
+  const bytes = png(1, 64);
+  h.nodes.set(nid('A'), await publishedBlob(h.blobs, '', 'a.png', bytes));
+  h.blobs.failNext('get', new BlobTransport('get: HTTP 401', 401));
+
+  await h.reconciler.reconcile('remote');
+  assert.equal(
+    h.reconciler.fetchFailure,
+    '1 attachment(s) could not be downloaded: the server refused the key. Still trying.',
+  );
+
+  await h.reconciler.reconcile('retry');
+  assert.equal(h.reconciler.fetchFailure, null);
+  assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
+});
+
+test('bytes the store no longer holds are its own report, not a fetch to keep retrying', async () => {
+  const h = makeHarness();
+  h.vault.seed(SHARE, 'd');
+  const node = await publishedBlob(h.blobs, '', 'gone.png', png(1, 64));
+  h.nodes.set(nid('A'), node);
+  h.blobs.setAbsent(parseBlobRef(node.b)!.sha256);
+
+  await h.reconciler.reconcile('remote');
+  assert.equal(h.reconciler.fetchFailure, null);
 });
 
 // ⚠ The staleness oracle, and the reason it has two clauses. A recorded hash is

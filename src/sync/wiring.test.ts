@@ -685,6 +685,16 @@ test('the bar reads the transport carrying the tree, whichever one that is', () 
   assert.ok(status.includes('offline: linkOffline('));
 });
 
+test('a download that failed is asked for again, and reaches the bar', () => {
+  const tick = block(
+    '\n  private async drainTick(): Promise<void> {',
+    'main.ts no longer defines drainTick',
+  );
+  assert.ok(tick.includes('this.reconciler.fetchFailure !== null'));
+  const status = body('\n  status(): { text: string; tooltip: string } {', 'main.ts no longer has status()');
+  assert.ok(status.includes('this.reconciler.fetchFailure'));
+});
+
 test('a reconnect retries what failed while the server was gone', () => {
   const reconnect = block('\n  private onReconnect(): void {', 'main.ts no longer has onReconnect');
   assert.ok(reconnect.includes('this.queue.retryNow()'));
