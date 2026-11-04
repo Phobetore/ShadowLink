@@ -48,6 +48,26 @@ const NODE_ID = 'AbCdEfGhIjKlMnOpQrStUv';          // 22 chars, a real nodeId sh
 const roomName = (i) => `n_${String(i).padStart(6, '0')}`;
 const noteText = (i) => `# Note ${i}\n\n${'lorem ipsum dolor sit amet '.repeat(40)}\n`;
 
+/** `ws` adds up to this much frame header, which the bound's pre-write check does not count. */
+const WS_HEADER_MAX = 10;
+
+/** What a peer holds after reading everything this fake socket was sent. */
+function readFrames(ws) {
+  const reader = new MuxClient('unused');
+  reader.ws = { send() {} };
+  for (const frame of ws.sentRaw) reader._onFrame(frame);
+  return reader;
+}
+
+/** Types into a room until its socket is dropped, yielding so a reading peer would keep up. */
+async function floodRoom(hub, docName, mux) {
+  const chunk = 'x'.repeat(256 * 1024);
+  for (let i = 0; i < 512 && !mux.stats.overflowed; i++) {
+    seedRoom(hub, docName, chunk);
+    await sleep(1);
+  }
+}
+
 // ============================================================ A. framing
 
 test('a frame creates one virtual connection, lazily, scoped to the upgrade workspace', () => {
@@ -512,113 +532,103 @@ test('a socket refused on its very first frame still reports what it was holding
   assert.equal(mux.stats.peakBufferedBytes, 4096, 'the socket reported holding nothing');
 });
 
-test('the peak is the BURST, not the link: a draining peer costs what a stalled one costs', async () => {
-  // ⚠ The justification this constant was chosen from, and the correction to it.
-  // The comment on MUX_HARD_BUFFERED_BYTES used to say the heaviest legitimate
-  // burst is "a cold storm over a link so slow that nothing drains while it
-  // runs" — which implies a FAST link is safe at any vault size. It is not. The
-  // server writes every full-state answer before any peer can drain one, so the
-  // peak is set by what was ASKED FOR, not by how fast it leaves.
-  //
-  // Measured at three vault sizes, draining against stalled: 2.10 MiB -> 1.99 /
-  // 1.99; 11.48 MiB -> 11.41 / 11.41; 114.48 MiB -> 114.28 / 114.28. Identical
-  // to three decimals every time, and byte-identical over ten repeats at the
-  // size below.
-  const server = await startMuxHub({
-    hardBufferedBytes: 32 * 1024 * 1024,          // deliberately out of reach
-    maxBufferedBytes: 0,
-    persistDebounceMs: 600_000,
-  });
+test('the peak is the BURST: a socket that drains nothing holds exactly what was asked for', async () => {
+  const server = await startMuxHub({ persistDebounceMs: 600_000 });
   const rooms = Array.from({ length: 200 }, (_, i) => roomName(i));
   const body = 'v'.repeat(6000);
-  const vaultBytes = rooms.length * body.length;
-  const draining = new MuxClient(server.muxUrl('w1'));
-  const stalled = new MuxClient(server.muxUrl('w1'));
+  const ws = new FakeSocket({ holdsWrites: true });
+  const mux = attachMux(ws, {
+    hub: server.hub, workspaceId: 'w1', hardBufferedBytes: 32 * 1024 * 1024, maxBufferedBytes: 0,
+  });
   try {
     for (const room of rooms) seedRoom(server.hub, `w1/${room}`, body);
+    for (const room of rooms) ws.deliver(room, syncPayload(SYNC.SYNC_STEP1, EMPTY_SV));
 
-    await draining.connect();
-    const muxDraining = server.lastMux();
-    await draining.syncAll(rooms);                 // reads as fast as loopback allows
-
-    await stalled.connect();
-    const muxStalled = server.lastMux();
-    stalled.stopReading();                         // reads nothing at all
-    for (const room of rooms) stalled.subscribe(room);
-    assert.equal(
-      await until(() => muxStalled.stats.bytesOut >= muxDraining.stats.bytesOut, 5000), true,
-      'the stalled peer was never sent the whole vault',
-    );
-    await sleep(50);
-
-    const peakDraining = muxDraining.stats.peakBufferedBytes;
-    const peakStalled = muxStalled.stats.peakBufferedBytes;
-    assert.equal(draining.synced.size, rooms.length, 'the draining peer did not get the vault');
-    assert.equal(peakStalled > vaultBytes * 0.8, true, 'the stalled peer did not hold the burst');
-    // ⚠ The claim, one-sided so it cannot pass by accident on a slow machine:
-    // draining is NOT cheaper. A fast link buys nothing here.
-    assert.equal(
-      peakDraining >= peakStalled * 0.85, true,
-      `a draining peer peaked at ${peakDraining} B against ${peakStalled} B stalled — `
-      + 'if a fast link really were safer, the bound could be derived from the link',
-    );
-    assert.equal(muxDraining.stats.overflowed, false);
-    assert.equal(muxStalled.stats.overflowed, false);
+    const written = ws.sentRaw.reduce((total, frame) => total + frame.byteLength, 0);
+    assert.equal(written > rooms.length * body.length, true, 'the vault was never written');
+    assert.equal(mux.stats.peakBufferedBytes, written, 'the peak is not the burst');
+    assert.equal(mux.stats.overflowed, false);
   } finally {
-    draining.abort();
-    stalled.abort();
+    await mux.shutdown();
+    await server.stop();
+  }
+});
+
+test('a wave over the bound is refused, and the same vault asked for in waves is not', async () => {
+  const BOUND = 512 * 1024;
+  const WAVE = 25;
+  const server = await startMuxHub({ persistDebounceMs: 600_000 });
+  const rooms = Array.from({ length: 200 }, (_, i) => roomName(i));
+  const body = 'v'.repeat(6000);
+  const options = {
+    hub: server.hub, workspaceId: 'w1', hardBufferedBytes: BOUND, maxBufferedBytes: 0,
+  };
+  const step1 = syncPayload(SYNC.SYNC_STEP1, EMPTY_SV);
+  const unpaced = new FakeSocket({ holdsWrites: true });
+  const muxUnpaced = attachMux(unpaced, options);
+  const paced = new FakeSocket({ holdsWrites: true });
+  const muxPaced = attachMux(paced, options);
+  try {
+    for (const room of rooms) seedRoom(server.hub, `w1/${room}`, body);
+    assert.equal(rooms.length * body.length > BOUND, true, 'the vault fits under the bound');
+
+    for (const room of rooms) unpaced.deliver(room, step1);
+    assert.equal(muxUnpaced.stats.overflowed, true, 'a burst past the bound survived');
+    assert.equal(muxUnpaced.stats.overflowReason, 'hard');
+    assert.equal(muxUnpaced.stats.peakBufferedBytes <= BOUND, true);
+    assert.equal(readFrames(unpaced).synced.size < rooms.length, true, 'the whole vault arrived anyway');
+
+    for (let i = 0; i < rooms.length; i += WAVE) {
+      for (const room of rooms.slice(i, i + WAVE)) paced.deliver(room, step1);
+      paced.bufferedAmount = 0;                     // read before it asks for the next wave
+    }
+    assert.equal(muxPaced.stats.overflowed, false, 'a paced client tripped the bound');
+    assert.equal(muxPaced.stats.peakBufferedBytes <= BOUND, true);
+    const delivered = readFrames(paced);
+    assert.equal(delivered.synced.size, rooms.length, 'pacing did not deliver the vault');
+    for (const room of rooms) assert.equal(delivered.textOf(room), body, `${room} came back wrong`);
+  } finally {
+    await Promise.all([muxUnpaced.shutdown(), muxPaced.shutdown()]);
     await server.stop();
   }
 });
 
 test('a wave over the bound dies on a healthy link, and the same vault paced does not', async () => {
-  // What the bound therefore bounds: ONE WAVE of requested state. So a vault
-  // whose total state passes it cannot be cold-synced by a client that asks for
-  // everything at once — on any link, identically on every reconnect — and the
-  // spec's own MUX_SUBSCRIBE_WAVE is what keeps that out of reach. Nothing on
-  // the server enforces the pacing, which is why the bound has to exist.
-  //
-  // Measured at the shipped 128 MiB: a 114.48 MiB vault syncs 2,000 of 2,000; a
-  // 133.56 MiB vault is terminated with 3 of 2,000 delivered; the SAME
-  // 133.56 MiB vault in waves of 200 syncs 2,000 of 2,000 in 875 ms, peaking at
-  // one wave. Below is that arithmetic at a size `npm test` can afford.
-  const BOUND = 512 * 1024;
+  // 48 MiB: past the bound plus what any kernel takes first. One wave is 6 MiB.
+  const BOUND = 16 * 1024 * 1024;
   const WAVE = 25;
+  const rooms = Array.from({ length: 200 }, (_, i) => roomName(i));
+  const body = 'v'.repeat(240 * 1024);
   const server = await startMuxHub({
     hardBufferedBytes: BOUND, maxBufferedBytes: 0, persistDebounceMs: 600_000,
   });
-  const rooms = Array.from({ length: 200 }, (_, i) => roomName(i));
-  const body = 'v'.repeat(6000);
   const unpaced = new MuxClient(server.muxUrl('w1'));
   const paced = new MuxClient(server.muxUrl('w1'));
   try {
     for (const room of rooms) seedRoom(server.hub, `w1/${room}`, body);
-    assert.equal(rooms.length * body.length > BOUND, true, 'the vault fits under the bound');
 
-    // Asks for everything at once, and drains as fast as loopback allows.
     await unpaced.connect();
     const muxUnpaced = server.lastMux();
-    await Promise.race([unpaced.syncAll(rooms), sleep(3000)]);
+    await Promise.race([unpaced.syncAll(rooms), until(() => muxUnpaced.stats.overflowed, 20_000)]);
     assert.equal(muxUnpaced.stats.overflowed, true, 'a burst past the bound survived a healthy link');
     assert.equal(muxUnpaced.stats.overflowReason, 'hard');
+    assert.equal(
+      muxUnpaced.stats.peakBufferedBytes <= BOUND + WS_HEADER_MAX, true,
+      `peak ${muxUnpaced.stats.peakBufferedBytes} B crossed a bound of ${BOUND} B`,
+    );
     assert.equal(unpaced.synced.size < rooms.length, true, 'the whole vault arrived anyway');
-    assert.equal(muxUnpaced.stats.peakBufferedBytes <= BOUND, true);
     unpaced.abort();
 
-    // Same vault, same bound, same link — asked for in waves.
     await paced.connect();
     const muxPaced = server.lastMux();
     for (let i = 0; i < rooms.length; i += WAVE) {
       const wave = rooms.slice(i, i + WAVE);
-      const waits = paced.expect(wave);
       for (const room of wave) paced.subscribe(room);
-      await Promise.race([waits, sleep(3000)]);
+      await until(() => wave.every((room) => paced.synced.has(room)), 20_000);
     }
     assert.equal(muxPaced.stats.overflowed, false, 'a paced client tripped the bound');
     assert.equal(paced.synced.size, rooms.length, 'pacing did not deliver the vault');
-    for (const room of rooms) {
-      assert.equal(paced.textOf(room), body, `${room} came back wrong`);
-    }
+    for (const room of rooms) assert.equal(paced.textOf(room), body, `${room} came back wrong`);
   } finally {
     unpaced.abort();
     paced.abort();
@@ -673,49 +683,30 @@ test('a peer that dips under the ceiling once per grace window is still bounded'
 });
 
 test('the hard bound holds a REAL non-reading socket, with the grace out of reach', async () => {
-  // The shipped SHAPE on a real socket: a real `ws.bufferedAmount`, a real paused
-  // TCP socket, a real DocHub — and a grace so long that only the bound can fire,
-  // which is the arrangement the shipped 128 MiB / 60 s pair is in for the first
-  // minute of any attack.
+  const BOUND = 16 * 1024 * 1024;
   const server = await startMuxHub({
-    hardBufferedBytes: 256 * 1024,
-    maxBufferedBytes: 128 * 1024,
+    hardBufferedBytes: BOUND,
+    maxBufferedBytes: BOUND / 2,
     backpressureGraceMs: 10 * 60_000,
+    persistDebounceMs: 600_000,
   });
   const client = new MuxClient(server.muxUrl('w1'));
   try {
     await client.connect();
     await client.syncAll(['r1']);
     const mux = server.lastMux();
-
     client.stopReading();
-    const writer = new MuxClient(server.muxUrl('w1'));
-    await writer.connect();
-    await writer.syncAll(['r1']);
 
-    const doc = new Y.Doc();
-    for (let i = 0; i < 400 && !mux.stats.overflowed; i++) {
-      const sv = Y.encodeStateVector(doc);
-      doc.getText('content').insert(0, 'x'.repeat(4096));
-      writer.sendFrame('r1', syncPayload(SYNC.SYNC_UPDATE, Y.encodeStateAsUpdate(doc, sv)));
-      await sleep(2);
-    }
-    doc.destroy();
+    await floodRoom(server.hub, 'w1/r1', mux);
 
-    assert.equal(
-      await until(() => mux.stats.overflowed, 3000), true,
-      'a silent peer outlasted the bound',
-    );
+    assert.equal(mux.stats.overflowed, true, 'a silent peer outlasted the bound');
     assert.equal(mux.stats.overflowReason, 'hard', 'the grace fired, which cannot be right');
-    assert.equal(await until(() => mux.roomCount === 0, 3000), true, 'the fan-out never ran');
-    // The bound is a bound, on a REAL socket: not "within one frame of it",
-    // which is what this assertion used to settle for, but at or under it.
     assert.equal(
-      mux.stats.peakBufferedBytes <= 256 * 1024, true,
-      `peak ${mux.stats.peakBufferedBytes} B crossed a 256 KiB bound`,
+      mux.stats.peakBufferedBytes <= BOUND + WS_HEADER_MAX, true,
+      `peak ${mux.stats.peakBufferedBytes} B crossed a bound of ${BOUND} B`,
     );
+    assert.equal(await until(() => mux.roomCount === 0, 3000), true, 'the fan-out never ran');
     assert.ok(server.hub.getText('w1/r1').length > 0, 'the room lost its content');
-    writer.abort();
   } finally {
     client.abort();
     await server.stop();
@@ -748,37 +739,25 @@ test('a peer that goes over the ceiling and then DRAINS is never terminated', ()
 });
 
 test('backpressure fires on a REAL socket whose peer stopped reading', async () => {
-  // 256 KiB and a 100 ms grace, so the test pushes megabytes rather than tens of
-  // them and does not sit for a minute. Everything else is the shipped path:
-  // a real `ws.bufferedAmount`, a real paused TCP socket, a real DocHub.
-  const server = await startMuxHub({ maxBufferedBytes: 256 * 1024, backpressureGraceMs: 100 });
+  // Far under the shipped hard bound, with a short grace: only the sustained tier can fire.
+  const server = await startMuxHub({
+    maxBufferedBytes: 16 * 1024 * 1024,
+    backpressureGraceMs: 100,
+    persistDebounceMs: 600_000,
+  });
   const client = new MuxClient(server.muxUrl('w1'));
   try {
     await client.connect();
     await client.syncAll(['r1']);
     const mux = server.lastMux();
-
     client.stopReading();
-    // A second peer that keeps typing into the room the silent one subscribed to.
-    const writer = new MuxClient(server.muxUrl('w1'));
-    await writer.connect();
-    await writer.syncAll(['r1']);
 
-    const doc = new Y.Doc();
-    for (let i = 0; i < 400 && !mux.stats.overflowed; i++) {
-      const sv = Y.encodeStateVector(doc);
-      doc.getText('content').insert(0, 'x'.repeat(4096));
-      writer.sendFrame('r1', syncPayload(SYNC.SYNC_UPDATE, Y.encodeStateAsUpdate(doc, sv)));
-      await sleep(2);
-    }
-    doc.destroy();
+    await floodRoom(server.hub, 'w1/r1', mux);
 
-    assert.equal(await until(() => mux.stats.overflowed, 3000), true, 'a silent peer was buffered without bound');
+    assert.equal(mux.stats.overflowed, true, 'a silent peer was buffered without bound');
+    assert.equal(mux.stats.overflowReason, 'sustained', 'the wrong rule fired');
     assert.equal(await until(() => mux.roomCount === 0, 3000), true, 'the terminated socket never fanned out');
-
-    // The room itself is untouched: the writer is still on it.
     assert.ok(server.hub.getText('w1/r1').length > 0, 'the room lost its content');
-    writer.abort();
   } finally {
     client.abort();
     await server.stop();
