@@ -3,7 +3,8 @@
 // The port that moves attachment bytes, against the REAL server routes and the
 // REAL content-addressed store — mounted in this process rather than spawned, so
 // the limits can be set to numbers a test can reach and the whole thing still
-// runs under plain `npm test`.
+// runs under plain `npm test`. Node stands in for `requestUrl`, so whether the
+// real one lets these requests out at all is only proved inside Obsidian.
 //
 // Testing this against a mock would be close to pointless. Every interesting
 // behaviour here is a negotiation with the other end: a resume offset the server
@@ -39,6 +40,8 @@ import {
   BlobUnavailable,
 } from './BlobPort.ts';
 import { ObsidianBlobPort } from './ObsidianBlobPort.ts';
+import type { BlobRequest } from './ObsidianBlobPort.ts';
+import { nodeRequestUrl } from '../testing/request-url.mjs';
 
 const KEY = 'sk_0123456789abcdef0123456789abcdef';
 const WS = 'ws1';
@@ -66,7 +69,7 @@ interface Harness {
            received: (ws: string, sha: string) => Promise<number>;
            settled: () => Promise<void> };
   /** Every request the port issued, in order. */
-  requests: Array<{ method: string; url: string }>;
+  requests: Array<Parameters<BlobRequest>[0]>;
   url: string;
 }
 
@@ -76,6 +79,7 @@ async function withPort(
     routes?: Record<string, unknown>;
     chunkBytes?: number;
     serverKey?: string;
+    request?: BlobRequest;
   },
   fn: (h: Harness) => Promise<void>,
 ): Promise<void> {
@@ -94,7 +98,7 @@ async function withPort(
   const address = server.address();
   const listenPort = typeof address === 'object' && address !== null ? address.port : 0;
 
-  const requests: Array<{ method: string; url: string }> = [];
+  const requests: Harness['requests'] = [];
   const port = new ObsidianBlobPort({
     // Deliberately the WEBSOCKET url: the plugin holds one server URL, and the
     // blob routes ride the same host and port. Converting it here is what keeps
@@ -103,9 +107,9 @@ async function withPort(
     serverKey: options.serverKey ?? KEY,
     workspaceId: WS,
     chunkBytes: options.chunkBytes,
-    fetchImpl: (input, init) => {
-      requests.push({ method: init?.method ?? 'GET', url: String(input) });
-      return fetch(input, init);
+    request: (param) => {
+      requests.push(param);
+      return (options.request ?? nodeRequestUrl)(param);
     },
   });
 
@@ -364,6 +368,7 @@ test('a dead server throws from has and returns null from get — never false, n
     serverUrl: 'ws://127.0.0.1:9',                 // discard; nothing listens
     serverKey: KEY,
     workspaceId: WS,
+    request: nodeRequestUrl,
   });
 
   await assert.rejects(port.has(ABSENT), (err: unknown) => {
@@ -430,57 +435,102 @@ test('an aborted get returns null and never a partial object', async () => {
   });
 });
 
-test('the abort is honoured by the port itself, not only by fetch', async () => {
-  // `fetch` rejects on an aborted signal, which makes the port's own check look
-  // redundant — until the transport is one that has no signal at all. Obsidian's
-  // `requestUrl` is exactly that, and it is the documented fallback if a CORS
-  // proxy ever forces the switch. The loop must stop on its own.
-  const dir = mkdtempSync(join(tmpdir(), 'sl-blobabort-'));
-  const store = new BlobStore(dir, {});
-  await store.start();
-  const routes = createBlobRoutes({ store, isValidKey: (k: string) => k === KEY });
-  const server: Server = createServer((req, res) => {
-    if (!routes.handle(req, res)) res.writeHead(404).end();
-  });
-  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => resolve()); });
-  const address = server.address();
-  const listenPort = typeof address === 'object' && address !== null ? address.port : 0;
-
-  let calls = 0;
-  const deaf = new ObsidianBlobPort({
-    serverUrl: `http://127.0.0.1:${listenPort}`,
-    serverKey: KEY,
-    workspaceId: WS,
-    chunkBytes: 4096,
-    // A transport that cannot be cancelled: the signal is dropped on the floor.
-    fetchImpl: (input, init) => {
-      calls += 1;
-      const { signal, ...rest } = init ?? {};
-      return fetch(input, rest);
-    },
-  });
-
-  try {
+test('the abort is honoured by the port itself, because nothing can cancel a request', async () => {
+  await withPort({ chunkBytes: 4096 }, async ({ port, requests }) => {
     const data = bytes(60_000, 35);
     const hash = sha256(data);
-    assert.equal(await deaf.put(hash, data), true);
+    assert.equal(await port.put(hash, data), true);
 
+    requests.length = 0;
     const controller = new AbortController();
-    const before = calls;
-    const got = await deaf.get(hash, data.length, controller.signal, (received) => {
+    const got = await port.get(hash, data.length, controller.signal, (received) => {
       if (received > 0) controller.abort();
     });
 
     assert.equal(got, null, 'an aborted fetch produces nothing at all');
     assert.ok(
-      calls - before < Math.ceil(data.length / 4096),
-      `the port kept fetching after the abort (${calls - before} requests)`,
+      requests.length < Math.ceil(data.length / 4096),
+      `the port kept fetching after the abort (${requests.length} requests)`,
     );
-  } finally {
-    await new Promise<void>((resolve) => { server.close(() => resolve()); });
-    store.stop();
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* windows handles */ }
+  });
+});
+
+test('an abort ends the wait for a request that has not answered', async () => {
+  const port = new ObsidianBlobPort({
+    serverUrl: 'http://127.0.0.1:9',
+    serverKey: KEY,
+    workspaceId: WS,
+    requestTimeoutMs: 2_000,
+    request: () => new Promise(() => undefined),
+  });
+  const controller = new AbortController();
+  const started = Date.now();
+  const got = port.get(ABSENT, 128, controller.signal);
+  controller.abort();
+  assert.equal(await got, null);
+  assert.ok(Date.now() - started < 1_000, 'it waited for the timeout instead');
+  assert.ok(port.lastError instanceof BlobTransport, `got ${String(port.lastError)}`);
+});
+
+// ----------------------------------------------------------- what requestUrl is
+
+test('a request that never answers is a transport failure, not a hang', async () => {
+  const port = new ObsidianBlobPort({
+    serverUrl: 'http://127.0.0.1:9',
+    serverKey: KEY,
+    workspaceId: WS,
+    requestTimeoutMs: 10,
+    request: () => new Promise(() => undefined),
+  });
+  const data = bytes(1024, 37);
+  for (const call of [port.has(ABSENT), port.limits(), port.put(sha256(data), data)]) {
+    await assert.rejects(call, (err: unknown) => {
+      assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
+      return true;
+    });
   }
+  assert.equal(await port.get(ABSENT, 128), null);
+  assert.ok(port.lastError instanceof BlobTransport, `got ${String(port.lastError)}`);
+});
+
+test('every request bypasses the HTTP cache', async () => {
+  await withPort({}, async ({ port, requests }) => {
+    const data = bytes(2048, 39);
+    const hash = sha256(data);
+    await port.put(hash, data);
+    await port.has(hash);
+    await port.get(hash, data.length);
+    await port.limits();
+    assert.ok(requests.length >= 5);
+    for (const r of requests) assert.equal(r.headers['cache-control'], 'no-cache', r.url);
+  });
+});
+
+test('a chunk is sent as exactly its own ArrayBuffer, whatever kind of array held it', async () => {
+  for (const wrap of [(b: Uint8Array) => b, (b: Uint8Array) => Buffer.from(b)]) {
+    await withPort({ chunkBytes: 4096 }, async ({ port, requests }) => {
+      const data = bytes(10_000, 41);
+      assert.equal(await port.put(sha256(data), wrap(data)), true);
+      const sent = requests.filter((r) => r.method === 'PATCH').map((r) => r.body);
+      assert.deepEqual(sent.map((b) => b?.byteLength), [4096, 4096, 1808]);
+      for (const body of sent) assert.ok(body instanceof ArrayBuffer);
+    });
+  }
+});
+
+test('header names are read in any case, which a phone is free to send', async () => {
+  const shouting: BlobRequest = async (param) => {
+    const res = await nodeRequestUrl(param);
+    const upper = Object.entries(res.headers).map(([k, v]) => [k.toUpperCase(), v]);
+    return { ...res, headers: Object.fromEntries(upper) };
+  };
+  await withPort({ chunkBytes: 4096, request: shouting }, async ({ port }) => {
+    const data = bytes(10_000, 43);
+    const hash = sha256(data);
+    assert.equal(await port.put(hash, data), true);
+    assert.deepEqual(await port.has(hash), { present: true, bytes: data.length });
+    assert.deepEqual(await port.get(hash, data.length), data);
+  });
 });
 
 test('a zero-length object is refused rather than sent', async () => {

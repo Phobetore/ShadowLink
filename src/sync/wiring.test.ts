@@ -679,6 +679,10 @@ test('the status bar reads the count that excludes parked entries (§6.2)', () =
   );
 });
 
+test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
+  assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
+});
+
 // §6.2's other handoff. `publishOne` defers on a node the session holds open,
 // and both ends of that deferral have to be told when it lifts: the session
 // publishes a note it holds (so the entry must be closed), and a note that

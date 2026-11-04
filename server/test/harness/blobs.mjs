@@ -21,6 +21,7 @@ import { test, assert } from './runner.mjs';
 import { startServer, REPO_ROOT } from './server.mjs';
 import { DocLink, sleep } from './net.mjs';
 import { ObsidianBlobPort } from '../../../src/sync/ObsidianBlobPort.ts';
+import { nodeRequestUrl } from '../../../src/testing/request-url.mjs';
 import {
   BlobTooLarge, BlobTransport, BlobUnavailable,
 } from '../../../src/sync/BlobPort.ts';
@@ -435,6 +436,7 @@ export function registerBlobCases(getServer, basePort) {
       serverUrl: `ws://127.0.0.1:${server.port}`,
       serverKey: server.serverKey,
       workspaceId: ws,
+      request: nodeRequestUrl,
     });
 
     // The shipped defaults, arriving over the wire: proof that the config change
@@ -471,9 +473,9 @@ export function registerBlobCases(getServer, basePort) {
       serverKey: server.serverKey,
       workspaceId: ws,
       chunkBytes: 512 * 1024,
-      fetchImpl: (input, init) => {
-        if ((init?.method ?? 'GET') === 'PATCH') patches.push(init.headers['content-range']);
-        return fetch(input, init);
+      request: (param) => {
+        if (param.method === 'PATCH') patches.push(param.headers['content-range']);
+        return nodeRequestUrl(param);
       },
     });
     const data = bytes(3 * 1024 * 1024, 63);
@@ -487,9 +489,9 @@ export function registerBlobCases(getServer, basePort) {
       serverKey: server.serverKey,
       workspaceId: ws,
       chunkBytes: 512 * 1024,
-      fetchImpl: (input, init) => {
+      request: (param) => {
         if (controller.signal.aborted) throw new Error('link down');
-        return fetch(input, init);
+        return nodeRequestUrl(param);
       },
     });
     await partial.put(hash, data, (sent) => {
@@ -527,6 +529,7 @@ export function registerBlobCases(getServer, basePort) {
         serverUrl: `ws://127.0.0.1:${small.port}`,
         serverKey: small.serverKey,
         workspaceId: 'portref',
+        request: nodeRequestUrl,
       });
 
       const big = bytes(2 * 1024 * 1024, 65);
@@ -544,6 +547,7 @@ export function registerBlobCases(getServer, basePort) {
         serverUrl: `ws://127.0.0.1:${small.port}`,
         serverKey: 'sk_wrong',
         workspaceId: 'portref',
+        request: nodeRequestUrl,
       });
       let threw = null;
       try { await wrongKey.has('a'.repeat(64)); } catch (err) { threw = err; }

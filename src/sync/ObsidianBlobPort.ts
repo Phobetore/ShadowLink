@@ -1,16 +1,8 @@
 // src/sync/ObsidianBlobPort.ts
 // `BlobPort` (spec §8.3) over the server's HTTP blob routes (§6.3).
 //
-// NO `obsidian` IMPORT. The spec expected this to be the fourth file allowed one,
-// over `requestUrl`; it turned out not to need it. Plain `fetch` is present on
-// desktop and on mobile, it streams a response instead of buffering it the way
-// `requestUrl` does, and staying headless is what lets this file be tested
-// against the real server rather than against a mock of it. The one thing
-// `requestUrl` would have bought is bypassing CORS, which does not arise here:
-// the server sets no CORS policy and Obsidian's renderer is not a browser origin
-// making cross-site requests. If a self-hoster ever puts a CORS-enforcing proxy
-// in front, THAT is the moment to reconsider — and it is a one-method change,
-// because every request in this file goes through `send()`.
+// Every request goes through `send()` and Obsidian's `requestUrl`, which no CORS
+// rule applies to; it is injected, so this file still runs against the real server.
 //
 // THE THREE FAILURE SHAPES, which are the whole reason this file is long:
 //
@@ -44,17 +36,34 @@ import type { BlobLimits, BlobPort, BlobPresence } from './BlobPort.ts';
 /** Matches the client's `BLOB_CHUNK_BYTES` and the server's default. */
 const DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
 
+/** One chunk on a 280 kbit/s link. `requestUrl` can wait for ever, and cannot be cancelled. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
+/** The part of Obsidian's `requestUrl` this port uses. */
+export type BlobRequest = (param: {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: ArrayBuffer;
+  contentType?: string;
+  throw: false;
+}) => Promise<{ status: number; headers: Record<string, string>; arrayBuffer: ArrayBuffer }>;
+
+/** An answer, with its header names in lower case whatever the platform sent. */
+interface BlobResponse {
+  status: number;
+  headers: Record<string, string | undefined>;
+  body: ArrayBuffer;
+}
+
 export interface ObsidianBlobPortConfig {
   /** `ws://host:port`, `wss://…`, or the http form. No trailing slash needed. */
   serverUrl: string;
   serverKey: string;
   workspaceId: string;
   chunkBytes?: number;
-  /**
-   * Injected only by tests, which drive this against the real routes over a real
-   * socket. Production takes the global.
-   */
-  fetchImpl?: typeof fetch;
+  request: BlobRequest;
+  requestTimeoutMs?: number;
 }
 
 export class ObsidianBlobPort implements BlobPort {
@@ -62,7 +71,8 @@ export class ObsidianBlobPort implements BlobPort {
   private readonly serverKey: string;
   private readonly workspaceId: string;
   private readonly chunkBytes: number;
-  private readonly doFetch: typeof fetch;
+  private readonly request: BlobRequest;
+  private readonly requestTimeoutMs: number;
 
   private lastErrorValue: unknown = null;
 
@@ -71,7 +81,8 @@ export class ObsidianBlobPort implements BlobPort {
     this.serverKey = config.serverKey;
     this.workspaceId = config.workspaceId;
     this.chunkBytes = config.chunkBytes ?? DEFAULT_CHUNK_BYTES;
-    this.doFetch = config.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.request = config.request;
+    this.requestTimeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
   get lastError(): unknown {
@@ -87,7 +98,7 @@ export class ObsidianBlobPort implements BlobPort {
   async has(sha256: string): Promise<BlobPresence> {
     const res = await this.send('HEAD', this.blobUrl(sha256));
     if (res.status === 200) {
-      const declared = Number(res.headers.get('content-length'));
+      const declared = Number(res.headers['content-length']);
       return Number.isFinite(declared) && declared >= 0
         ? { present: true, bytes: declared }
         : { present: true };
@@ -145,11 +156,8 @@ export class ObsidianBlobPort implements BlobPort {
       }
       const end = Math.min(sent + this.chunkBytes, data.length);
       const res = await this.send('PATCH', url, {
-        body: data.subarray(sent, end),
-        headers: {
-          'content-range': `bytes ${sent}-${end - 1}/${data.length}`,
-          'content-type': 'application/octet-stream',
-        },
+        body: new Uint8Array(data.subarray(sent, end)).buffer as ArrayBuffer,
+        headers: { 'content-range': `bytes ${sent}-${end - 1}/${data.length}` },
       });
 
       switch (res.status) {
@@ -242,14 +250,14 @@ export class ObsidianBlobPort implements BlobPort {
           return this.fail(errorFor(res, `get(${sha256})`));
         }
 
-        const total = totalFromContentRange(res.headers.get('content-range'));
+        const total = totalFromContentRange(res.headers['content-range']);
         if (total !== null && total !== expectBytes) {
           return this.fail(new BlobDigestMismatch(
             `get(${sha256}): the store holds ${total} bytes, the tree says ${expectBytes}`,
           ));
         }
 
-        const body = new Uint8Array(await res.arrayBuffer());
+        const body = new Uint8Array(res.body);
         if (res.status === 200) {
           // A server or proxy that ignored the Range and sent the whole object.
           if (body.length !== expectBytes) {
@@ -294,7 +302,7 @@ export class ObsidianBlobPort implements BlobPort {
 
     let parsed: unknown;
     try {
-      parsed = await res.json();
+      parsed = JSON.parse(new TextDecoder().decode(res.body));
     } catch (err) {
       throw this.record(new BlobTransport(`limits(): unparseable reply (${String(err)})`));
     }
@@ -326,18 +334,18 @@ export class ObsidianBlobPort implements BlobPort {
     if (res.status !== 204 && res.status !== 200) {
       throw this.record(errorFor(res, `resume(${sha256})`));
     }
-    const offset = Number(res.headers.get('x-shadowlink-received'));
+    const offset = Number(res.headers['x-shadowlink-received']);
     return Number.isInteger(offset) && offset >= 0 ? offset : 0;
   }
 
   /** The offset the server reported, refused unless it is usable. */
   private offsetFrom(
-    res: Response,
+    res: BlobResponse,
     sha256: string,
     fallback: number | null,
     total: number,
   ): number {
-    const raw = res.headers.get('x-shadowlink-received');
+    const raw = res.headers['x-shadowlink-received'];
     const offset = Number(raw);
     if (Number.isInteger(offset) && offset >= 0 && offset <= total) return offset;
     if (fallback !== null) return fallback;
@@ -351,27 +359,46 @@ export class ObsidianBlobPort implements BlobPort {
   private async send(
     method: string,
     url: string,
-    options: { body?: Uint8Array; headers?: Record<string, string>; signal?: AbortSignal } = {},
-  ): Promise<Response> {
+    options: { body?: ArrayBuffer; headers?: Record<string, string>; signal?: AbortSignal } = {},
+  ): Promise<BlobResponse> {
     const headers: Record<string, string> = {
       // A HEADER, never a query parameter: a query string lands in access logs,
       // proxy logs and browser history, and this endpoint is hit hundreds of times
       // per session where the WebSocket upgrade is hit once.
       authorization: `Bearer ${this.serverKey}`,
+      // The bytes are content-addressed and immutable, but a HEAD must never be
+      // answered from a cache: it decides dedup and it confirms a deletion.
+      'cache-control': 'no-cache',
       ...(options.headers ?? {}),
     };
+    let giveUp: (reason: Error) => void = () => undefined;
+    const abandoned = new Promise<never>((_, reject) => { giveUp = reject; });
+    const timer = setTimeout(
+      () => { giveUp(new Error(`no answer in ${this.requestTimeoutMs} ms`)); },
+      this.requestTimeoutMs,
+    );
+    const onAbort = (): void => { giveUp(new Error('aborted')); };
+    options.signal?.addEventListener('abort', onAbort);
     try {
-      return await this.doFetch(url, {
-        method,
-        headers,
-        body: options.body as BodyInit | undefined,
-        signal: options.signal,
-        // The bytes are content-addressed and immutable, but a HEAD must never be
-        // answered from a cache: it decides dedup and it confirms a deletion.
-        cache: 'no-store',
-      });
+      const res = await Promise.race([
+        this.request({
+          url,
+          method,
+          headers,
+          ...(options.body === undefined
+            ? {}
+            : { body: options.body, contentType: 'application/octet-stream' }),
+          throw: false,
+        }),
+        abandoned,
+      ]);
+      const named = Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), v]);
+      return { status: res.status, headers: Object.fromEntries(named), body: res.arrayBuffer };
     } catch (err) {
       throw this.record(new BlobTransport(`${method} ${url} failed: ${String(err)}`));
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -407,8 +434,8 @@ function httpBase(serverUrl: string): string {
 }
 
 /** The `/total` of a `content-range: bytes a-b/total`, when the server sent one. */
-function totalFromContentRange(header: string | null): number | null {
-  if (header === null) return null;
+function totalFromContentRange(header: string | undefined): number | null {
+  if (header === undefined) return null;
   const match = /^bytes \d+-\d+\/(\d+)$/.exec(header.trim());
   if (match === null) return null;
   const total = Number(match[1]);
@@ -419,13 +446,13 @@ function totalFromContentRange(header: string | null): number | null {
  * Status to typed error. The distinctions are the point: collapsing them into one
  * type is how "the network was down" becomes "the file was deleted".
  */
-function errorFor(res: Response, context: string): Error {
+function errorFor(res: BlobResponse, context: string): Error {
   switch (res.status) {
     case 404: return new BlobUnavailable(`${context}: not stored`);
     case 413: return new BlobTooLarge(`${context}: over the per-file limit`);
     case 422: return new BlobDigestMismatch(`${context}: digest mismatch`);
     case 503: {
-      const raw = Number(res.headers.get('retry-after'));
+      const raw = Number(res.headers['retry-after']);
       const retryAfter = Number.isFinite(raw) && raw > 0 ? raw : null;
       return new BlobBusy(`${context}: the server is at its transfer cap`, retryAfter);
     }

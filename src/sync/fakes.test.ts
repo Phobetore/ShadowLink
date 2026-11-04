@@ -21,6 +21,7 @@ import {
 } from './BlobPort.ts';
 import type { EditorBinding, MountResult, SessionAwareness } from './WorkspaceSession.ts';
 import { hashOfBytes } from '../tree/paths.ts';
+import { nodeRequestUrl } from '../testing/request-url.mjs';
 
 // ---------------------------------------------------------------- case folding
 
@@ -764,7 +765,7 @@ test('FakeBlobs and ObsidianBlobPort present the same surface', async () => {
   const { ObsidianBlobPort } = await import('./ObsidianBlobPort.ts');
   const fake = new FakeBlobs();
   const real = new ObsidianBlobPort({
-    serverUrl: 'ws://127.0.0.1:9', serverKey: 'sk_x', workspaceId: 'w',
+    serverUrl: 'ws://127.0.0.1:9', serverKey: 'sk_x', workspaceId: 'w', request: nodeRequestUrl,
   });
 
   for (const method of ['has', 'put', 'get', 'limits'] as const) {
@@ -786,7 +787,9 @@ test('a BlobPort binding accepts either implementation', async () => {
   const { ObsidianBlobPort } = await import('./ObsidianBlobPort.ts');
   const ports: BlobPort[] = [
     new FakeBlobs(),
-    new ObsidianBlobPort({ serverUrl: 'ws://127.0.0.1:9', serverKey: 'sk_x', workspaceId: 'w' }),
+    new ObsidianBlobPort({
+      serverUrl: 'ws://127.0.0.1:9', serverKey: 'sk_x', workspaceId: 'w', request: nodeRequestUrl,
+    }),
   ];
   assert.equal(ports.length, 2);
 });
