@@ -29,8 +29,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as Y from 'yjs';
+import { ySyncFacet } from 'y-codemirror.next';
 import { EditorState, Transaction } from '@codemirror/state';
 import type { Extension, TransactionSpec } from '@codemirror/state';
+import { keymap } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
 
 import { RECOVERED_DIR } from '../tree/constants.ts';
@@ -3037,6 +3039,125 @@ test('unmount removes the binding and leaves the document where it is', () => {
 
   assert.equal(leaf.doc(), SHARED, 'the shared text stays: it is what the file will hold');
   binding.unmount();                                  // idempotent
+});
+
+// Key routing and the menu need a real EditorView and Obsidian's own keymap, so they are driven in
+// real Obsidian; this level can hold the stack, its lifetime and what reaches the history.
+
+function undoManagerOf(binding: CodeMirrorBinding): Y.UndoManager | null {
+  return (binding as unknown as { undoManager: Y.UndoManager | null }).undoManager;
+}
+
+/** Bound and ready to type into, with the one line a real EditorView's plugin would run. */
+function boundLeaf(doc: string, extra: Extension = []): {
+  binding: CodeMirrorBinding;
+  leaf: ReturnType<typeof leafOf>;
+  text: Y.Text;
+  localEdit: (fn: () => void) => void;
+} {
+  const binding = new CodeMirrorBinding(() => leaf.view);
+  const leaf = leafOf(doc, [extra, binding.editorExtension()]);
+  const text = ytextOf(doc);
+  binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: doc });
+  const origin = leaf.view.state.facet(ySyncFacet);
+  undoManagerOf(binding)?.addTrackedOrigin(origin);
+  return { binding, leaf, text, localEdit: (fn) => { text.doc?.transact(fn, origin); } };
+}
+
+function keyCommand(state: EditorState, key: string): (view: EditorView) => boolean {
+  for (const list of state.facet(keymap)) {
+    for (const binding of list) if (binding.key === key && binding.run) return binding.run;
+  }
+  throw new Error(`nothing is bound to ${key}`);
+}
+
+test('Mod-z undoes this device\'s edits and leaves every other origin\'s', () => {
+  const { leaf, text, localEdit, binding } = boundLeaf('', keymap.of([
+    { key: 'Mod-z', run: () => { throw new Error('the editor\'s own undo ran first'); } },
+  ]));
+  const undo = keyCommand(leaf.view.state, 'Mod-z');
+
+  localEdit(() => { text.insert(0, 'mine'); });
+  undoManagerOf(binding)?.stopCapturing();
+  text.doc?.transact(() => { text.insert(4, ' provider'); }, 'a provider');
+  text.doc?.transact(() => { text.insert(13, ' no-origin'); });
+  localEdit(() => { text.insert(23, ' again'); });
+
+  undo(leaf.view);
+  assert.equal(text.toString(), 'mine provider no-origin');
+  undo(leaf.view);
+  assert.equal(text.toString(), ' provider no-origin');
+  assert.equal(undo(leaf.view), true, 'an empty stack still swallows the key');
+  assert.equal(text.toString(), ' provider no-origin');
+});
+
+test('the text converge-up writes at the bind cannot be undone', () => {
+  const binding = new CodeMirrorBinding(() => leaf.view);
+  const leaf = leafOf('shared and typed', binding.editorExtension());
+  const text = ytextOf('shared');
+
+  binding.apply('Shared/a.md', text, new FakeAwareness(), {
+    kind: 'converge-up',
+    expect: 'shared and typed',
+    edit: { from: 6, to: 6, insert: ' and typed' },
+  });
+
+  assert.equal(text.toString(), 'shared and typed');
+  assert.equal(undoManagerOf(binding)?.canUndo(), false);
+});
+
+test('an undo stack dies with its bind, and the next bind starts with an empty one', () => {
+  const { binding, leaf, text, localEdit } = boundLeaf('');
+  const first = undoManagerOf(binding);
+  localEdit(() => { text.insert(0, 'before'); });
+  assert.equal(first?.undoStack.length, 1);
+
+  binding.unmount();
+  localEdit(() => { text.insert(6, ' after'); });
+  assert.equal(first?.undoStack.length, 1, 'it stopped listening to the document');
+  assert.equal(undoManagerOf(binding), null);
+
+  leaf.view.dispatch({ changes: { from: 0, insert: text.toString() } });
+  binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: 'before after' });
+  assert.equal(undoManagerOf(binding)?.canUndo(), false);
+  assert.equal(keyCommand(leaf.view.state, 'Mod-z')(leaf.view), true);
+  assert.equal(text.toString(), 'before after', 'nothing from before this bind moved');
+});
+
+test('a refused bind leaves no undo stack behind', () => {
+  const binding = new CodeMirrorBinding(() => leaf.view);
+  const leaf = leafOf(STALE, binding.editorExtension());
+  const dispatch = leaf.view.dispatch.bind(leaf.view);
+  (leaf.view as { dispatch: (spec: TransactionSpec) => void }).dispatch = (spec) => {
+    dispatch(spec);
+    (leaf.view as { state: EditorState }).state = EditorState.create({ doc: leaf.doc() });
+  };
+
+  const result = takeShared(binding, 'Shared/a.md', ytextOf(SHARED), new FakeAwareness());
+
+  assert.equal(result.ok, false);
+  assert.equal(undoManagerOf(binding), null);
+});
+
+test('a change the Y.Text already holds stays out of the history, and a local edit does not', () => {
+  const { leaf, text } = boundLeaf('abc');
+  const last = (): boolean | undefined => leaf.transactions.at(-1)?.annotation(Transaction.addToHistory);
+
+  // y-sync's order for a peer's change: the Y.Text first, then the editor.
+  text.insert(0, 'peer ');
+  leaf.view.dispatch({ changes: { from: 0, insert: 'peer ' } });
+  assert.equal(last(), false);
+  text.delete(0, 1);
+  text.insert(0, 'P');
+  leaf.view.dispatch({ changes: { from: 0, to: 1, insert: 'P' } });
+  assert.equal(last(), false, 'one that keeps the length');
+
+  // A local edit: the editor first, the Y.Text after the update.
+  leaf.view.dispatch({ changes: { from: 0, insert: 'mine ' } });
+  assert.equal(last(), undefined);
+  text.insert(0, 'mine ');
+  leaf.view.dispatch({ changes: { from: 0, to: 1, insert: 'M' } });
+  assert.equal(last(), undefined, 'one that keeps the length');
 });
 
 // ================================================================ I19, as a table

@@ -70,9 +70,10 @@
 // characters" and "mounted correctly" were the same assertion in every test.
 
 import * as Y from 'yjs';
-import { yCollab } from 'y-codemirror.next';
-import { Compartment, Transaction } from '@codemirror/state';
+import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
+import { keymap } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
 
 import { NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR } from '../tree/constants.ts';
@@ -1539,6 +1540,7 @@ export class WorkspaceSession {
 export class CodeMirrorBinding implements EditorBinding {
   private readonly compartment = new Compartment();
   private mounted: EditorView | null = null;
+  private undoManager: Y.UndoManager | null = null;
 
   /** Resolve the CM6 view of the leaf whose file is `path`, or null. */
   constructor(private readonly viewFor: (path: string) => EditorView | null) {}
@@ -1648,7 +1650,17 @@ export class CodeMirrorBinding implements EditorBinding {
     // `yCollab` types its awareness parameter as `any`; the structural interface
     // above is what the session is allowed to depend on, and the real provider
     // hands over a y-protocols Awareness that satisfies both.
-    view.dispatch({ effects: this.compartment.reconfigure([yCollab(text, awareness)]) });
+    //
+    // A stack per bind, tracking only the origin y-sync adds for local edits: the keyboard and
+    // the menu reach neither a peer's text nor anything from before this bind.
+    this.undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
+    view.dispatch({
+      effects: this.compartment.reconfigure([
+        yCollab(text, awareness, { undoManager: this.undoManager }),
+        Prec.high(keymap.of(yUndoManagerKeymap)),
+        documentChangesSkipHistory(text),
+      ]),
+    });
 
     // THE GATE (I19), and RAW `===`, re-read from the live state after every
     // dispatch. This is the single most important line in the file.
@@ -1682,6 +1694,8 @@ export class CodeMirrorBinding implements EditorBinding {
       // `replaced` is reported all the same, and this is the whole reason it is
       // on the failure arm too: the displaced characters are exactly as gone as
       // they would be after a success, so the caller owes them the same copy.
+      this.undoManager.destroy();
+      this.undoManager = null;
       try {
         view.dispatch({ effects: this.compartment.reconfigure([]) });
       } catch {
@@ -1697,6 +1711,8 @@ export class CodeMirrorBinding implements EditorBinding {
   unmount(): void {
     const view = this.mounted;
     this.mounted = null;
+    this.undoManager?.destroy();
+    this.undoManager = null;
     if (view === null) return;
     try {
       view.dispatch({ effects: this.compartment.reconfigure([]) });
@@ -1704,6 +1720,19 @@ export class CodeMirrorBinding implements EditorBinding {
       /* the view was destroyed with its leaf */
     }
   }
+}
+
+/**
+ * Keeps a peer's edits and the undo stack's own out of CodeMirror's history, which is what
+ * `Editor.undo()` pops. y-sync dispatches those once the `Y.Text` holds them; a local edit
+ * reaches the `Y.Text` only after its dispatch.
+ */
+function documentChangesSkipHistory(text: Y.Text): Extension {
+  return EditorState.transactionExtender.of((tr) => (
+    tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
+      ? { annotations: Transaction.addToHistory.of(false) }
+      : null
+  ));
 }
 
 /**
