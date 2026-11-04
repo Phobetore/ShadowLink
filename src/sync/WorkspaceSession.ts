@@ -1681,14 +1681,21 @@ export class CodeMirrorBinding implements EditorBinding {
     // above is what the session is allowed to depend on, and the real provider
     // hands over a y-protocols Awareness that satisfies both.
     //
-    // A stack per bind, tracking only the origin y-sync adds for local edits: the keyboard and
-    // the menu reach neither a peer's text nor anything from before this bind.
+    // A stack per bind that tracks only y-sync's local edits, so the keyboard and the menu reach
+    // neither a peer's text nor anything from before this bind. Its keys must beat Obsidian's,
+    // which go to CodeMirror's history.
     this.undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
     view.dispatch({
       effects: this.compartment.reconfigure([
         yCollab(text, awareness, { undoManager: this.undoManager }),
         Prec.high(keymap.of(yUndoManagerKeymap)),
-        documentChangesSkipHistory(text),
+        // That history, which `Editor.undo()` pops, is for local edits: y-sync dispatches a peer's
+        // edit, or the stack's own undo, once the `Y.Text` holds it, and a local edit before.
+        EditorState.transactionExtender.of((tr) => (
+          tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
+            ? { annotations: Transaction.addToHistory.of(false) }
+            : null
+        )),
       ]),
     });
 
@@ -1750,19 +1757,6 @@ export class CodeMirrorBinding implements EditorBinding {
       /* the view was destroyed with its leaf */
     }
   }
-}
-
-/**
- * Keeps a peer's edits and the undo stack's own out of CodeMirror's history, which is what
- * `Editor.undo()` pops. y-sync dispatches those once the `Y.Text` holds them; a local edit
- * reaches the `Y.Text` only after its dispatch.
- */
-function documentChangesSkipHistory(text: Y.Text): Extension {
-  return EditorState.transactionExtender.of((tr) => (
-    tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
-      ? { annotations: Transaction.addToHistory.of(false) }
-      : null
-  ));
 }
 
 /**
