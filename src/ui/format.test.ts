@@ -389,6 +389,7 @@ const bar = {
   paused: null as string | null,
   ready: true,
   offline: false,
+  attachmentFailure: null as string | null,
   busy: false,
   pending: 0,
   parked: [] as ReadonlyArray<{ reason: ParkReason }>,
@@ -508,6 +509,18 @@ test('the link has to stay down for a while before the bar says so', () => {
 test('one reconnect fits inside the wait, so a replaced socket does not flicker', () => {
   const slowestFirstRung = MUX_RECONNECT_BACKOFF_MS[0] * (1 + MUX_RECONNECT_JITTER);
   assert.ok(OFFLINE_AFTER_MS > slowestFirstRung);
+});
+
+test('attachments that keep failing say so, instead of syncing for ever', () => {
+  const attachmentFailure = '"a.png" could not be uploaded: the server refused the key.';
+  for (const state of [{}, { busy: true }, { pending: 1 }]) {
+    assert.deepEqual(statusLine({ ...bar, ...state, attachmentFailure }), {
+      text: 'ShadowLink: attachments failing',
+      tooltip: attachmentFailure,
+    });
+  }
+  assert.equal(statusLine({ ...bar, attachmentFailure, offline: true }).text, 'ShadowLink: offline');
+  assert.equal(statusLine({ ...bar, attachmentFailure, paused: 'stopped' }).text, 'ShadowLink: paused');
 });
 
 // ------------------------------------------- the transport's own sentence (§4)

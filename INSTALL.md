@@ -219,6 +219,8 @@ everything is here; `synced · 12 attachment(s) available` means the notes are a
 here and twelve attachments have deliberately not been downloaded — hover for
 the total and what to do about them. `offline` means the connection to your server
 is lost: ShadowLink keeps trying, and nothing is shared until it is back.
+`attachments failing` means an attachment keeps failing to transfer; hover for which
+one and why.
 
 ---
 

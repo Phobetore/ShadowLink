@@ -64,13 +64,14 @@ import {
   BLOB_PUBLISH_CONCURRENCY,
   PUBLISH_BACKOFF_MS,
   PUBLISH_CONCURRENCY,
+  UPLOAD_FAILURES_BEFORE_NOTICE,
 } from '../tree/constants.ts';
 import {
   fold, formatBlobRef, hashOf, hashOfBytes, isLive, parseBlobRef,
 } from '../tree/paths.ts';
 import type { TreeDoc } from '../tree/TreeDoc.ts';
 import type { NodeFields } from '../tree/types.ts';
-import { BlobQuotaExceeded, BlobTooLarge, type BlobPort } from './BlobPort.ts';
+import { BlobQuotaExceeded, BlobTooLarge, blobFailureReason, type BlobPort } from './BlobPort.ts';
 import type { DeviceState, PublishEntry } from './DeviceState.ts';
 import type { DocHandle, DocPort } from './DocPort.ts';
 import { publishVerdict } from './FetchPolicy.ts';
@@ -227,6 +228,9 @@ export class PublishQueue {
    * over-limit upload comes back as a 413 refusal, which is a backoff.
    */
   private serverMaxBytes: number | null = null;
+
+  /** Whether the user has been told about the uploads that are failing right now. */
+  private uploadFailureAnnounced = false;
 
   constructor(deps: PublishQueueDeps) {
     this.deps = deps;
@@ -457,6 +461,32 @@ export class PublishQueue {
     return out.sort(compare);
   }
 
+  /**
+   * What to tell the user about attachments that keep failing to upload, or null.
+   * A failure from an earlier session does not count, because its reason is gone.
+   */
+  uploadFailure(): string | null {
+    const failing = Object.entries(this.deps.state.data.publish)
+      .filter(([id, entry]) => entry.state === 'pending'
+        && entry.attempts >= UPLOAD_FAILURES_BEFORE_NOTICE
+        && this.errors.has(id)
+        && !this.parkedNodes.has(id) && !this.blockedNodes.has(id)
+        && this.deps.tree.get(id)?.k === 'b')
+      .map(([id]) => id)
+      .sort(compare);
+    if (failing.length === 0) return null;
+    const others = failing.length > 1 ? ` and ${failing.length - 1} more` : '';
+    return `"${this.deps.tree.get(failing[0])?.n}"${others} could not be uploaded: `
+      + `${blobFailureReason(this.errors.get(failing[0]))}. Still trying.`;
+  }
+
+  /** The server is back, so what failed while it was gone need not wait out its rung. */
+  retryNow(): void {
+    for (const entry of Object.values(this.deps.state.data.publish)) {
+      if (entry.state === 'pending') entry.nextAt = 0;
+    }
+  }
+
   /** The most recent error recorded for `nodeId`, for a diagnostics panel. */
   lastError(nodeId: string): unknown {
     return this.errors.get(nodeId);
@@ -538,6 +568,10 @@ export class PublishQueue {
       ...lane(notes, this.concurrency),
       ...lane(attachments, this.blobConcurrency),
     ]);
+
+    const failure = this.uploadFailure();
+    if (failure !== null && !this.uploadFailureAnnounced) this.deps.notice?.(`ShadowLink: ${failure}`);
+    this.uploadFailureAnnounced = failure !== null;
 
     // The ladder is only useful if it survives a restart, so it is written out at
     // the end of every drain rather than left to the debounce.

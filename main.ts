@@ -884,6 +884,7 @@ class SyncRuntime {
       paused: this.bootstrap.readOnlyReason ?? this.reconciler.readOnlyReason,
       ready: this.bootstrap.phase === 'ready',
       offline: linkOffline(this.linkDownSince, now),
+      attachmentFailure: this.queue.uploadFailure(),
       busy: this.reconciler.reconciling || this.reconcileRunning
         || this.reconcileTimer !== null,
       pending: this.queue.pendingCount(),
@@ -1113,6 +1114,9 @@ class SyncRuntime {
       } catch (err) {
         console.error('[ShadowLink] reconnect failed', err);
       }
+      if (this.bootstrap.phase !== 'ready') return;
+      this.queue.retryNow();
+      this.scheduleReconcile('retry');
     });
   }
 

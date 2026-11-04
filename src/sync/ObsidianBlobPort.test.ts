@@ -38,6 +38,7 @@ import {
   BlobTooLarge,
   BlobTransport,
   BlobUnavailable,
+  blobFailureReason,
 } from './BlobPort.ts';
 import { ObsidianBlobPort } from './ObsidianBlobPort.ts';
 import type { BlobRequest } from './ObsidianBlobPort.ts';
@@ -358,6 +359,7 @@ test('has answers false ONLY for a definite 404, and throws for anything else', 
   await withPort({ serverKey: 'sk_wrong' }, async ({ port }) => {
     await assert.rejects(port.has(ABSENT), (err: unknown) => {
       assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
+      assert.equal(blobFailureReason(err), 'the server refused the key');
       return true;
     });
   });
@@ -373,6 +375,7 @@ test('a dead server throws from has and returns null from get — never false, n
 
   await assert.rejects(port.has(ABSENT), (err: unknown) => {
     assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
+    assert.equal(blobFailureReason(err), 'the server could not be reached');
     return true;
   });
   // MATCHED, like every sibling above. A bare `assert.rejects` here is satisfied by

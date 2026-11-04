@@ -80,6 +80,8 @@ export interface BarState {
   ready: boolean;
   /** See `linkOffline`. */
   offline: boolean;
+  /** The sentence for attachments that keep failing to transfer, or null. */
+  attachmentFailure: string | null;
   /** A reconcile pass is running or scheduled. */
   busy: boolean;
   /** Entries the queue will act on by itself. NEVER the parked ones. */
@@ -308,12 +310,13 @@ export function compatibilityLine(state: BarCompatibility): string | null {
 /**
  * What the status bar should say right now.
  *
- * Six states in order, and the order is the design: a transport that is
+ * Seven states in order, and the order is the design: a transport that is
  * measurably delivering nothing says the specific thing first; a share that has
  * stopped writing says so next; one that has not joined yet is not "synced"; a lost
- * connection is said ahead of any work it is holding up; work owed is named as a
- * count; and only then does §7.3's wording get a say. The compatibility line is
- * appended to whichever of the six wins, because it is true of all of them.
+ * connection and attachments that keep failing are said ahead of any work they are
+ * holding up; work owed is named as a count; and only then does §7.3's wording get a
+ * say. The compatibility line is appended to whichever of the seven wins, because
+ * it is true of all of them.
  *
  * ⚠ `routeUnserved` OUTRANKS `paused`, and that is not a cosmetic ordering. In
  * that state the pause reads "ShadowLink could not reach the workspace", which is
@@ -371,6 +374,9 @@ function barState(state: BarState): StatusLine {
         ? `${OFFLINE_LINE}\n${state.pending} file(s) waiting to upload`
         : OFFLINE_LINE,
     };
+  }
+  if (state.attachmentFailure !== null) {
+    return { text: 'ShadowLink: attachments failing', tooltip: state.attachmentFailure };
   }
   if (state.busy || state.pending > 0) {
     return {

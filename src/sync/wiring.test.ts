@@ -685,6 +685,12 @@ test('the bar reads the transport carrying the tree, whichever one that is', () 
   assert.ok(status.includes('offline: linkOffline('));
 });
 
+test('a reconnect retries what failed while the server was gone', () => {
+  const reconnect = block('\n  private onReconnect(): void {', 'main.ts no longer has onReconnect');
+  assert.ok(reconnect.includes('this.queue.retryNow()'));
+  assert.ok(reconnect.includes("this.scheduleReconcile('retry')"));
+});
+
 test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
 });

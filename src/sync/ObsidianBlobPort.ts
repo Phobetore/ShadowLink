@@ -30,6 +30,7 @@ import {
   BlobTooLarge,
   BlobTransport,
   BlobUnavailable,
+  BlobUnreachable,
 } from './BlobPort.ts';
 import type { BlobLimits, BlobPort, BlobPresence } from './BlobPort.ts';
 
@@ -395,7 +396,7 @@ export class ObsidianBlobPort implements BlobPort {
       const named = Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), v]);
       return { status: res.status, headers: Object.fromEntries(named), body: res.arrayBuffer };
     } catch (err) {
-      throw this.record(new BlobTransport(`${method} ${url} failed: ${String(err)}`));
+      throw this.record(new BlobUnreachable(`${method} ${url} failed: ${String(err)}`));
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
@@ -457,6 +458,6 @@ function errorFor(res: BlobResponse, context: string): Error {
       return new BlobBusy(`${context}: the server is at its transfer cap`, retryAfter);
     }
     case 507: return new BlobQuotaExceeded(`${context}: the store is full`);
-    default: return new BlobTransport(`${context}: HTTP ${res.status}`);
+    default: return new BlobTransport(`${context}: HTTP ${res.status}`, res.status);
   }
 }
