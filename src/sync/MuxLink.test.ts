@@ -1837,3 +1837,28 @@ test('a refused room tries again on the next socket, and is not reported again',
   assert.equal(big.send(new Uint8Array(100)), false);
   assert.deepEqual(reports, ['n_big'], 'the same room was reported on every socket');
 });
+
+test('a 1009 close does not reset the ladder, and an ordinary close after it does', () => {
+  const { link, mux, timers, fire } = makeLink();
+  link.subscribe('n_big', collector());
+  link.connect();
+
+  // A server with a smaller limit than this client's: every socket opens, and
+  // every one is closed with 1009 for the frame the room sends again on it.
+  const rungs: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    mux.sockets[mux.sockets.length - 1].serverClose(1009);
+    const armed = timers.filter((t) => t !== undefined);
+    rungs.push(armed[armed.length - 1].ms);
+    fire();
+    assert.equal(link.connected, true);
+  }
+  const top = MUX_RECONNECT_BACKOFF_MS[MUX_RECONNECT_BACKOFF_MS.length - 1];
+  assert.deepEqual(rungs, [...MUX_RECONNECT_BACKOFF_MS, top, top],
+    'a socket closed with 1009 put the ladder back on its first rung');
+
+  mux.sockets[mux.sockets.length - 1].serverClose(1006);
+  const armed = timers.filter((t) => t !== undefined);
+  assert.equal(armed[armed.length - 1].ms, MUX_RECONNECT_BACKOFF_MS[0],
+    'an ordinary close no longer starts the ladder again');
+});

@@ -55,6 +55,9 @@ export const MUX_DOC_ID = '_mux';
 /** `WebSocket.OPEN`, spelled out so this module needs no DOM constant at runtime. */
 const WS_OPEN = 1;
 
+/** The close code a server sends for a message over its size limit. */
+const CLOSE_TOO_BIG = 1009;
+
 /**
  * The leave, as bytes: a frame with NO payload.
  *
@@ -1003,7 +1006,7 @@ export class MuxLink {
 
     socket.onopen = (): void => { this.onOpen(socket); };
     socket.onmessage = (event): void => { this.onMessage(socket, event); };
-    socket.onclose = (): void => { this.onClose(socket); };
+    socket.onclose = (event): void => { this.onClose(socket, event); };
     socket.onerror = (): void => {
       // `ws` and the browser both follow an error with a close, so there is
       // nothing to do here that `onClose` does not already do — and doing it
@@ -1017,7 +1020,6 @@ export class MuxLink {
 
   private onOpen(socket: MuxSocket): void {
     if (socket !== this.socket) return;
-    this.attempt = 0;
     // ⚠ BOTH COUNTS, and the second is what keeps the patience ladder from
     // outliving the trouble that raised it. A session that connects once is back
     // at the first rung, so a slow start never becomes a widened deadline carried
@@ -1129,7 +1131,7 @@ export class MuxLink {
     }
   }
 
-  private onClose(socket: MuxSocket): void {
+  private onClose(socket: MuxSocket, event?: unknown): void {
     if (socket !== this.socket) return;
     const hadOpened = this.socketOpened;
     this.socket = null;
@@ -1147,6 +1149,10 @@ export class MuxLink {
     // lands here — `armConnectTimeout` unhooks this handler through `dropSocket`
     // before it closes, precisely so the two cannot be confused.
     if (!hadOpened) this.noteFailedDial('refused');
+    // The ladder starts again after a socket that worked. One the server closed
+    // with 1009 did not: a room sends the same frame again on the next one.
+    const code = (event as { code?: unknown } | undefined)?.code;
+    if (hadOpened && code !== CLOSE_TOO_BIG) this.attempt = 0;
     // Rooms first, status second — the mirror of `onOpen`, so an observer that
     // reads a room from the status transition sees a room that already knows.
     for (const handler of [...this.rooms.values()]) {
@@ -1197,9 +1203,9 @@ export class MuxLink {
   /**
    * ONE ladder for the whole link (spec §2), jittered.
    *
-   * The rung is chosen by how many attempts have failed since the last open, and
-   * the jitter is what stops a share's worth of devices coming back from a
-   * network outage in lockstep on every rung.
+   * The rung is chosen by how many attempts have failed since a socket last
+   * worked, and the jitter is what stops a share's worth of devices coming back
+   * from a network outage in lockstep on every rung.
    */
   private scheduleRetry(): void {
     // ⚠ No "a retry is already armed" clause here, and its absence is deliberate.
