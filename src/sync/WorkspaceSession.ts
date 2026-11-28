@@ -71,10 +71,10 @@
 
 import * as Y from 'yjs';
 import { yCollab } from 'y-codemirror.next';
-import { history, historyField } from '@codemirror/commands';
-import { Compartment, EditorState, Transaction } from '@codemirror/state';
+import { history, historyField, redo } from '@codemirror/commands';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
+import { EditorView } from '@codemirror/view';
 
 import {
   EDITOR_POLL_MS, EDITOR_WAIT_MS, NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR,
@@ -1687,6 +1687,15 @@ export class CodeMirrorBinding implements EditorBinding {
       effects: this.compartment.reconfigure([
         yCollab(text, awareness, { undoManager: false }),
         historyField.init(() => EditorState.create({ extensions: history() }).field(historyField)),
+        // Obsidian's Edit > Redo sends Mod-Shift with a lowercase `z`, which its keymap reads as
+        // Mod-z: an undo whenever there is one left.
+        Prec.high(EditorView.domEventHandlers({
+          keydown: (event, editor) => {
+            if (event.key !== 'z' || !event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
+            redo(editor);
+            return true;
+          },
+        })),
         // y-sync dispatches a peer's edit once the `Y.Text` holds it, and a local edit before. A
         // `set` edit is Obsidian copying another pane of this note into this one: it is that
         // pane's to undo.
