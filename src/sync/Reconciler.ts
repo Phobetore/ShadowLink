@@ -1514,6 +1514,11 @@ export class Reconciler {
     return bytes;
   }
 
+  /** Make every download that is backing off due at the next pass, its count kept. */
+  retryFetchesNow(): void {
+    for (const entry of this.fetchBackoff.values()) entry.nextAt = 0;
+  }
+
   /**
    * Did the fetch fail because the store has DEFINITELY answered that it does not
    * hold those bytes (§6.5)?

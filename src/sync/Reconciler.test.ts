@@ -2743,6 +2743,30 @@ test('a download held by the ladder heals on its own once the rung comes due', a
   assert.equal(h.reconciler.fetchFailure, null);
 });
 
+test('retryFetchesNow makes a held download due at once, and keeps its count', async () => {
+  const clock = { now: NOW };
+  const h = makeHarness({ now: () => clock.now });
+  h.vault.seed(SHARE, 'd');
+  const bytes = png(5, 64);
+  h.nodes.set(nid('A'), await publishedBlob(h.blobs, '', 'a.png', bytes));
+  for (let i = 0; i < 5; i++) h.blobs.failNext('get', new BlobTransport('get: HTTP 500', 500));
+  for (let i = 0; i < 4; i++) {
+    clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await h.reconciler.reconcile('retry');
+  }
+  const gets = h.blobs.callsTo('get').length;
+
+  h.reconciler.retryFetchesNow();
+  await h.reconciler.reconcile('retry');
+  assert.equal(h.blobs.callsTo('get').length, gets + 1, 'asked at once');
+  await h.reconciler.reconcile('retry');
+  assert.equal(h.blobs.callsTo('get').length, gets + 1, 'and back on its top rung after');
+
+  h.reconciler.retryFetchesNow();
+  await h.reconciler.reconcile('retry');
+  assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
+});
+
 test('a download the ladder holds back is never reported as gone from the store', async () => {
   const clock = { now: NOW };
   const h = makeHarness({ now: () => clock.now });

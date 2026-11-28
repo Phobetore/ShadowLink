@@ -111,6 +111,9 @@ const STATUS_POLL_MS = 1_000;
  */
 const PUBLISH_RETRY_MS = 30_000;
 
+/** A share field saves on every keystroke; the retry it asks for waits for the typing to stop. */
+const SETTINGS_RETRY_DEBOUNCE_MS = 2_000;
+
 /**
  * Spec §7.4's `memoryCapBytes`, the platform half of it.
  *
@@ -672,6 +675,9 @@ class SyncRuntime {
       // A failed bootstrap must still let a reconnect retry (I15).
       this.booted = true;
     }
+    // A load is a moment the cause may have been fixed: the rungs persisted by the
+    // last session are not waited out.
+    this.retryNow();
     await this.writeSnapshot();
 
     // A note that was already open when the plugin loaded never fires
@@ -979,6 +985,8 @@ class SyncRuntime {
     }
     for (const id of ids) this.state.data.fetchApproved[id] = true;
     await this.state.flush();
+    // Asked for by a person, so not held back by a rung an earlier failure charged.
+    this.reconciler.retryFetchesNow();
     await this.reconciler.reconcile('sync');
 
     // Report against what is STILL deferred rather than against what was asked
@@ -1122,12 +1130,18 @@ class SyncRuntime {
       } catch (err) {
         console.error('[ShadowLink] reconnect failed', err);
       }
-      if (this.bootstrap.phase !== 'ready') return;
-      this.queue.retryNow();
-      if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
-        this.scheduleReconcile('retry');
-      }
+      this.retryNow();
     });
+  }
+
+  /** Every upload and download that is backing off is due now, and a pass is asked for. */
+  retryNow(): void {
+    if (this.disposed || this.bootstrap.phase !== 'ready') return;
+    this.queue.retryNow();
+    this.reconciler.retryFetchesNow();
+    if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
+      this.scheduleReconcile('retry');
+    }
   }
 
   // ---------------------------------------------------------- §2.6
@@ -1216,6 +1230,7 @@ export default class ShadowLinkPlugin extends Plugin {
   private runtime: SyncRuntime | null = null;
   private statusEl: HTMLElement | null = null;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
+  private settingsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -1285,6 +1300,10 @@ export default class ShadowLinkPlugin extends Plugin {
       clearInterval(this.statusTimer);
       this.statusTimer = null;
     }
+    if (this.settingsRetryTimer !== null) {
+      clearTimeout(this.settingsRetryTimer);
+      this.settingsRetryTimer = null;
+    }
     const runtime = this.runtime;
     this.runtime = null;
     if (runtime !== null) await runtime.dispose();
@@ -1304,6 +1323,19 @@ export default class ShadowLinkPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * The server URL, the key or the workspace was saved: whoever changed it may
+   * have fixed what uploads and downloads were failing on, so nothing waits out
+   * its rung once the typing stops.
+   */
+  shareSettingSaved(): void {
+    if (this.settingsRetryTimer !== null) clearTimeout(this.settingsRetryTimer);
+    this.settingsRetryTimer = setTimeout(() => {
+      this.settingsRetryTimer = null;
+      this.runtime?.retryNow();
+    }, SETTINGS_RETRY_DEBOUNCE_MS);
   }
 
   /** True once the share is fully configured; the settings tab reads it. */
