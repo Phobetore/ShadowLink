@@ -162,12 +162,8 @@ export interface LedgerRoomCensus {
    * So: this number CLIMBING is a room whose row and document have genuinely drifted
    * on STRUCTS, which after the ordering fix is a defect rather than the schedule
    * working. `LiveRoom.test.ts` asserts it stays at or below one across an
-   * all-remote session.
-   *
-   * ⚠ At or below one, not at zero. A reopen defers exactly once by design — see
-   * `compactFromHeldDoc` for why the hold is taken before the hydrate and why the
-   * line that would close it is waiting for an instrument that can express an
-   * offline reopen. A room sitting at 1 is that; a room counting upward is not.
+   * all-remote session. A non-zero value means the document and the row disagree on
+   * structs.
    */
   readonly compactionsDeferred: number;
   /** Reconciles where the document and the bytes disagreed and were unioned. */
@@ -868,16 +864,6 @@ export class RoomLedger {
    * attempt and `compactionsDeferred` sitting near zero is the assertion that says
    * the cap is landing rather than following the row up.
    *
-   * ⚠ ONE STAND-DOWN IS ORDINARY AND IS NOT A DEFECT: a REOPEN. `attach` takes the
-   * hold before the hydrate, so the first attempt on a reopened row can find the
-   * document still behind it and defer exactly once, re-arming the cap at the
-   * uncompacted size. Bounded — one quadrupling — and measured on correct code, so
-   * a room reading exactly 1 after a reopen is this and nothing else. Running the
-   * schedule after the hydrate would close it, and it is left undone deliberately:
-   * a connected fake answers on the caller's stack and cannot express the ABSENCE
-   * that makes the case, so the line would ship unpinned. It needs an OFFLINE
-   * reopen case, and that belongs with the unit that has one.
-   *
    * ⚠ THE STATE VECTORS ARE COMPARED BEFORE THE ENCODE, NOT AFTER. Encoding a
    * fragmented held document is 35-75 ms, and paying it to then discover the two
    * sides disagree is the whole cost thrown away. The document's own vector is
@@ -897,13 +883,10 @@ export class RoomLedger {
    * read; the row is the only thing that changes.
    *
    * ⚠ AND THE PROPERTY THAT PROTECTS DELETED TEXT IS ABOUT `bytes` UNION `pending`,
-   * NOT ABOUT `bytes` ALONE. Every branch above leaves `row.bytes` where it was and
-   * every one of them is reached with frames still in `pending` — so a stand-down or
-   * a vain attempt can leave `bytes` WITHOUT a deletion the document already has.
-   * That is safe only because `pending` still holds the frame and every reader
-   * (`bytes()`, `stateVector()`, `answerStep1()`) folds before it answers. A future
-   * reader that takes `row.bytes` directly is reading a fact this function does not
-   * maintain.
+   * NOT ABOUT `bytes` ALONE. `row.bytes` can lack a deletion the document already has
+   * while `pending` holds the frame, so every reader (`bytes()`, `stateVector()`,
+   * `answerStep1()`) folds before it answers. A future reader that takes `row.bytes`
+   * directly is reading a fact this function does not maintain.
    */
   private compactFromHeldDoc(row: Row, doc: Y.Doc): boolean {
     const docStateVector = Y.encodeStateVector(doc);

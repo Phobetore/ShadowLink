@@ -20,6 +20,7 @@ import { startServer } from './server.mjs';
 import { Client, settleAll, SHARE_ROOT } from './client.mjs';
 import { DocLink, sleep } from './net.mjs';
 import { registerBlobCases } from './blobs.mjs';
+import { registerLimitCases } from './limits.mjs';
 import { registerMuxTreeCases } from './muxtree.mjs';
 import { registerRoomCases } from './rooms.mjs';
 import { MuxClient, syncPayload, updateFor, SYNC, EMPTY_SV, until } from './mux.mjs';
@@ -1146,6 +1147,7 @@ async function main() {
   // ACCEPTS the mux upgrade, so "an old server keeps its note sync" can only be
   // asked of that server's own bytes.
   const rooms = registerRoomCases(() => server, LEGACY_PORT + 40);
+  registerLimitCases(LEGACY_PORT + 50);
 
   console.log('ShadowLink — structural end-to-end (P1 spec §10 Group C, P2 spec §11 Group C)\n');
   let summary = { failed: 1, passed: 0, skipped: 0 };

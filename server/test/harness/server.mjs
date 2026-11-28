@@ -39,13 +39,13 @@ function health(port) {
  * that GENUINELY lacks the endpoint rather than against a flag. Everything else
  * gets the shipped entry point, which is the whole point of this harness.
  */
-export async function startServer({ port, dir = null, env = {}, entry = null }) {
+export async function startServer({ port, dir = null, env = {}, entry = null, stdio = 'ignore' }) {
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'sl-e2es-'));
   const main = entry ?? join(REPO_ROOT, 'server', 'index.js');
   const proc = spawn(process.execPath, [main], {
     cwd: REPO_ROOT,
     env: { ...process.env, ...env, PORT: String(port), PERSISTENCE_DIR: dataDir },
-    stdio: 'ignore',
+    stdio,
   });
   proc.on('error', () => { /* surfaced by the health poll below */ });
 

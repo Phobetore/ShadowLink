@@ -691,7 +691,10 @@ test('one connection cannot take more than its share of the workspace', async ()
     assert.equal(secondRes.headers['retry-after'], '2');
 
     unblock();
-    await new Promise((r) => { setTimeout(r, 50); });
+    const deadline = Date.now() + 10_000;
+    while (parkedRes.code === null && Date.now() < deadline) {
+      await new Promise((r) => { setTimeout(r, 10); });
+    }
     assert.equal(parkedRes.code, 201, 'and the first one still completes');
   });
 });

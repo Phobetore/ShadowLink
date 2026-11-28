@@ -359,8 +359,7 @@ test('over quota is 507, and the partials in incoming/ count towards it', async 
     assert.equal(store.usage(WS).bytes, 6000);
 
     // A partial that is invisible to the quota is how the volume fills up while
-    // usage.json still reports room, after which DocHub._writeSnapshot starts
-    // failing into lastPersistError where nothing surfaces it.
+    // usage.json still reports room, after which DocHub._writeSnapshot starts failing.
     const partial = bytes(3000, 11);
     const partialHash = sha256(partial);
     await store.appendChunk(WS, partialHash, {

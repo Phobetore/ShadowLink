@@ -5,8 +5,9 @@ import { WebSocketServer } from 'ws';
 import { loadConfig } from './config.js';
 import { Auth } from './auth.js';
 import { DocHub } from './DocHub.js';
+import { watchSnapshots } from './snapshotHealth.js';
 import { authorizeUpgrade } from './upgradeAuth.js';
-import { attachMux, MUX_DOC_ID } from './mux.js';
+import { attachMux, MAX_FRAME_BYTES, MUX_DOC_ID } from './mux.js';
 import { BlobStore } from './blobStore.js';
 import { createBlobRoutes } from './blobRoutes.js';
 
@@ -24,6 +25,7 @@ console.log(`  Creds file: ${config.persistenceDir}/SHADOWLINK_ADMIN_CREDS.txt`)
 console.log('========================================\n');
 
 const docHub = new DocHub(config.persistenceDir);
+const snapshots = watchSnapshots(docHub);
 
 // The content-addressed attachment store (spec §6). It shares this process and
 // this port with the relay, and nothing else: `DocHub` gains no new callers.
@@ -42,13 +44,14 @@ const blobRoutes = createBlobRoutes({
 
 const httpServer = createServer((req, res) => {
   if (req.url === '/health') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"ok"}');
+    const { status, body } = snapshots.health();
+    res.writeHead(status, { 'content-type': 'application/json' }).end(body);
   } else if (!blobRoutes.handle(req, res)) {
     res.writeHead(404).end();
   }
 });
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
 
 httpServer.on('upgrade', (req, socket, head) => {
   const result = authorizeUpgrade(req.url, (key) => auth.validateServerKey(key));

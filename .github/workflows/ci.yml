@@ -25,6 +25,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Audit what the server ships
+        run: npm audit --omit=dev --audit-level=high
+
       # P3 spec §4: the mux endpoint was measured against an UNMODIFIED DocHub,
       # and slice 1 ships on that claim. Three questions, because each one sees
       # something the others cannot: the file's own bytes against a pinned git
