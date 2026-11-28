@@ -34,6 +34,7 @@ import {
   MUX_CONNECT_TIMEOUT_MS,
   MUX_DIAL_PATIENCE,
   MUX_IDLE_TIMEOUT_MS,
+  MUX_MAX_FRAME_BYTES,
   MUX_RECONNECT_BACKOFF_MS,
   MUX_RECONNECT_JITTER,
   MUX_UNREACHABLE_DIALS,
@@ -197,6 +198,8 @@ export interface MuxLinkConfig {
    */
   connectTimeoutMs?: number;
   unreachableDials?: number;
+  /** Defaults to the server's limit. */
+  maxFrameBytes?: number;
   now?: () => number;
   random?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -284,6 +287,7 @@ export class MuxLink {
   /** The FIRST rung of the dial-patience ladder. Nothing may raise it. */
   private readonly connectTimeoutMs: number;
   private readonly unreachableDials: number;
+  private readonly maxFrameBytes: number;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -309,6 +313,12 @@ export class MuxLink {
   private readonly unsupportedHandlers = new Set<(reason: MuxUnsupportedReason) => void>();
   private readonly unreachableHandlers = new Set<(evidence: MuxRouteEvidence) => void>();
   private readonly servedHandlers = new Set<() => void>();
+  private readonly tooLargeHandlers = new Set<(room: string, bytes: number) => void>();
+
+  /** Rooms this socket refuses frames for, with the size of the one over the limit. */
+  private readonly tooLarge = new Map<string, number>();
+  /** Rooms already reported through `onFrameTooLarge`, for the life of the link. */
+  private readonly tooLargeReported = new Set<string>();
 
   private attempt = 0;
   private retryHandle: unknown = null;
@@ -462,6 +472,8 @@ export class MuxLink {
     handlerThrew: 0,
     /** Sends made while the link was down. */
     droppedOutbound: 0,
+    /** Frames not sent because their room has a frame over the server's limit. */
+    framesTooLarge: 0,
     /**
      * Rooms this link told the server it was leaving.
      *
@@ -498,6 +510,7 @@ export class MuxLink {
     this.idleTimeoutMs = config.idleTimeoutMs ?? MUX_IDLE_TIMEOUT_MS;
     this.connectTimeoutMs = config.connectTimeoutMs ?? MUX_CONNECT_TIMEOUT_MS;
     this.unreachableDials = config.unreachableDials ?? MUX_UNREACHABLE_DIALS;
+    this.maxFrameBytes = config.maxFrameBytes ?? MUX_MAX_FRAME_BYTES;
     this.now = config.now ?? Date.now;
     this.random = config.random ?? Math.random;
     this.setTimer = config.setTimer
@@ -655,6 +668,11 @@ export class MuxLink {
     return [...this.rooms.keys()].sort();
   }
 
+  /** Rooms whose frames this socket refuses, and the size of the frame over the limit. */
+  get roomsTooLarge(): ReadonlyMap<string, number> {
+    return this.tooLarge;
+  }
+
   // ---------------------------------------------------------- subscription
 
   /**
@@ -685,6 +703,8 @@ export class MuxLink {
         // clause rather than beside it.
         if (this.rooms.get(room) !== handler) return;
         this.rooms.delete(room);
+        // Before the leave, which a refused room still owes the server.
+        this.tooLarge.delete(room);
         this.leave(room);
       },
     };
@@ -693,14 +713,30 @@ export class MuxLink {
     return subscription;
   }
 
-  /** Write one payload into `room`. False when the link is down or the send threw. */
+  /**
+   * Write one payload into `room`. False when the link is down, the send threw, or
+   * the room has a frame over the server's limit.
+   *
+   * ⚠ A frame over the limit is not sent, because the server would close the whole
+   * socket with 1009 and the room would send it again on the next one. Every later
+   * frame for that room is refused on this socket too: a flush's SyncStep1 answered
+   * behind the missing frame would confirm bytes the server never received.
+   */
   send(room: string, payload: Uint8Array): boolean {
     const socket = this.socket;
     if (socket === null || socket.readyState !== WS_OPEN) {
       this.stats.droppedOutbound += 1;
       return false;
     }
+    if (this.tooLarge.has(room)) {
+      this.stats.framesTooLarge += 1;
+      return false;
+    }
     const frame = encodeMuxFrame(room, payload);
+    if (frame.byteLength > this.maxFrameBytes) {
+      this.refuseTooLarge(room, frame.byteLength);
+      return false;
+    }
     try {
       socket.send(frame);
     } catch {
@@ -732,6 +768,20 @@ export class MuxLink {
   private leave(room: string): void {
     if (!this.connected) return;
     if (this.send(room, EMPTY_PAYLOAD)) this.stats.leavesSent += 1;
+  }
+
+  private refuseTooLarge(room: string, bytes: number): void {
+    this.stats.framesTooLarge += 1;
+    this.tooLarge.set(room, bytes);
+    if (this.tooLargeReported.has(room)) return;
+    this.tooLargeReported.add(room);
+    for (const handler of [...this.tooLargeHandlers]) {
+      try {
+        handler(room, bytes);
+      } catch {
+        /* an observer may not break the link */
+      }
+    }
   }
 
   // ---------------------------------------------------------- observers
@@ -806,6 +856,15 @@ export class MuxLink {
     }
     this.servedHandlers.add(handler);
     return () => { this.servedHandlers.delete(handler); };
+  }
+
+  /**
+   * A frame for `room` was over the server's limit and was not sent. Fires once per
+   * room for the life of the link; `roomsTooLarge` says which rooms are refused now.
+   */
+  onFrameTooLarge(handler: (room: string, bytes: number) => void): () => void {
+    this.tooLargeHandlers.add(handler);
+    return () => { this.tooLargeHandlers.delete(handler); };
   }
 
   // ---------------------------------------------------------- lifecycle
@@ -886,6 +945,7 @@ export class MuxLink {
     this.unsupportedHandlers.clear();
     this.unreachableHandlers.clear();
     this.servedHandlers.clear();
+    this.tooLargeHandlers.clear();
   }
 
   /**
@@ -976,6 +1036,9 @@ export class MuxLink {
     // site that factor is exactly 1 and can be nothing else. The two bounds are
     // separate by construction and not merely by convention.
     this.armIdleWatch();
+    // A refused room tries again on a new socket: one that has shrunk goes through,
+    // one that has not is refused by its first frame.
+    this.tooLarge.clear();
     // Every subscribed room re-handshakes, in subscription order. I24: the room
     // asks from the state vector of the bytes it holds, and nothing is marked
     // synced on a handshake that did not complete.
