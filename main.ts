@@ -454,6 +454,7 @@ class SyncRuntime {
       openNodeId: this.session.openNodeId,
       displayName: plugin.settings.displayName,
       notice: (msg) => { new Notice(msg); },
+      online: () => this.treeLink.connected,
       // §7.4: the platform test lives HERE and reaches the engine as a plain
       // number, so nothing under src/sync has to know what Obsidian is running on.
       memoryCapBytes: () => blobMemoryCap(),

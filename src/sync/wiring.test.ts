@@ -712,6 +712,11 @@ test('the blob port is wired to requestUrl, the one transport CORS does not appl
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
 });
 
+test('the publish queue reads whether the tree link is up from the link itself', () => {
+  const queue = block('\n    this.queue = new PublishQueue({', 'main.ts no longer builds the queue');
+  assert.ok(queue.includes('online: () => this.treeLink.connected,'));
+});
+
 // §6.2's other handoff. `publishOne` defers on a node the session holds open,
 // and both ends of that deferral have to be told when it lifts: the session
 // publishes a note it holds (so the entry must be closed), and a note that

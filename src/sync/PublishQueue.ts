@@ -127,6 +127,12 @@ export interface PublishQueueDeps {
   /** Told once when a file is too large to share (§3.2). */
   notice?: (msg: string) => void;
   /**
+   * Whether the tree's connection is up. No attachment is sent while it is down,
+   * and nothing is announced: the reconnect makes the queue due again. Absent
+   * means always up.
+   */
+  online?: () => boolean;
+  /**
    * The largest attachment this device will hold in memory (§7.4). Injected as a
    * plain number so the engine never has to ask Obsidian what platform it is on.
    */
@@ -573,10 +579,12 @@ export class PublishQueue {
     ]);
 
     const failure = this.uploadFailure();
-    if (failure !== null && !this.uploadFailureAnnounced) {
+    if (failure === null) {
+      this.uploadFailureAnnounced = false;
+    } else if (!this.uploadFailureAnnounced && this.deps.online?.() !== false) {
       this.deps.notice?.(`ShadowLink: ${failure}`);
+      this.uploadFailureAnnounced = true;
     }
-    this.uploadFailureAnnounced = failure !== null;
 
     // The ladder is only useful if it survives a restart, so it is written out at
     // the end of every drain rather than left to the debounce.
@@ -836,6 +844,9 @@ export class PublishQueue {
     const why = this.blockOf(id, f);
     if (why !== null) { this.block(id, why); return; }
     this.unblock(id);
+    // Deferred, not failed: an attempt now could only fail and count towards a
+    // notice about an outage the bar already reports.
+    if (this.deps.online?.() === false) return;
 
     const path = data.materialized[id];
     if (path === undefined || path === '') {

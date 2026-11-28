@@ -1802,6 +1802,53 @@ test('several failing uploads are one sentence, and only attachments are in it',
   assert.equal(h.notices[0].includes('note.md'), false);
 });
 
+test('while the link is down an attachment is not sent, charged or announced', async () => {
+  const link = { up: false };
+  const h = makeHarness({ online: () => link.up });
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+
+  for (let i = 0; i < 6; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await h.queue.drain();
+  }
+  assert.equal(h.blobs.calls.length, 0, 'not one request');
+  assert.equal(h.state.data.publish[id].attempts, 0);
+  assert.equal(h.queue.pendingCount(), 1, 'still owed, and the bar still says so');
+  assert.equal(h.queue.uploadFailure(), null);
+  assert.deepEqual(h.notices, []);
+
+  link.up = true;
+  await h.queue.drain();
+  assert.equal(h.tree.get(id)!.s, 1, 'sent once the link is back');
+  assert.deepEqual(h.notices, []);
+});
+
+test('a failure that comes due while the link is down is announced once it is back', async () => {
+  const link = { up: true };
+  const h = makeHarness({ online: () => link.up });
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+  await failUpload(h, UPLOAD_FAILURES_BEFORE_NOTICE - 1);
+
+  // The third failure is the one the server's death causes, and the link drops with it.
+  h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+  h.blobs.failNext('has', new BlobUnreachable('ECONNREFUSED'));
+  const has = h.blobs.has.bind(h.blobs);
+  h.blobs.has = async (sha) => { link.up = false; return has(sha); };
+  await h.queue.drain();
+  h.blobs.has = has;
+  assert.equal(h.state.data.publish[id].attempts, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.deepEqual(h.notices, [], 'nothing said while the link is down');
+
+  link.up = true;
+  await failUpload(h, 1);
+  assert.equal(h.notices.length, 1, 'and the failure that outlives the outage is said once');
+  assert.match(h.notices[0], /the server refused the key/);
+  await failUpload(h, 2);
+  assert.equal(h.notices.length, 1);
+});
+
 test('a failure persisted by an earlier session is not reported without its reason', async () => {
   const h = makeHarness();
   const id = h.addBlob('diagram.png', png());
