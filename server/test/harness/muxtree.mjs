@@ -661,6 +661,8 @@ function barFor(link, {
   return statusLine({
     paused,
     ready,
+    offline: false,
+    attachmentFailure: null,
     busy: false,
     pending: 0,
     parked: [],
