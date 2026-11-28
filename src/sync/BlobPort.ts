@@ -94,4 +94,29 @@ export class BlobBusy extends Error {
 }
 
 /** Everything else: a socket, a proxy, a 500, a truncated response. */
-export class BlobTransport extends Error {}
+export class BlobTransport extends Error {
+  /** `status` is the HTTP answer, when an answer is what was wrong. */
+  constructor(message: string, readonly status: number | null = null) {
+    super(message);
+  }
+}
+
+/** No HTTP answer came back at all. */
+export class BlobUnreachable extends BlobTransport {}
+
+/** Why a transfer failed, as the end of a sentence the user reads. */
+export function blobFailureReason(err: unknown): string {
+  if (err instanceof BlobTooLarge) return 'it is over the server\'s limit';
+  if (err instanceof BlobQuotaExceeded) return 'the server has no room left';
+  if (err instanceof BlobDigestMismatch) return 'the server could not verify the bytes';
+  if (err instanceof BlobUnavailable) return 'the server does not hold it';
+  if (err instanceof BlobBusy) return 'the server is busy';
+  if (err instanceof BlobUnreachable) return 'the server could not be reached';
+  if (err instanceof BlobTransport) {
+    if (err.status === 401 || err.status === 403) return 'the server refused the key';
+    return err.status === null
+      ? 'the server sent an answer that makes no sense'
+      : `the server answered HTTP ${err.status}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}

@@ -30,6 +30,7 @@ import { Deletions } from '../../../src/sync/Deletions.ts';
 import { PublishQueue } from '../../../src/sync/PublishQueue.ts';
 import { Bootstrap } from '../../../src/sync/Bootstrap.ts';
 import { ObsidianBlobPort } from '../../../src/sync/ObsidianBlobPort.ts';
+import { nodeRequestUrl } from '../../../src/testing/request-url.mjs';
 import * as Y from 'yjs';
 import { DocLink, WsDocPort, sleep } from './net.mjs';
 
@@ -214,16 +215,16 @@ export class Client {
     });
 
     // The REAL blob port, against the REAL server's HTTP routes on the same port
-    // the relay rides. `fetchImpl` only counts what goes over it, so a test can
+    // the relay rides. `request` only counts what goes over it, so a test can
     // assert that publishing a conflicted copy uploads nothing.
     this.blobPatches = [];
     this.blobs = new ObsidianBlobPort({
       serverUrl: `http://127.0.0.1:${server.port}`,
       serverKey: server.serverKey,
       workspaceId: workspace,
-      fetchImpl: (input, init) => {
-        if ((init?.method ?? 'GET') === 'PATCH') this.blobPatches.push(String(input));
-        return fetch(input, init);
+      request: (param) => {
+        if (param.method === 'PATCH') this.blobPatches.push(param.url);
+        return nodeRequestUrl(param);
       },
     });
 

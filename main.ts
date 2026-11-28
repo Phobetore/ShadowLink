@@ -37,7 +37,9 @@
 //    cancelled first sync) survives until it is lifted. A latched one-shot event
 //    would show the first kind for ever.
 
-import { MarkdownView, Notice, Platform, Plugin, TFolder, normalizePath } from 'obsidian';
+import {
+  MarkdownView, Notice, Platform, Plugin, TFolder, normalizePath, requestUrl,
+} from 'obsidian';
 import type { TAbstractFile } from 'obsidian';
 import type { EditorView } from '@codemirror/view';
 
@@ -52,7 +54,9 @@ import {
   warnAttachmentFolder,
 } from './src/ui/modals';
 import { deferredEmbedProcessor, matchDeferred } from './src/ui/DeferredEmbeds';
-import { formatBytes, nothingToDownload, statusLine, syncedStatus } from './src/ui/format';
+import {
+  formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus,
+} from './src/ui/format';
 import { DEFAULT_SETTINGS, ShadowLinkSettings } from './src/types';
 
 import {
@@ -110,8 +114,8 @@ const PUBLISH_RETRY_MS = 30_000;
 /**
  * Spec §7.4's `memoryCapBytes`, the platform half of it.
  *
- * Obsidian's `createBinary` takes a whole `ArrayBuffer`, `fetch` buffers a whole
- * response and Web Crypto has no incremental digest, so every attachment this
+ * Obsidian's `createBinary` takes a whole `ArrayBuffer`, `requestUrl` buffers a
+ * whole response and Web Crypto has no incremental digest, so every attachment this
  * plugin touches is held whole in memory once. A phone cannot do that with a
  * 100 MB screen recording, so the cap is lower there — and it is applied to
  * uploads as well as downloads, because the file the user made ON the phone is
@@ -267,6 +271,7 @@ class SyncRuntime {
    */
   private readonly compatibilityChosen: boolean;
   private compatibilityFellBack = false;
+  private linkDownSince: number | null = null;
   readonly session: WorkspaceSession;
   readonly queue: PublishQueue;
   readonly watcher: VaultWatcher;
@@ -413,6 +418,7 @@ class SyncRuntime {
       serverUrl: share.serverUrl,
       serverKey: share.serverKey,
       workspaceId: share.workspaceId,
+      request: requestUrl,
     });
 
     this.session = new WorkspaceSession({
@@ -725,7 +731,10 @@ class SyncRuntime {
    * a tree derivation and a stat per attachment every 30 seconds for ever.
    */
   private async drainTick(): Promise<void> {
-    if (this.queue.pendingCount() > 0) { this.scheduleReconcile('retry'); return; }
+    if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
+      this.scheduleReconcile('retry');
+      return;
+    }
     if (await this.queue.repark()) this.scheduleReconcile('retry');
   }
 
@@ -876,9 +885,13 @@ class SyncRuntime {
    * will change until the plugin reloads.
    */
   status(): { text: string; tooltip: string } {
+    const now = Date.now();
+    this.linkDownSince = this.treeLink.connected ? null : this.linkDownSince ?? now;
     return statusLine({
       paused: this.bootstrap.readOnlyReason ?? this.reconciler.readOnlyReason,
       ready: this.bootstrap.phase === 'ready',
+      offline: linkOffline(this.linkDownSince, now),
+      attachmentFailure: this.queue.uploadFailure() ?? this.reconciler.fetchFailure,
       busy: this.reconciler.reconciling || this.reconcileRunning
         || this.reconcileTimer !== null,
       pending: this.queue.pendingCount(),
@@ -1107,6 +1120,11 @@ class SyncRuntime {
         await this.bootstrap.onReconnect();
       } catch (err) {
         console.error('[ShadowLink] reconnect failed', err);
+      }
+      if (this.bootstrap.phase !== 'ready') return;
+      this.queue.retryNow();
+      if (this.queue.pendingCount() > 0 || this.reconciler.fetchFailure !== null) {
+        this.scheduleReconcile('retry');
       }
     });
   }

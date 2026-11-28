@@ -78,6 +78,10 @@ export interface BarState {
   paused: string | null;
   /** Has the workspace been joined? */
   ready: boolean;
+  /** See `linkOffline`. */
+  offline: boolean;
+  /** The sentence for attachments that keep failing to transfer, or null. */
+  attachmentFailure: string | null;
   /** A reconcile pass is running or scheduled. */
   busy: boolean;
   /** Entries the queue will act on by itself. NEVER the parked ones. */
@@ -95,6 +99,17 @@ export interface BarState {
   /** Which connection is actually carrying the tree, and which one was asked for. */
   compatibility: BarCompatibility;
 }
+
+/** Longer than one reconnect, so a socket that is replaced at once never reaches the bar. */
+export const OFFLINE_AFTER_MS = 3_000;
+
+/** Has the link been down long enough to say so? `downSince` is null while it is up. */
+export function linkOffline(downSince: number | null, now: number): boolean {
+  return downSince !== null && now - downSince >= OFFLINE_AFTER_MS;
+}
+
+const OFFLINE_LINE = 'ShadowLink has lost the connection to your server and keeps trying to '
+  + 'reconnect. Nothing is being shared until it is back.';
 
 /**
  * The four things the multiplexed route's sentence is true of, all of them read
@@ -295,12 +310,13 @@ export function compatibilityLine(state: BarCompatibility): string | null {
 /**
  * What the status bar should say right now.
  *
- * Five states in order, and the order is the design: a transport that is
+ * Seven states in order, and the order is the design: a transport that is
  * measurably delivering nothing says the specific thing first; a share that has
- * stopped writing says so next; one that has not joined yet is not "synced"; work
- * owed is named as a count; and only then does §7.3's wording get a say. The
- * compatibility line is appended to whichever of the five wins, because it is
- * true of all of them.
+ * stopped writing says so next; one that has not joined yet is not "synced"; a lost
+ * connection and attachments that keep failing are said ahead of any work they are
+ * holding up; work owed is named as a count; and only then does the synced wording
+ * get a say. The compatibility line is appended to whichever of the seven wins,
+ * because it is true of all of them.
  *
  * ⚠ `routeUnserved` OUTRANKS `paused`, and that is not a cosmetic ordering. In
  * that state the pause reads "ShadowLink could not reach the workspace", which is
@@ -350,6 +366,17 @@ function barState(state: BarState): StatusLine {
   if (state.paused !== null) return { text: 'ShadowLink: paused', tooltip: state.paused };
   if (!state.ready) {
     return { text: 'ShadowLink: starting…', tooltip: 'ShadowLink is joining the workspace.' };
+  }
+  if (state.offline) {
+    return {
+      text: 'ShadowLink: offline',
+      tooltip: state.pending > 0
+        ? `${OFFLINE_LINE}\n${state.pending} file(s) waiting to upload`
+        : OFFLINE_LINE,
+    };
+  }
+  if (state.attachmentFailure !== null) {
+    return { text: 'ShadowLink: attachments failing', tooltip: state.attachmentFailure };
   }
   if (state.busy || state.pending > 0) {
     return {

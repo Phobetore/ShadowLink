@@ -238,6 +238,9 @@ export const BLOB_MAX_BYTES_MOBILE = 33_554_432;    //  32 MB, mobile
  */
 export const BLOB_PUBLISH_CONCURRENCY = 2;
 
+/** Failed attempts in a row before an attachment's upload is reported as failing. */
+export const UPLOAD_FAILURES_BEFORE_NOTICE = 3;
+
 /**
  * The largest attachment this device downloads WITHOUT ASKING (spec §7.2).
  *

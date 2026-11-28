@@ -679,6 +679,39 @@ test('the status bar reads the count that excludes parked entries (§6.2)', () =
   );
 });
 
+test('the bar reads the transport carrying the tree, whichever one that is', () => {
+  const status = body(
+    '\n  status(): { text: string; tooltip: string } {',
+    'main.ts no longer has status()',
+  );
+  assert.ok(status.includes('this.treeLink.connected'));
+  assert.ok(status.includes('offline: linkOffline('));
+});
+
+test('a download that failed is asked for again, and reaches the bar', () => {
+  const tick = block(
+    '\n  private async drainTick(): Promise<void> {',
+    'main.ts no longer defines drainTick',
+  );
+  assert.ok(tick.includes('this.reconciler.fetchFailure !== null'));
+  const status = body(
+    '\n  status(): { text: string; tooltip: string } {',
+    'main.ts no longer has status()',
+  );
+  assert.ok(status.includes('this.reconciler.fetchFailure'));
+});
+
+test('a reconnect retries what failed while the server was gone', () => {
+  const reconnect = block('\n  private onReconnect(): void {', 'main.ts no longer has onReconnect');
+  assert.ok(reconnect.includes('this.queue.retryNow()'));
+  assert.ok(reconnect.includes('this.reconciler.fetchFailure !== null'));
+  assert.ok(reconnect.includes("this.scheduleReconcile('retry')"));
+});
+
+test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
+  assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
+});
+
 // §6.2's other handoff. `publishOne` defers on a node the session holds open,
 // and both ends of that deferral have to be told when it lifts: the session
 // publishes a note it holds (so the entry must be closed), and a note that

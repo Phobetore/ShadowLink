@@ -18,12 +18,13 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BLOB_PUBLISH_CONCURRENCY, PUBLISH_BACKOFF_MS, PUBLISH_CONCURRENCY, RECOVERED_DIR,
+  UPLOAD_FAILURES_BEFORE_NOTICE,
 } from '../tree/constants.ts';
 import { fold, hashOf, hashOfBytes, isLive, relPath, validateRel } from '../tree/paths.ts';
 import { TreeDoc } from '../tree/TreeDoc.ts';
 import { DIR_SENTINEL, deriveTree } from '../tree/TreeIndex.ts';
 import type { NodeFields } from '../tree/types.ts';
-import { BlobQuotaExceeded, type BlobPort } from './BlobPort.ts';
+import { BlobQuotaExceeded, BlobTransport, BlobUnreachable, type BlobPort } from './BlobPort.ts';
 import { Deletions } from './Deletions.ts';
 import { DeviceState, type StatePort } from './DeviceState.ts';
 import { DiskIndex } from './DiskIndex.ts';
@@ -1673,6 +1674,98 @@ test('a `has` that cannot answer is a retry, never a publish and never a refusal
   assert.equal(h.tree.get(id)!.s, undefined);
   assert.equal(h.state.data.publish[id].attempts, 1, 'the ladder, not a permanent refusal');
   assert.deepEqual(h.notices, [], 'and the user is not told their file is unshareable');
+});
+
+/** One failed attempt per call, waiting out whatever rung the last one charged. */
+async function failUpload(h: Harness, times: number): Promise<void> {
+  for (let i = 0; i < times; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    h.blobs.failNext('has', new BlobTransport('has: HTTP 401', 401));
+    await h.queue.drain();
+  }
+}
+
+test('uploads that keep failing are announced once, and say what failed', async () => {
+  const h = makeHarness();
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+
+  await failUpload(h, UPLOAD_FAILURES_BEFORE_NOTICE - 1);
+  assert.deepEqual(h.notices, [], 'a blip is not worth a notice');
+  assert.equal(h.queue.uploadFailure(), null);
+
+  await failUpload(h, 1);
+  const sentence = '"diagram.png" could not be uploaded: the server refused the key. '
+    + 'Still trying.';
+  assert.deepEqual(h.notices, [`ShadowLink: ${sentence}`]);
+  assert.equal(h.queue.uploadFailure(), sentence);
+
+  await failUpload(h, 3);
+  assert.equal(h.notices.length, 1, 'once, however long it goes on');
+});
+
+test('a success ends the failure, and a later run of failures is announced again', async () => {
+  const h = makeHarness();
+  const id = h.addBlob('diagram.png', png(1));
+  h.queue.enqueue(id);
+  await failUpload(h, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.equal(h.notices.length, 1);
+
+  h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+  await h.queue.drain();
+  assert.equal(h.tree.get(id)!.s, 1);
+  assert.equal(h.queue.uploadFailure(), null);
+
+  const next = h.addBlob('photo.png', png(2));
+  h.queue.enqueue(next);
+  await failUpload(h, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.equal(h.notices.length, 2);
+  assert.match(h.notices[1], /photo\.png/);
+});
+
+test('several failing uploads are one sentence, and only attachments are in it', async () => {
+  const h = makeHarness();
+  const first = h.addBlob('a.png', png(1));
+  const second = h.addBlob('b.png', png(2));
+  const note = h.add('note.md', 'text');
+  for (const id of [first, second, note]) h.queue.enqueue(id);
+  h.docs.setSynced(`n_${note}`, false);
+
+  for (let i = 0; i < UPLOAD_FAILURES_BEFORE_NOTICE; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    h.blobs.failNext('has', new BlobUnreachable('no socket'));
+    h.blobs.failNext('has', new BlobUnreachable('no socket'));
+    await h.queue.drain();
+  }
+
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /could not be uploaded: the server could not be reached/);
+  assert.match(h.queue.uploadFailure()!, /and 1 more could not/);
+  assert.ok(h.state.data.publish[note].attempts >= UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.equal(h.notices[0].includes('note.md'), false);
+});
+
+test('a failure persisted by an earlier session is not reported without its reason', async () => {
+  const h = makeHarness();
+  const id = h.addBlob('diagram.png', png());
+  h.state.data.publish[id] = {
+    state: 'pending', attempts: UPLOAD_FAILURES_BEFORE_NOTICE + 1, nextAt: NOW + 1_000,
+  };
+  assert.equal(h.queue.uploadFailure(), null);
+});
+
+test('retryNow makes what is backing off due, without touching its count', async () => {
+  const h = makeHarness();
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+  await failUpload(h, 2);
+  const { attempts, nextAt } = h.state.data.publish[id];
+  assert.ok(nextAt > h.clock.now, 'the ladder is holding it back');
+
+  h.queue.retryNow();
+  assert.equal(h.state.data.publish[id].attempts, attempts, 'the count stands');
+  await h.queue.drain();
+  assert.equal(h.tree.get(id)!.s, 1, 'and now it went');
 });
 
 test('a refused upload (413/507/422) charges the ladder and publishes nothing', async () => {
