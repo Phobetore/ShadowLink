@@ -1818,8 +1818,11 @@ test('a frame over the limit is not sent, is reported once, and the link stays u
   assert.equal(link.stats.leavesSent, 1, 'the leave of a refused room was refused');
   // A note's room is released between publish attempts, and the note is still not syncing.
   assert.deepEqual([...link.roomsTooLarge.keys()], ['n_big'], 'a released room stopped being named');
+  // Taken again, it gets a fresh try, or its handshake never goes and every attempt
+  // waits out the sync timeout.
   const again = link.subscribe('n_big', collector());
-  assert.equal(again.send(bytes(7)), false, 'a room taken again on the same socket was let through');
+  assert.equal(again.send(bytes(7)), true, 'a room taken again could not even handshake');
+  assert.equal(link.roomsTooLarge.size, 0);
 });
 
 test('a refused room tries again on the next socket, and is not reported again', () => {

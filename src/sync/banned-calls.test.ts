@@ -314,8 +314,8 @@ const IN_MEMORY: Record<string, string[]> = {
     // And the one-shot observer set for "this route delivered a frame", cleared
     // when it fires. Also callbacks; also nothing that can name a file.
     'this.servedHandlers',
-    // Room -> frame size for the rooms this socket refuses, and their observers.
-    'this.tooLarge', 'this.tooLargeHandlers',
+    // Rooms refused on this socket, room -> frame size for the bar, and their observers.
+    'this.refused', 'this.tooLarge', 'this.tooLargeHandlers',
   ],
   // The room's observers, and the two listener Sets on the per-room socket view
   // `ProviderAck` is handed. Nothing here has a path.

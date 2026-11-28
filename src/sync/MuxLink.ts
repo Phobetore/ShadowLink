@@ -712,6 +712,8 @@ export class MuxLink {
         // clause rather than beside it.
         if (this.rooms.get(room) !== handler) return;
         this.rooms.delete(room);
+        // Taken again, the room handshakes again, as it would on a new socket.
+        this.refused.delete(room);
         this.leave(room);
       },
     };
@@ -726,10 +728,9 @@ export class MuxLink {
    *
    * ⚠ A frame over the limit is not sent, because the server would close the whole
    * socket with 1009 and the room would send it again on the next one. Every later
-   * frame for that room is refused on this socket too: a flush's SyncStep1 answered
-   * behind the missing frame would confirm bytes the server never received. The
-   * leave, an empty payload, still goes: it confirms nothing, and without it the
-   * server goes on relaying the room to a client that let it go.
+   * frame for that room is refused on this socket too, until the room is taken
+   * again: a flush's SyncStep1 answered behind the missing frame would confirm
+   * bytes the server never received.
    */
   send(room: string, payload: Uint8Array): boolean {
     const socket = this.socket;
@@ -737,8 +738,7 @@ export class MuxLink {
       this.stats.droppedOutbound += 1;
       return false;
     }
-    const leave = payload.byteLength === 0;
-    if (!leave && this.refused.has(room)) {
+    if (this.refused.has(room)) {
       this.stats.framesTooLarge += 1;
       return false;
     }
@@ -757,7 +757,8 @@ export class MuxLink {
     }
     this.stats.framesOut += 1;
     this.stats.bytesOut += frame.byteLength;
-    if (!leave) this.tooLarge.delete(room);
+    // A leave says nothing about the room's size.
+    if (payload.byteLength > 0) this.tooLarge.delete(room);
     return true;
   }
 
