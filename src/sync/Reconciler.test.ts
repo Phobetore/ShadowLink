@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import type { NodeFields } from '../tree/types.ts';
 import * as Y from 'yjs';
 
+import { PUBLISH_BACKOFF_MS } from '../tree/constants.ts';
 import { fold, forkName, hashOfBytes, parseBlobRef } from '../tree/paths.ts';
 import { TreeDoc } from '../tree/TreeDoc.ts';
 import { Deletions, type BulkChoice, type BulkSummary } from './Deletions.ts';
@@ -2468,7 +2469,10 @@ test('B25: materialize iterates blob nodes in ascending byte order', async () =>
 // flaky link burns the whole session allowance retrying one file, and the user
 // sees an afternoon of "not downloaded" for a connection that was merely bad.
 test('the session budget is charged on a completed fetch, never on an attempt', async () => {
-  const h = makeHarness({ autofetchMaxBytes: () => 10_000, sessionBudgetBytes: () => 512 });
+  const clock = { now: NOW };
+  const h = makeHarness({
+    autofetchMaxBytes: () => 10_000, sessionBudgetBytes: () => 512, now: () => clock.now,
+  });
   h.vault.seed(SHARE, 'd');
   const bytes = png(1, 512);                       // exactly the whole session budget
   const id = nid('A');
@@ -2479,6 +2483,7 @@ test('the session budget is charged on a completed fetch, never on an attempt', 
   assert.equal(first.failures.length, 1, 'the attempt failed');
   assert.equal(h.vault.binarySnapshot()[`${SHARE}/a.png`], undefined, 'and wrote nothing');
 
+  clock.now += PUBLISH_BACKOFF_MS[0];
   const second = await h.reconciler.reconcile('retry');
 
   assert.deepEqual(second.diagnostics.deferred, [], 'the failed attempt cost nothing');
@@ -2665,7 +2670,8 @@ test('a fetch that returns nothing for any other reason is a retry, never "unava
 });
 
 test('a fetch that failed is reported until a pass gets it, and says why', async () => {
-  const h = makeHarness();
+  const clock = { now: NOW };
+  const h = makeHarness({ now: () => clock.now });
   h.vault.seed(SHARE, 'd');
   const bytes = png(1, 64);
   h.nodes.set(nid('A'), await publishedBlob(h.blobs, '', 'a.png', bytes));
@@ -2677,9 +2683,85 @@ test('a fetch that failed is reported until a pass gets it, and says why', async
     '1 attachment(s) could not be downloaded: the server refused the key. Still trying.',
   );
 
+  clock.now += PUBLISH_BACKOFF_MS[0];
   await h.reconciler.reconcile('retry');
   assert.equal(h.reconciler.fetchFailure, null);
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
+});
+
+test('a download that cannot verify is asked for on the ladder, not on every pass', async () => {
+  const clock = { now: NOW };
+  const h = makeHarness({ now: () => clock.now });
+  h.vault.seed(SHARE, 'd');
+  const node = await publishedBlob(h.blobs, '', 'a.png', png(1, 64));
+  h.nodes.set(nid('A'), node);
+  h.blobs.corrupt(parseBlobRef(node.b)!.sha256);
+  const sentence = '1 attachment(s) could not be downloaded: the server could not verify the '
+    + 'bytes. Still trying.';
+  const gets = (): number => h.blobs.callsTo('get').length;
+
+  await h.reconciler.reconcile('remote');
+  assert.equal(gets(), 1);
+  for (const rung of PUBLISH_BACKOFF_MS) {
+    // Passes inside the rung, as the 30-second tick makes them: nothing is fetched,
+    // and the bar keeps its sentence.
+    for (let i = 0; i < 3; i++) {
+      clock.now += Math.floor(rung / 4);
+      const r = await h.reconciler.reconcile('retry');
+      assert.equal(r.failures.length, 1, 'still owed');
+      assert.equal(h.reconciler.fetchFailure, sentence);
+    }
+    const before = gets();
+    clock.now += rung;
+    await h.reconciler.reconcile('retry');
+    assert.equal(gets(), before + 1, `asked again once the ${rung} ms rung came due`);
+  }
+  assert.equal(gets(), PUBLISH_BACKOFF_MS.length + 1);
+  assert.equal(h.vault.binarySnapshot()[`${SHARE}/a.png`], undefined, 'and nothing was written');
+});
+
+test('a download held by the ladder heals on its own once the rung comes due', async () => {
+  const clock = { now: NOW };
+  const h = makeHarness({ now: () => clock.now });
+  h.vault.seed(SHARE, 'd');
+  const bytes = png(2, 64);
+  h.nodes.set(nid('A'), await publishedBlob(h.blobs, '', 'a.png', bytes));
+  for (let i = 0; i < 3; i++) h.blobs.failNext('get', new BlobTransport('get: HTTP 500', 500));
+
+  for (let i = 0; i < 3; i++) {
+    clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await h.reconciler.reconcile('retry');
+  }
+  assert.equal(h.vault.binarySnapshot()[`${SHARE}/a.png`], undefined);
+  clock.now += PUBLISH_BACKOFF_MS[2] - 1;
+  await h.reconciler.reconcile('retry');
+  assert.equal(h.vault.binarySnapshot()[`${SHARE}/a.png`], undefined, 'inside the rung');
+
+  clock.now += 1;
+  await h.reconciler.reconcile('retry');
+  assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
+  assert.equal(h.reconciler.fetchFailure, null);
+});
+
+test('a download the ladder holds back is never reported as gone from the store', async () => {
+  const clock = { now: NOW };
+  const h = makeHarness({ now: () => clock.now });
+  h.vault.seed(SHARE, 'd');
+  const held = nid('A');
+  const gone = nid('B');
+  h.nodes.set(held, await publishedBlob(h.blobs, '', 'held.png', png(3, 64)));
+  const goneNode = await publishedBlob(h.blobs, '', 'gone.png', png(4, 128));
+  h.nodes.set(gone, goneNode);
+  h.blobs.setAbsent(parseBlobRef(goneNode.b)!.sha256);
+  h.blobs.failNext('get', new BlobTransport('get: HTTP 500', 500));
+
+  const first = await h.reconciler.reconcile('remote');
+  assert.deepEqual(first.diagnostics.unavailable, [gone]);
+  // The port's last answer is the 404 for the other object; the held one is not it.
+  const second = await h.reconciler.reconcile('retry');
+  assert.deepEqual(second.diagnostics.unavailable, [gone]);
+  assert.equal(second.failures.length, 1);
+  assert.ok(second.failures[0].err instanceof RetryLater);
 });
 
 test('bytes the store no longer holds are their own report, not a retry', async () => {
