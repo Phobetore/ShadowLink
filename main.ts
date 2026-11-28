@@ -72,7 +72,7 @@ import {
   TREE_SNAPSHOT_DEBOUNCE_MS,
 } from './src/tree/constants';
 import { nodeIdFromRoom } from './src/tree/ids';
-import { attachmentsLandInsideShare, relPath } from './src/tree/paths';
+import { attachmentsLandInsideShare, isLive, relPath } from './src/tree/paths';
 import { TreeDoc } from './src/tree/TreeDoc';
 import { Bootstrap } from './src/sync/Bootstrap';
 import { DeviceState } from './src/sync/DeviceState';
@@ -337,7 +337,8 @@ class SyncRuntime {
     // it opens nothing until `connect`.
     this.mux = new MuxLink(link);
     this.mux.onFrameTooLarge((room) => {
-      new Notice(tooLargeNotice(this.roomLabel(room)), 15_000);
+      const label = this.roomLabel(room);
+      if (label !== undefined) new Notice(tooLargeNotice(label), 15_000);
     });
 
     // ⚠ THE USER'S OWN DECISION, TAKEN AHEAD OF THE CLIENT'S. A deployment can
@@ -911,7 +912,9 @@ class SyncRuntime {
         requested: this.plugin.settings.useCompatibilityConnection,
         chosen: this.compatibilityChosen,
       },
-      tooLarge: [...this.mux.roomsTooLarge.keys()].map((room) => this.roomLabel(room)),
+      tooLarge: [...this.mux.roomsTooLarge.keys()]
+        .map((room) => this.roomLabel(room))
+        .filter((label): label is string | null => label !== undefined),
       synced: () => syncedStatus(
         this.shareRoot,
         this.reconciler.deferredAttachments,
@@ -923,12 +926,16 @@ class SyncRuntime {
     });
   }
 
-  /** A note room's share-relative path, or null for the tree's room. */
-  private roomLabel(room: string): string | null {
+  /**
+   * A note room's share-relative path, null for the tree's room, and undefined once
+   * the note has been deleted: deleting it is the remedy, and the bar must not go
+   * on naming it.
+   */
+  private roomLabel(room: string): string | null | undefined {
     const id = nodeIdFromRoom(room);
     if (id === null) return null;
     const fields = this.tree.get(id);
-    return fields === null ? room : relPath(fields);
+    return fields !== null && isLive(fields) ? relPath(fields) : undefined;
   }
 
   // ---------------------------------------------------------- §7.3 downloads

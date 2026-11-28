@@ -1816,7 +1816,10 @@ test('a frame over the limit is not sent, is reported once, and the link stays u
   // The leave still goes, or the server goes on relaying the room to a client that left.
   big.unsubscribe();
   assert.equal(link.stats.leavesSent, 1, 'the leave of a refused room was refused');
-  assert.equal(link.roomsTooLarge.size, 0, 'a room that left is still named');
+  // A note's room is released between publish attempts, and the note is still not syncing.
+  assert.deepEqual([...link.roomsTooLarge.keys()], ['n_big'], 'a released room stopped being named');
+  const again = link.subscribe('n_big', collector());
+  assert.equal(again.send(bytes(7)), false, 'a room taken again on the same socket was let through');
 });
 
 test('a refused room tries again on the next socket, and is not reported again', () => {
@@ -1832,9 +1835,11 @@ test('a refused room tries again on the next socket, and is not reported again',
   assert.equal(link.roomsTooLarge.has('n_big'), true, 'the refusal was forgotten while the link was down');
   fire();
   assert.equal(link.connected, true);
-  assert.equal(link.roomsTooLarge.size, 0, 'a new socket kept the old refusal');
+  assert.equal(link.roomsTooLarge.has('n_big'), true, 'a new socket alone made the room look synced');
   assert.equal(big.send(bytes(7)), true, 'a room that fits now was still refused');
+  assert.equal(link.roomsTooLarge.size, 0, 'a room whose frame went is still named');
   assert.equal(big.send(new Uint8Array(100)), false);
+  assert.equal(link.roomsTooLarge.has('n_big'), true);
   assert.deepEqual(reports, ['n_big'], 'the same room was reported on every socket');
 });
 

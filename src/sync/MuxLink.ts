@@ -318,7 +318,13 @@ export class MuxLink {
   private readonly servedHandlers = new Set<() => void>();
   private readonly tooLargeHandlers = new Set<(room: string, bytes: number) => void>();
 
-  /** Rooms this socket refuses frames for, with the size of the one over the limit. */
+  /** Rooms this socket refuses frames for: one of theirs was over the limit on it. */
+  private readonly refused = new Set<string>();
+  /**
+   * Rooms whose last frame was over the limit and that have sent nothing since, with
+   * that frame's size. Kept across sockets and unsubscribes: a room is released
+   * between publish attempts and is still not syncing.
+   */
   private readonly tooLarge = new Map<string, number>();
   /** Rooms already reported through `onFrameTooLarge`, for the life of the link. */
   private readonly tooLargeReported = new Set<string>();
@@ -671,7 +677,7 @@ export class MuxLink {
     return [...this.rooms.keys()].sort();
   }
 
-  /** Rooms whose frames this socket refuses, and the size of the frame over the limit. */
+  /** Rooms whose last frame was over the limit, and that frame's size. */
   get roomsTooLarge(): ReadonlyMap<string, number> {
     return this.tooLarge;
   }
@@ -706,8 +712,6 @@ export class MuxLink {
         // clause rather than beside it.
         if (this.rooms.get(room) !== handler) return;
         this.rooms.delete(room);
-        // Before the leave, which a refused room still owes the server.
-        this.tooLarge.delete(room);
         this.leave(room);
       },
     };
@@ -723,7 +727,9 @@ export class MuxLink {
    * ⚠ A frame over the limit is not sent, because the server would close the whole
    * socket with 1009 and the room would send it again on the next one. Every later
    * frame for that room is refused on this socket too: a flush's SyncStep1 answered
-   * behind the missing frame would confirm bytes the server never received.
+   * behind the missing frame would confirm bytes the server never received. The
+   * leave, an empty payload, still goes: it confirms nothing, and without it the
+   * server goes on relaying the room to a client that let it go.
    */
   send(room: string, payload: Uint8Array): boolean {
     const socket = this.socket;
@@ -731,7 +737,8 @@ export class MuxLink {
       this.stats.droppedOutbound += 1;
       return false;
     }
-    if (this.tooLarge.has(room)) {
+    const leave = payload.byteLength === 0;
+    if (!leave && this.refused.has(room)) {
       this.stats.framesTooLarge += 1;
       return false;
     }
@@ -750,6 +757,7 @@ export class MuxLink {
     }
     this.stats.framesOut += 1;
     this.stats.bytesOut += frame.byteLength;
+    if (!leave) this.tooLarge.delete(room);
     return true;
   }
 
@@ -775,6 +783,7 @@ export class MuxLink {
 
   private refuseTooLarge(room: string, bytes: number): void {
     this.stats.framesTooLarge += 1;
+    this.refused.add(room);
     this.tooLarge.set(room, bytes);
     if (this.tooLargeReported.has(room)) return;
     this.tooLargeReported.add(room);
@@ -863,7 +872,8 @@ export class MuxLink {
 
   /**
    * A frame for `room` was over the server's limit and was not sent. Fires once per
-   * room for the life of the link; `roomsTooLarge` says which rooms are refused now.
+   * room for the life of the link; `roomsTooLarge` says which rooms are still not
+   * syncing for it.
    */
   onFrameTooLarge(handler: (room: string, bytes: number) => void): () => void {
     this.tooLargeHandlers.add(handler);
@@ -1040,7 +1050,7 @@ export class MuxLink {
     this.armIdleWatch();
     // A refused room tries again on a new socket: one that has shrunk goes through,
     // one that has not is refused by its first frame.
-    this.tooLarge.clear();
+    this.refused.clear();
     // Every subscribed room re-handshakes, in subscription order. I24: the room
     // asks from the state vector of the bytes it holds, and nothing is marked
     // synced on a handshake that did not complete.
