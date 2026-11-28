@@ -70,10 +70,11 @@
 // characters" and "mounted correctly" were the same assertion in every test.
 
 import * as Y from 'yjs';
-import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
-import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
+import { yCollab } from 'y-codemirror.next';
+import { history, historyField } from '@codemirror/commands';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import type { EditorView } from '@codemirror/view';
 
 import {
   EDITOR_POLL_MS, EDITOR_WAIT_MS, NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR,
@@ -1561,7 +1562,6 @@ export class WorkspaceSession {
 export class CodeMirrorBinding implements EditorBinding {
   private readonly compartment = new Compartment();
   private mounted: EditorView | null = null;
-  private undoManager: Y.UndoManager | null = null;
 
   /** Resolve the CM6 view of the leaf whose file is `path`, or null. */
   constructor(private readonly viewFor: (path: string) => EditorView | null) {}
@@ -1633,8 +1633,8 @@ export class CodeMirrorBinding implements EditorBinding {
       // The CRDT comes up to the buffer, in ONE transaction and as genuine ops,
       // so peers receive an edit rather than a whole-document rewrite. `yCollab`
       // is not installed yet, so nothing echoes this back — and the editor is
-      // not dispatched into AT ALL, which is why the cursor, the selection and
-      // the undo history all survive this arm and blockers 1 and 2 have no path.
+      // not dispatched into AT ALL, which is why the cursor and the selection
+      // survive this arm and blockers 1 and 2 have no path.
       const edit = plan.edit;
       text.doc?.transact(() => {
         if (edit.to > edit.from) text.delete(edit.from, edit.to - edit.from);
@@ -1680,25 +1680,14 @@ export class CodeMirrorBinding implements EditorBinding {
     // above is what the session is allowed to depend on, and the real provider
     // hands over a y-protocols Awareness that satisfies both.
     //
-    // A stack per bind that tracks only y-sync's local edits, so the keyboard and the menu reach
-    // neither a peer's text nor anything from before this bind. Its keys must beat Obsidian's,
-    // which go to CodeMirror's history.
-    const undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
-    this.undoManager = undoManager;
+    // Every way to undo reaches the editor's own history: the keys, both Edit menu items, a
+    // `beforeinput` and `Editor.undo()`. It starts each bind empty: Obsidian restores a reopened
+    // note's history, and nothing in it was recorded against the shared text.
     view.dispatch({
       effects: this.compartment.reconfigure([
-        yCollab(text, awareness, { undoManager }),
-        Prec.high(keymap.of(yUndoManagerKeymap)),
-        // Obsidian's Edit > Redo sends Mod-Shift with a lowercase `z`, which a keymap reads as Mod-z.
-        Prec.high(EditorView.domEventHandlers({
-          keydown: (event) => {
-            if (event.key !== 'z' || !event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
-            undoManager.redo();
-            return true;
-          },
-        })),
-        // That history, which `Editor.undo()` pops, is for local edits: y-sync dispatches a peer's
-        // edit, or the stack's own undo, once the `Y.Text` holds it, and a local edit before.
+        yCollab(text, awareness, { undoManager: false }),
+        historyField.init(() => EditorState.create({ extensions: history() }).field(historyField)),
+        // y-sync dispatches a peer's edit once the `Y.Text` holds it, and a local edit before.
         EditorState.transactionExtender.of((tr) => (
           tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
             ? { annotations: Transaction.addToHistory.of(false) }
@@ -1739,8 +1728,6 @@ export class CodeMirrorBinding implements EditorBinding {
       // `replaced` is reported all the same, and this is the whole reason it is
       // on the failure arm too: the displaced characters are exactly as gone as
       // they would be after a success, so the caller owes them the same copy.
-      undoManager.destroy();
-      this.undoManager = null;
       try {
         view.dispatch({ effects: this.compartment.reconfigure([]) });
       } catch {
@@ -1756,8 +1743,6 @@ export class CodeMirrorBinding implements EditorBinding {
   unmount(): void {
     const view = this.mounted;
     this.mounted = null;
-    this.undoManager?.destroy();
-    this.undoManager = null;
     if (view === null) return;
     try {
       view.dispatch({ effects: this.compartment.reconfigure([]) });

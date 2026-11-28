@@ -29,7 +29,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as Y from 'yjs';
-import { ySyncFacet } from 'y-codemirror.next';
+import { history, isolateHistory, redo, undo, undoDepth } from '@codemirror/commands';
 import { EditorState, Transaction } from '@codemirror/state';
 import type { Extension, TransactionSpec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
@@ -1152,7 +1152,7 @@ test('a local copy matching the shared document is not stashed', async () => {
 // it away". These two say the answer is not to throw it away: on both arms below
 // the buffer is PROVABLY this device's own continuation of the shared text, so
 // it goes into the CRDT and the editor is never dispatched into at all. The
-// cursor, the selection and the undo history all survive with it.
+// cursor and the selection survive with it.
 
 test('a brand-new note typed into while it opens keeps the typing, and shares it', async () => {
   // Blocker 1, and the worst of the six, because this is the SEEDING arm: the
@@ -1225,7 +1225,7 @@ test('keystrokes typed while a healthy note is opening stay in the editor', asyn
   // The editor was never dispatched into: one transaction, and it is the bind.
   const dispatched = h.editor.transactions(path).slice(1);   // [0] is the user's own typing
   assert.deepEqual(dispatched.map((tr) => tr.docChanged), [false],
-    'the cursor, the selection and the undo history all survive');
+    'the cursor and the selection survive');
 });
 
 test('the catch-up produces genuine ops, so a peer\'s edit after it still lands', async () => {
@@ -2929,8 +2929,8 @@ function leafOf(doc: string, extension: Extension | null): {
   const transactions: Transaction[] = [];
   const view = {
     state: EditorState.create({ doc, extensions: extension === null ? [] : [extension] }),
-    dispatch(spec: TransactionSpec): void {
-      const tr = view.state.update(spec);
+    dispatch(spec: TransactionSpec | Transaction): void {
+      const tr = spec instanceof Transaction ? spec : view.state.update(spec);
       transactions.push(tr);
       view.state = tr.state;
     },
@@ -3096,102 +3096,109 @@ test('unmount removes the binding and leaves the document where it is', () => {
   binding.unmount();                                  // idempotent
 });
 
-// Key routing and the menu need a real EditorView and Obsidian's own keymap, so they are driven in
-// real Obsidian; this level can hold the stack, its lifetime and what reaches the history.
+// The keys, the Edit menu and `Editor.undo()` reach this history through Obsidian's own keymap and
+// handlers, so those are driven in real Obsidian; this level holds what the history records and
+// when it starts afresh.
 
-function undoManagerOf(binding: CodeMirrorBinding): Y.UndoManager | null {
-  return (binding as unknown as { undoManager: Y.UndoManager | null }).undoManager;
+/** What y-sync does with a change the editor made first: the same change, into the `Y.Text`. */
+function intoText(text: Y.Text, tr: Transaction): void {
+  let shift = 0;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    if (toA > fromA) text.delete(fromA + shift, toA - fromA);
+    if (inserted.length > 0) text.insert(fromA + shift, inserted.toString());
+    shift += inserted.length - (toA - fromA);
+  });
 }
 
-/** Bound and ready to type into, with the one line a real EditorView's plugin would run. */
-function boundLeaf(doc: string, extra: Extension = []): {
+/** Bound, with a history as Obsidian's editor has one, and y-sync's two orders written out. */
+function boundLeaf(doc: string): {
   binding: CodeMirrorBinding;
   leaf: ReturnType<typeof leafOf>;
   text: Y.Text;
-  localEdit: (fn: () => void) => void;
+  local: (from: number, insert: string) => void;
+  peer: (from: number, insert: string) => void;
+  run: (command: (view: EditorView) => boolean) => boolean;
 } {
   const binding = new CodeMirrorBinding(() => leaf.view);
-  const leaf = leafOf(doc, [extra, binding.editorExtension()]);
+  const leaf = leafOf(doc, [history(), binding.editorExtension()]);
   const text = ytextOf(doc);
   binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: doc });
-  const origin = leaf.view.state.facet(ySyncFacet);
-  undoManagerOf(binding)?.addTrackedOrigin(origin);
-  return { binding, leaf, text, localEdit: (fn) => { text.doc?.transact(fn, origin); } };
+  const run = (command: (view: EditorView) => boolean): boolean => {
+    const before = leaf.transactions.length;
+    const ran = command(leaf.view);
+    if (leaf.transactions.length > before) intoText(text, leaf.transactions[leaf.transactions.length - 1]);
+    return ran;
+  };
+  return {
+    binding,
+    leaf,
+    text,
+    local: (from, insert) => {
+      run((view) => { view.dispatch({ changes: { from, insert }, userEvent: 'input.type' }); return true; });
+    },
+    peer: (from, insert) => {
+      text.insert(from, insert);
+      leaf.view.dispatch({ changes: { from, insert } });
+    },
+    run,
+  };
 }
 
-function keyCommand(state: EditorState, key: string): (view: EditorView) => boolean {
-  for (const list of state.facet(keymap)) {
-    for (const binding of list) if (binding.key === key && binding.run) return binding.run;
-  }
-  throw new Error(`nothing is bound to ${key}`);
-}
+test('undo and redo move this device\'s typing and nothing a peer typed', () => {
+  const { leaf, local, peer, run } = boundLeaf('');
 
-test('Mod-z undoes this device\'s edits and leaves every other origin\'s', () => {
-  const { leaf, text, localEdit, binding } = boundLeaf('', keymap.of([
-    { key: 'Mod-z', run: () => { throw new Error('the editor\'s own undo ran first'); } },
-  ]));
-  const undo = keyCommand(leaf.view.state, 'Mod-z');
+  local(0, 'mine');
+  peer(4, ' theirs');
+  local(11, ' again');
 
-  localEdit(() => { text.insert(0, 'mine'); });
-  undoManagerOf(binding)?.stopCapturing();
-  text.doc?.transact(() => { text.insert(4, ' provider'); }, 'a provider');
-  text.doc?.transact(() => { text.insert(13, ' no-origin'); });
-  localEdit(() => { text.insert(23, ' again'); });
+  assert.deepEqual(leaf.view.state.facet(keymap), [], 'no key of its own: Obsidian\'s reach this history');
+  assert.equal(run(undo), true);
+  assert.equal(leaf.doc(), 'mine theirs');
+  assert.equal(run(undo), true);
+  assert.equal(leaf.doc(), ' theirs');
+  assert.equal(run(undo), false, 'nothing else is this device\'s');
+  assert.equal(leaf.doc(), ' theirs');
 
-  undo(leaf.view);
-  assert.equal(text.toString(), 'mine provider no-origin');
-  undo(leaf.view);
-  assert.equal(text.toString(), ' provider no-origin');
-  assert.equal(undo(leaf.view), true, 'an empty stack still swallows the key');
-  assert.equal(text.toString(), ' provider no-origin');
+  peer(0, 'first ');
+  assert.equal(run(redo), true);
+  assert.equal(leaf.doc(), 'first mine theirs');
+  assert.equal(run(redo), true);
+  assert.equal(leaf.doc(), 'first mine theirs again');
 });
 
-test('the text converge-up writes at the bind cannot be undone', () => {
+test('a bind empties the history, so nothing typed before it can be undone', () => {
   const binding = new CodeMirrorBinding(() => leaf.view);
-  const leaf = leafOf('shared and typed', binding.editorExtension());
-  const text = ytextOf('shared');
+  const leaf = leafOf('shared', [history(), binding.editorExtension()]);
+  leaf.view.dispatch({ changes: { from: 6, insert: ' and typed' }, userEvent: 'input.type' });
+  assert.equal(undoDepth(leaf.view.state), 1);
 
-  binding.apply('Shared/a.md', text, new FakeAwareness(), {
+  binding.apply('Shared/a.md', ytextOf('shared'), new FakeAwareness(), {
     kind: 'converge-up',
     expect: 'shared and typed',
     edit: { from: 6, to: 6, insert: ' and typed' },
   });
 
-  assert.equal(text.toString(), 'shared and typed');
-  assert.equal(undoManagerOf(binding)?.canUndo(), false);
+  assert.equal(undoDepth(leaf.view.state), 0);
+  assert.equal(undo(leaf.view), false);
+  assert.equal(leaf.doc(), 'shared and typed');
 });
 
-test('an undo stack dies with its bind, and the next bind starts with an empty one', () => {
-  const { binding, leaf, text, localEdit } = boundLeaf('');
-  const first = undoManagerOf(binding);
-  localEdit(() => { text.insert(0, 'before'); });
-  assert.equal(first?.undoStack.length, 1);
+test('each bind starts the history afresh, and an unbound editor keeps its own', () => {
+  const { binding, leaf, text, local } = boundLeaf('');
+  local(0, 'before');
+  assert.equal(undoDepth(leaf.view.state), 1);
 
   binding.unmount();
-  localEdit(() => { text.insert(6, ' after'); });
-  assert.equal(first?.undoStack.length, 1, 'it stopped listening to the document');
-  assert.equal(undoManagerOf(binding), null);
+  leaf.view.dispatch({
+    changes: { from: 6, insert: ' after' }, userEvent: 'input.type', annotations: isolateHistory.of('before'),
+  });
+  text.insert(6, ' after');
+  assert.equal(undoDepth(leaf.view.state), 2, 'unbound, the editor records as it always does');
 
-  leaf.view.dispatch({ changes: { from: 0, insert: text.toString() } });
   binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: 'before after' });
-  assert.equal(undoManagerOf(binding)?.canUndo(), false);
-  assert.equal(keyCommand(leaf.view.state, 'Mod-z')(leaf.view), true);
-  assert.equal(text.toString(), 'before after', 'nothing from before this bind moved');
-});
-
-test('a refused bind leaves no undo stack behind', () => {
-  const binding = new CodeMirrorBinding(() => leaf.view);
-  const leaf = leafOf(STALE, binding.editorExtension());
-  const dispatch = leaf.view.dispatch.bind(leaf.view);
-  (leaf.view as { dispatch: (spec: TransactionSpec) => void }).dispatch = (spec) => {
-    dispatch(spec);
-    (leaf.view as { state: EditorState }).state = EditorState.create({ doc: leaf.doc() });
-  };
-
-  const result = takeShared(binding, 'Shared/a.md', ytextOf(SHARED), new FakeAwareness());
-
-  assert.equal(result.ok, false);
-  assert.equal(undoManagerOf(binding), null);
+  assert.equal(undoDepth(leaf.view.state), 0);
+  assert.equal(undo(leaf.view), false);
+  assert.equal(leaf.doc(), 'before after', 'nothing from before this bind moved');
 });
 
 test('a change the Y.Text already holds stays out of the history, and a local edit does not', () => {
