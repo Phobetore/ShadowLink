@@ -234,9 +234,11 @@ export function createBlobRoutes(deps) {
       'content-length': String(end - start + 1),
       etag: `"${sha}"`,
       'accept-ranges': 'bytes',
-      // The bytes ARE the name: an object under this URL can never change, so
-      // this is the one thing in the protocol that is safe to cache for ever.
-      'cache-control': 'public, max-age=31536000, immutable',
+      // The bytes ARE the name, so they may be cached for ever, but only by the
+      // caller and only for its key: a client's own cache otherwise hands them to
+      // a request with a key the server would refuse.
+      'cache-control': 'private, max-age=31536000, immutable',
+      vary: 'authorization',
     };
     if (range !== null) headers['content-range'] = `bytes ${start}-${end}/${total}`;
 
