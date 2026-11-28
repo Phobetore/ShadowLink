@@ -3126,7 +3126,8 @@ function boundLeaf(doc: string): {
   const run = (command: (view: EditorView) => boolean): boolean => {
     const before = leaf.transactions.length;
     const ran = command(leaf.view);
-    if (leaf.transactions.length > before) intoText(text, leaf.transactions[leaf.transactions.length - 1]);
+    const last = leaf.transactions[leaf.transactions.length - 1];
+    if (leaf.transactions.length > before) intoText(text, last);
     return ran;
   };
   return {
@@ -3134,7 +3135,10 @@ function boundLeaf(doc: string): {
     leaf,
     text,
     local: (from, insert) => {
-      run((view) => { view.dispatch({ changes: { from, insert }, userEvent: 'input.type' }); return true; });
+      run((view) => {
+        view.dispatch({ changes: { from, insert }, userEvent: 'input.type' });
+        return true;
+      });
     },
     peer: (from, insert) => {
       text.insert(from, insert);
@@ -3151,7 +3155,8 @@ test('undo and redo move this device\'s typing and nothing a peer typed', () => 
   peer(4, ' theirs');
   local(11, ' again');
 
-  assert.deepEqual(leaf.view.state.facet(keymap), [], 'no key of its own: Obsidian\'s reach this history');
+  assert.deepEqual(leaf.view.state.facet(keymap), [],
+    'no key of its own: Obsidian\'s reach this history');
   assert.equal(run(undo), true);
   assert.equal(leaf.doc(), 'mine theirs');
   assert.equal(run(undo), true);
@@ -3190,7 +3195,9 @@ test('each bind starts the history afresh, and an unbound editor keeps its own',
 
   binding.unmount();
   leaf.view.dispatch({
-    changes: { from: 6, insert: ' after' }, userEvent: 'input.type', annotations: isolateHistory.of('before'),
+    changes: { from: 6, insert: ' after' },
+    userEvent: 'input.type',
+    annotations: isolateHistory.of('before'),
   });
   text.insert(6, ' after');
   assert.equal(undoDepth(leaf.view.state), 2, 'unbound, the editor records as it always does');
@@ -3207,7 +3214,8 @@ test('what another pane of the note typed is undone there, once, and never put b
   // What Obsidian does with a change in one pane: the same change, as `set`, in the other.
   const copyHere = (): void => {
     run((view) => {
-      view.dispatch({ changes: other.transactions[other.transactions.length - 1].changes, userEvent: 'set' });
+      const typed = other.transactions[other.transactions.length - 1];
+      view.dispatch({ changes: typed.changes, userEvent: 'set' });
       return true;
     });
   };
