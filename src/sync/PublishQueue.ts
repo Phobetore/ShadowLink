@@ -71,7 +71,10 @@ import {
 } from '../tree/paths.ts';
 import type { TreeDoc } from '../tree/TreeDoc.ts';
 import type { NodeFields } from '../tree/types.ts';
-import { BlobQuotaExceeded, BlobTooLarge, blobFailureReason, type BlobPort } from './BlobPort.ts';
+import {
+  BlobQuotaExceeded, BlobTooLarge, BlobTransport, blobFailureReason,
+  type BlobPort, type BlobPresence,
+} from './BlobPort.ts';
 import type { DeviceState, PublishEntry } from './DeviceState.ts';
 import type { DocHandle, DocPort } from './DocPort.ts';
 import { publishVerdict } from './FetchPolicy.ts';
@@ -919,7 +922,7 @@ export class PublishQueue {
 
       // `has` THROWS on transport failure and never answers false for "I could not
       // ask", so a false here means the store genuinely does not hold these bytes.
-      if (!(await this.deps.blobs.has(sha256)).present) {
+      if (!holds(await this.deps.blobs.has(sha256), bytes.length)) {
         if (!(await this.deps.blobs.put(sha256, bytes))) {
           // A REFUSAL (413 / 507 / 422), not a transport failure — those throw and
           // land in the catch below. The reason is the user's to see.
@@ -946,8 +949,12 @@ export class PublishQueue {
       // fresh `has` is the STORE's. Advancing `s` on the first is how a node ends
       // up published against bytes nobody can fetch — permanently, because `s` is
       // never re-offered.
-      if (!(await this.deps.blobs.has(sha256)).present) {
-        this.fail(id, new RetryLater(`the store did not confirm ${sha256}`));
+      const confirmed = await this.deps.blobs.has(sha256);
+      if (!holds(confirmed, bytes.length)) {
+        this.fail(id, confirmed.present
+          ? new BlobTransport(`the store answers ${String(confirmed.bytes)} bytes for `
+            + `${sha256}, the file has ${bytes.length}`)
+          : new RetryLater(`the store did not confirm ${sha256}`));
         return;
       }
 
@@ -1231,6 +1238,11 @@ export class PublishQueue {
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Presence of an object of another length is not presence of these bytes. */
+function holds(presence: BlobPresence, length: number): boolean {
+  return presence.present && presence.bytes === length;
 }
 
 function baseOf(path: string): string {

@@ -99,10 +99,13 @@ export class ObsidianBlobPort implements BlobPort {
   async has(sha256: string): Promise<BlobPresence> {
     const res = await this.send('HEAD', this.blobUrl(sha256));
     if (res.status === 200) {
+      // A proxy or an app shell answers 200 to anything; only the store names the
+      // object and its length.
       const declared = Number(res.headers['content-length']);
-      return Number.isFinite(declared) && declared >= 0
-        ? { present: true, bytes: declared }
-        : { present: true };
+      if (!namesObject(res, sha256) || !Number.isSafeInteger(declared) || declared < 0) {
+        throw this.record(new BlobTransport(`has(${sha256}): a 200 that is not the store's`));
+      }
+      return { present: true, bytes: declared };
     }
     if (res.status === 404) return { present: false };
     throw this.record(errorFor(res, `has(${sha256})`));
@@ -164,6 +167,11 @@ export class ObsidianBlobPort implements BlobPort {
       switch (res.status) {
         case 200:                                   // already held: dedup
         case 201:                                   // stored and verified by the server
+          if (res.headers['x-shadowlink-received'] !== String(data.length)) {
+            throw this.record(new BlobTransport(
+              `put(${sha256}): a ${res.status} that is not the store's`,
+            ));
+          }
           onProgress?.(data.length, data.length);
           return true;
 
@@ -432,6 +440,12 @@ function httpBase(serverUrl: string): string {
   if (trimmed.startsWith('wss://')) return `https://${trimmed.slice('wss://'.length)}`;
   if (trimmed.startsWith('ws://')) return `http://${trimmed.slice('ws://'.length)}`;
   return trimmed;
+}
+
+/** The store's etag is the object's name, strong or weakened by a proxy on the way. */
+function namesObject(res: BlobResponse, sha256: string): boolean {
+  const etag = res.headers.etag?.trim();
+  return etag === `"${sha256}"` || etag === `W/"${sha256}"`;
 }
 
 /** The `/total` of a `content-range: bytes a-b/total`, when the server sent one. */

@@ -365,6 +365,59 @@ test('has answers false ONLY for a definite 404, and throws for anything else', 
   });
 });
 
+/** A port whose every request gets `answer`, the way a proxy in front of the server would. */
+function portAnswering(answer: (param: Parameters<BlobRequest>[0]) => {
+  status: number; headers: Record<string, string>; body?: string;
+}): ObsidianBlobPort {
+  return new ObsidianBlobPort({
+    serverUrl: 'http://127.0.0.1:9',
+    serverKey: KEY,
+    workspaceId: WS,
+    request: async (param) => {
+      const { status, headers, body = '' } = answer(param);
+      return { status, headers, arrayBuffer: new TextEncoder().encode(body).buffer as ArrayBuffer };
+    },
+  });
+}
+
+test('a 200 that does not name the object is not presence: an app shell, a bare 200', async () => {
+  const shell = '<!doctype html><html><body>app shell</body></html>';
+  const hash = sha256(bytes(64, 51));
+  for (const headers of [
+    { 'content-type': 'text/html', 'content-length': String(shell.length) } as Record<string, string>,
+    { 'content-length': '64' },
+    { etag: `"${'0'.repeat(64)}"`, 'content-length': '64' },
+    { etag: `"${hash}"` },
+  ]) {
+    const port = portAnswering(() => ({ status: 200, headers, body: shell }));
+    await assert.rejects(port.has(hash), (err: unknown) => {
+      assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
+      assert.equal(blobFailureReason(err), 'the server sent an answer that makes no sense');
+      return true;
+    }, JSON.stringify(headers));
+  }
+});
+
+test('the store\'s etag names the object, and a proxy may weaken it', async () => {
+  const hash = sha256(bytes(64, 53));
+  for (const etag of [`"${hash}"`, `W/"${hash}"`]) {
+    const port = portAnswering(() => ({ status: 200, headers: { etag, 'content-length': '64' } }));
+    assert.deepEqual(await port.has(hash), { present: true, bytes: 64 });
+  }
+});
+
+test('a PATCH answered 200 by something other than the store is not an upload', async () => {
+  const data = bytes(1024, 55);
+  const port = portAnswering((param) => (param.method === 'HEAD'
+    ? { status: 204, headers: {} as Record<string, string> }
+    : { status: 200, headers: { 'content-type': 'text/html' }, body: '<html></html>' }));
+  await assert.rejects(port.put(sha256(data), data), (err: unknown) => {
+    assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
+    assert.equal(blobFailureReason(err), 'the server sent an answer that makes no sense');
+    return true;
+  });
+});
+
 test('a dead server throws from has and returns null from get — never false, never bytes', async () => {
   const port = new ObsidianBlobPort({
     serverUrl: 'ws://127.0.0.1:9',                 // discard; nothing listens

@@ -1662,6 +1662,63 @@ test('B3: an upload the store will not confirm publishes nothing and retries', a
   assert.equal(h.state.data.publish[id].attempts, 1);
 });
 
+test('a store answering for those bytes with another length does not hold them', async () => {
+  const h = makeHarness();
+  const bytes = png();
+  const id = h.addBlob('diagram.png', bytes);
+  // What a proxy that answers 200 to everything looks like once the port has read it.
+  const wrongLength = blobPortOf(h.blobs, {
+    has: async () => ({ present: true, bytes: 57 }),
+    put: async () => true,
+  });
+  const q = new PublishQueue({
+    docs: h.docs, vault: h.vault, blobs: wrongLength, state: h.state, tree: h.tree,
+    openNodeId: () => null, now: () => h.clock.now, settleMs: 0,
+    notice: (m) => { h.notices.push(m); },
+    ...DESKTOP_MEMORY_CAP,
+  });
+
+  q.enqueue(id);
+  for (let i = 0; i < UPLOAD_FAILURES_BEFORE_NOTICE; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await q.drain();
+  }
+
+  assert.equal(h.tree.get(id)!.s, undefined, 'never published');
+  assert.equal(h.tree.get(id)!.b, undefined);
+  assert.equal(h.state.data.contentHash[id], undefined);
+  assert.equal(h.state.data.publish[id].state, 'pending');
+  assert.equal(h.state.data.publish[id].attempts, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.deepEqual(h.notices, [
+    'ShadowLink: "diagram.png" could not be uploaded: the server sent an answer that makes '
+    + 'no sense. Still trying.',
+  ]);
+});
+
+test('a store holding another length is not the dedup, and the bytes are sent', async () => {
+  const h = makeHarness();
+  const bytes = png();
+  const id = h.addBlob('diagram.png', bytes);
+  let first = true;
+  const once = blobPortOf(h.blobs, {
+    has: async (sha) => {
+      if (first) { first = false; return { present: true, bytes: bytes.length + 1 }; }
+      return h.blobs.has(sha);
+    },
+  });
+  const q = new PublishQueue({
+    docs: h.docs, vault: h.vault, blobs: once, state: h.state, tree: h.tree,
+    openNodeId: () => null, now: () => h.clock.now, settleMs: 0,
+    ...DESKTOP_MEMORY_CAP,
+  });
+
+  q.enqueue(id);
+  await q.drain();
+
+  assert.equal(h.blobs.callsTo('put').length, 1, 'uploaded rather than deduplicated');
+  assert.equal(h.tree.get(id)!.s, 1);
+});
+
 test('a `has` that cannot answer is a retry, never a publish and never a refusal', async () => {
   const h = makeHarness();
   const id = h.addBlob('diagram.png', png());
