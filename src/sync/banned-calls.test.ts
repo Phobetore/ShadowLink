@@ -337,7 +337,10 @@ const IN_MEMORY: Record<string, string[]> = {
   'src/sync/PublishQueue.ts': [
     'this.errors', 'this.parkedNodes', 'this.parkedStat', 'this.blockedNodes',
   ],
-  'src/sync/Reconciler.ts': ['ctx.disk', 'ctx.boundAtFold', 'ctx.have', 'this.localHashes'],
+  // `fetchBackoff` is a Map from an object's sha256 to when its download is due.
+  'src/sync/Reconciler.ts': [
+    'ctx.disk', 'ctx.boundAtFold', 'ctx.have', 'this.localHashes', 'this.fetchBackoff',
+  ],
   'src/sync/Tickets.ts': ['this.store'],
   'src/sync/VaultWatcher.ts': ['this.decisionPending'],
   // `text` is the content `Y.Text` — a CRDT in memory, not a file. The one
