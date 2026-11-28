@@ -70,12 +70,14 @@
 // characters" and "mounted correctly" were the same assertion in every test.
 
 import * as Y from 'yjs';
-import { yCollab } from 'y-codemirror.next';
-import { Compartment, Transaction } from '@codemirror/state';
+import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 
-import { NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR } from '../tree/constants.ts';
+import {
+  EDITOR_POLL_MS, EDITOR_WAIT_MS, NODE_WAIT_MS, NOTE_SYNC_TIMEOUT_MS, RECOVERED_DIR,
+} from '../tree/constants.ts';
 import {
   assertInsideShare, fallbackForkName, fold, forkName, hashOf, validateRel,
 } from '../tree/paths.ts';
@@ -623,6 +625,8 @@ export interface WorkspaceSessionDeps {
   nodeWaitMs?: number;
   /** Bound wait for a GENUINE content-doc sync. */
   syncTimeoutMs?: number;
+  /** How long a note with no bindable leaf is retried. */
+  editorWaitMs?: number;
 }
 
 interface ActiveSession {
@@ -636,6 +640,7 @@ export class WorkspaceSession {
   private readonly deps: WorkspaceSessionDeps;
   private readonly nodeWaitMs: number;
   private readonly syncTimeoutMs: number;
+  private readonly editorWaitMs: number;
 
   private active: ActiveSession | null = null;
 
@@ -729,6 +734,7 @@ export class WorkspaceSession {
     this.deps = deps;
     this.nodeWaitMs = deps.nodeWaitMs ?? NODE_WAIT_MS;
     this.syncTimeoutMs = deps.syncTimeoutMs ?? NOTE_SYNC_TIMEOUT_MS;
+    this.editorWaitMs = deps.editorWaitMs ?? EDITOR_WAIT_MS;
   }
 
   /**
@@ -937,7 +943,10 @@ export class WorkspaceSession {
       let preserved: string[] = [];
       for (let attempt = 0; attempt < 2; attempt++) {
         const B = this.deps.editor.bufferOf(notePath);
-        if (B === null) return;      // arm 0: no bindable leaf
+        if (B === null) {            // arm 0: no bindable leaf
+          this.reopenOnceLive(notePath, token);
+          return;
+        }
         buffer = B;
         // A string comparison, deliberately: this sits between `bufferOf` and
         // `apply`, where there is no `await` to be raced.
@@ -1216,6 +1225,19 @@ export class WorkspaceSession {
       this.waiters.add(wake);
       const timer = setTimeout(() => finish(provider.synced), ms);
     });
+  }
+
+  /** A new leaf has its view before its note: `file-open` fires, then Obsidian loads the file. */
+  private reopenOnceLive(notePath: string, token: number): void {
+    const deadline = Date.now() + this.editorWaitMs;
+    const poll = setInterval(() => {
+      if (token !== this.token || Date.now() >= deadline) {
+        clearInterval(poll);
+      } else if (this.deps.editor.bufferOf(notePath) !== null) {
+        clearInterval(poll);
+        void this.open(notePath);
+      }
+    }, EDITOR_POLL_MS);
   }
 
   /**
@@ -1539,12 +1561,21 @@ export class WorkspaceSession {
 export class CodeMirrorBinding implements EditorBinding {
   private readonly compartment = new Compartment();
   private mounted: EditorView | null = null;
+  private undoManager: Y.UndoManager | null = null;
 
   /** Resolve the CM6 view of the leaf whose file is `path`, or null. */
   constructor(private readonly viewFor: (path: string) => EditorView | null) {}
 
   editorExtension(): Extension {
-    return this.compartment.of([]);
+    return [
+      this.compartment.of([]),
+      // Obsidian copies a note into its other panes as a `set` edit, peers' text included.
+      EditorState.transactionExtender.of((tr) => (
+        tr.isUserEvent('set') && this.mounted !== null && tr.newDoc.eq(this.mounted.state.doc)
+          ? { annotations: Transaction.addToHistory.of(false) }
+          : null
+      )),
+    ];
   }
 
   /**
@@ -1648,7 +1679,33 @@ export class CodeMirrorBinding implements EditorBinding {
     // `yCollab` types its awareness parameter as `any`; the structural interface
     // above is what the session is allowed to depend on, and the real provider
     // hands over a y-protocols Awareness that satisfies both.
-    view.dispatch({ effects: this.compartment.reconfigure([yCollab(text, awareness)]) });
+    //
+    // A stack per bind that tracks only y-sync's local edits, so the keyboard and the menu reach
+    // neither a peer's text nor anything from before this bind. Its keys must beat Obsidian's,
+    // which go to CodeMirror's history.
+    const undoManager = new Y.UndoManager(text, { trackedOrigins: new Set() });
+    this.undoManager = undoManager;
+    view.dispatch({
+      effects: this.compartment.reconfigure([
+        yCollab(text, awareness, { undoManager }),
+        Prec.high(keymap.of(yUndoManagerKeymap)),
+        // Obsidian's Edit > Redo sends Mod-Shift with a lowercase `z`, which a keymap reads as Mod-z.
+        Prec.high(EditorView.domEventHandlers({
+          keydown: (event) => {
+            if (event.key !== 'z' || !event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
+            undoManager.redo();
+            return true;
+          },
+        })),
+        // That history, which `Editor.undo()` pops, is for local edits: y-sync dispatches a peer's
+        // edit, or the stack's own undo, once the `Y.Text` holds it, and a local edit before.
+        EditorState.transactionExtender.of((tr) => (
+          tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
+            ? { annotations: Transaction.addToHistory.of(false) }
+            : null
+        )),
+      ]),
+    });
 
     // THE GATE (I19), and RAW `===`, re-read from the live state after every
     // dispatch. This is the single most important line in the file.
@@ -1682,6 +1739,8 @@ export class CodeMirrorBinding implements EditorBinding {
       // `replaced` is reported all the same, and this is the whole reason it is
       // on the failure arm too: the displaced characters are exactly as gone as
       // they would be after a success, so the caller owes them the same copy.
+      undoManager.destroy();
+      this.undoManager = null;
       try {
         view.dispatch({ effects: this.compartment.reconfigure([]) });
       } catch {
@@ -1697,6 +1756,8 @@ export class CodeMirrorBinding implements EditorBinding {
   unmount(): void {
     const view = this.mounted;
     this.mounted = null;
+    this.undoManager?.destroy();
+    this.undoManager = null;
     if (view === null) return;
     try {
       view.dispatch({ effects: this.compartment.reconfigure([]) });
