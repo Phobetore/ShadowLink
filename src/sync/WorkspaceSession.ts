@@ -1687,9 +1687,14 @@ export class CodeMirrorBinding implements EditorBinding {
       effects: this.compartment.reconfigure([
         yCollab(text, awareness, { undoManager: false }),
         historyField.init(() => EditorState.create({ extensions: history() }).field(historyField)),
-        // y-sync dispatches a peer's edit once the `Y.Text` holds it, and a local edit before.
+        // y-sync dispatches a peer's edit once the `Y.Text` holds it, and a local edit before. A
+        // `set` edit is Obsidian copying another pane of this note into this one: it is that
+        // pane's to undo.
         EditorState.transactionExtender.of((tr) => (
-          tr.docChanged && tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString()
+          tr.docChanged && (
+            tr.isUserEvent('set')
+            || (tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString())
+          )
             ? { annotations: Transaction.addToHistory.of(false) }
             : null
         )),

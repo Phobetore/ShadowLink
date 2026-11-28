@@ -3201,6 +3201,31 @@ test('each bind starts the history afresh, and an unbound editor keeps its own',
   assert.equal(leaf.doc(), 'before after', 'nothing from before this bind moved');
 });
 
+test('what another pane of the note typed is undone there, once, and never put back here', () => {
+  const { binding, leaf, text, run } = boundLeaf('line0\n');
+  const other = leafOf('line0\n', [history(), binding.editorExtension()]);
+  // What Obsidian does with a change in one pane: the same change, as `set`, in the other.
+  const copyHere = (): void => {
+    run((view) => {
+      view.dispatch({ changes: other.transactions[other.transactions.length - 1].changes, userEvent: 'set' });
+      return true;
+    });
+  };
+
+  other.view.dispatch({ changes: { from: 6, insert: 'pane2' }, userEvent: 'input.type' });
+  copyHere();
+  assert.equal(text.toString(), 'line0\npane2');
+  assert.equal(undoDepth(leaf.view.state), 0, 'the bound pane did not type it');
+
+  assert.equal(undo(other.view), true);
+  copyHere();
+  assert.equal(text.toString(), 'line0\n');
+
+  assert.equal(run(undo), false);
+  assert.equal(leaf.doc(), 'line0\n');
+  assert.equal(text.toString(), 'line0\n');
+});
+
 test('a change the Y.Text already holds stays out of the history, and a local edit does not', () => {
   const { leaf, text } = boundLeaf('abc');
   const last = (): boolean | undefined => leaf.transactions.at(-1)?.annotation(Transaction.addToHistory);
