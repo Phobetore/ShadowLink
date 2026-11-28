@@ -1053,6 +1053,123 @@ test('44: replaying every reconciler mutation with no tickets writes nothing to 
   assert.deepEqual(fieldsOf(h.tree).map((n) => n.id).sort(), [folder, todo, leaf, cased, gone].sort());
 });
 
+// A device still booting queues every vault event, its own writes included. If a
+// pass wrote files then and a peer renamed them before the user confirmed, the
+// replay holds creates for paths the tree has since left. They describe the tree's
+// own writes, not the user's, and must not become nodes.
+test('replaying the tree\'s own writes after a peer renamed them mints nothing', async () => {
+  const h = makeHarness();
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const blobs = new FakeBlobs();
+  const sha = await blobs.seed(bytes);
+  const note = mint(h.tree, { k: 'f', d: '', n: 'note.md', s: 1 });
+  const img = mint(h.tree, { k: 'b', d: '', n: 'img.png', s: 1, b: `${sha}:${bytes.length}:-` });
+  h.docs.setText(`n_${note}`, 'note body');
+  h.vault.seed(SHARE, 'd');
+  const reconciler = new Reconciler({
+    ...DESKTOP_PASS_LIMITS,
+    vault: h.vault,
+    docs: h.docs,
+    blobs,
+    state: h.state,
+    tickets: h.tickets,
+    shareRoot: SHARE,
+    entries: () => h.tree.entries(),
+    applyDeletions: async () => undefined,
+    now: h.now,
+  });
+  const echo = async (): Promise<void> => {
+    for (const call of h.vault.calls) {
+      if (call.op === 'create' || call.op === 'createBinary') {
+        await h.watcher.onCreate(String(call.args[0]), 'f');
+      } else if (call.op === 'rename') {
+        await h.watcher.onRename(String(call.args[1]), String(call.args[0]), 'f');
+      }
+    }
+    h.vault.resetCalls();
+  };
+  h.setPhase('boot');
+
+  await reconciler.reconcile('remote');
+  await echo();
+  h.tree.patchNode(note, { n: 'note-renamed.md' });
+  h.tree.patchNode(img, { n: 'img-renamed.png' });
+  await reconciler.reconcile('remote');
+  await echo();
+  assert.ok(h.watcher.pendingEventCount >= 4, 'both writes and both moves were queued');
+  assert.equal(await h.vault.exists(`${SHARE}/img-renamed.png`), true);
+  assert.equal(await h.vault.exists(`${SHARE}/note-renamed.md`), true);
+
+  h.setPhase('ready');
+  h.resetCounts();
+  await h.watcher.flushPending();
+
+  assert.equal(h.counts.txns, 0, 'no tree write at all');
+  assert.equal(h.tree.size(), 2);
+  assert.deepEqual(h.published, []);
+  assert.equal(h.state.data.materialized[note], `${SHARE}/note-renamed.md`);
+  assert.equal(h.state.data.materialized[img], `${SHARE}/img-renamed.png`);
+});
+
+// The same race one step earlier: the peer's rename is in the tree but this disk
+// has not moved the file yet. The file is still that node's, wherever the tree
+// now puts it.
+test('a create at a path bound to a live node mints nothing, even after the tree moved it', async () => {
+  const h = makeHarness();
+  h.vault.seed(SHARE, 'd');
+  const img = boundBlob(h, 'img.png', new Uint8Array([1, 2, 3, 4]));
+  const note = mint(h.tree, { k: 'f', d: '', n: 'note.md', s: 1 });
+  h.vault.seed(`${SHARE}/note.md`, 'f', 'note body');
+  h.state.data.materialized[note] = `${SHARE}/note.md`;
+  h.tree.patchNode(img, { n: 'img-renamed.png' });
+  h.tree.patchNode(note, { n: 'note-renamed.md' });
+  h.resetCounts();
+
+  await h.watcher.onCreate(`${SHARE}/img.png`, 'f');
+  await h.watcher.onCreate(`${SHARE}/note.md`, 'f');
+
+  assert.equal(h.counts.txns, 0);
+  assert.equal(h.tree.size(), 2);
+  assert.deepEqual(h.published, []);
+  assert.equal(h.state.data.materialized[img], `${SHARE}/img.png`, 'the binding stands');
+  assert.equal(h.state.data.materialized[note], `${SHARE}/note.md`);
+});
+
+// What the user did while booting still lands: a file created and then renamed is
+// one node at its final path, minted by the queued rename.
+test('a queued create whose file was renamed since leaves the queued rename to mint it', async () => {
+  const h = makeHarness();
+  h.vault.seed(SHARE, 'd');
+  h.vault.seed(`${SHARE}/Untitled.md`, 'f', '');
+  h.setPhase('boot');
+
+  await h.watcher.onCreate(`${SHARE}/Untitled.md`, 'f');
+  await h.vault.rename(`${SHARE}/Untitled.md`, `${SHARE}/Roadmap.md`);
+  await h.watcher.onRename(`${SHARE}/Roadmap.md`, `${SHARE}/Untitled.md`, 'f');
+  h.setPhase('ready');
+  await h.watcher.flushPending();
+
+  assert.equal(h.tree.size(), 1, 'exactly one node');
+  const [id, f] = h.tree.entries()[0];
+  assert.equal(f.n, 'Roadmap.md');
+  assert.deepEqual(h.published, [id]);
+  assert.equal(h.state.data.materialized[id], `${SHARE}/Roadmap.md`);
+});
+
+test('a queued create is replayed when the vault cannot say whether its file is there', async () => {
+  const h = makeHarness();
+  h.vault.seed(SHARE, 'd');
+  h.vault.seed(`${SHARE}/todo.md`, 'f', 'body');
+  h.setPhase('boot');
+  await h.watcher.onCreate(`${SHARE}/todo.md`, 'f');
+  h.vault.failNext('exists', new Error('EPERM'));
+
+  h.setPhase('ready');
+  await h.watcher.flushPending();
+
+  assert.equal(h.tree.size(), 1);
+});
+
 // ---------------------------------------------------------------- 45-47, 58-60
 
 /** A TreeDoc that counts node patches, so "written once" is directly observable. */
