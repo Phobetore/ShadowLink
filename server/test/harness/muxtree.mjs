@@ -669,6 +669,7 @@ function barFor(link, {
     synced: () => ({ text: 'ShadowLink: synced', tooltip: 'Sharing Shared' }),
     route: factsFor(link, witness),
     compatibility,
+    tooLarge: [],
   });
 }
 

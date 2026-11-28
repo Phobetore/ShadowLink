@@ -12,8 +12,8 @@ import { MUX_RECONNECT_BACKOFF_MS, MUX_RECONNECT_JITTER } from '../tree/constant
 import {
   COMPATIBILITY_FALLBACK_LINE, COMPATIBILITY_LINE, COMPATIBILITY_PENDING_LINE,
   COMPATIBILITY_STALE_LINE, compatibilityLine, formatBytes, nothingToDownload, parkedLine,
-  linkOffline, OFFLINE_AFTER_MS, routeUnserved, statusLine, syncedStatus, unservedLine,
-  type MuxRouteFacts, type StatusLine,
+  linkOffline, OFFLINE_AFTER_MS, routeUnserved, statusLine, syncedStatus, tooLargeLine,
+  tooLargeNotice, unservedLine, type MuxRouteFacts, type StatusLine,
 } from './format.ts';
 
 test('sizes read the way a person reads them', () => {
@@ -401,6 +401,7 @@ const bar = {
     condemned: false,
   } as MuxRouteFacts,
   compatibility: { active: false, requested: false, chosen: false },
+  tooLarge: [] as ReadonlyArray<string | null>,
 };
 
 /** The four facts that make the unserved sentence true, with `framesOut` free. */
@@ -762,5 +763,32 @@ test('main.ts states the bar rather than composing it', () => {
   assert.equal(
     MAIN.includes('has not been shared yet'), false,
     'and so does the parked sentence',
+  );
+});
+
+// ---------------------------------------------------------------- the server's frame limit
+
+test('a note over the server\'s limit is named under whatever the bar says', () => {
+  assert.equal(
+    tooLargeNotice('Notes/big.md'),
+    'ShadowLink cannot sync "Notes/big.md": it is over the server\'s 32 MB limit. '
+    + 'The rest of the vault keeps syncing.',
+  );
+  assert.equal(tooLargeLine([]), null);
+  assert.equal(tooLargeLine(['big.md']), '"big.md" is not syncing: it is over the server\'s 32 MB limit.');
+  assert.equal(
+    tooLargeLine(['a.md', null, 'c.md', 'd.md', 'e.md']),
+    '"a.md", the list of shared files, "c.md" and 2 more are not syncing: '
+    + 'each is over the server\'s 32 MB limit.',
+  );
+
+  const line = tooLargeLine(['big.md']);
+  assert.deepEqual(statusLine({ ...bar, tooLarge: ['big.md'] }),
+    { text: SYNCED.text, tooltip: `${SYNCED.tooltip}\n${line}` });
+  // And outranked by nothing: it is true while paused and while offline too.
+  assert.equal(statusLine({ ...bar, paused: 'p', tooLarge: ['big.md'] }).tooltip, `p\n${line}`);
+  assert.equal(
+    statusLine({ ...bar, tooLarge: ['big.md'], compatibility: LEVER_ON }).tooltip,
+    `${SYNCED.tooltip}\n${line}\n${COMPATIBILITY_LINE}`,
   );
 });

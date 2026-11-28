@@ -55,7 +55,7 @@ import {
 } from './src/ui/modals';
 import { deferredEmbedProcessor, matchDeferred } from './src/ui/DeferredEmbeds';
 import {
-  formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus,
+  formatBytes, linkOffline, nothingToDownload, statusLine, syncedStatus, tooLargeNotice,
 } from './src/ui/format';
 import { DEFAULT_SETTINGS, ShadowLinkSettings } from './src/types';
 
@@ -71,7 +71,8 @@ import {
   REHASH_BUDGET_BYTES_MOBILE,
   TREE_SNAPSHOT_DEBOUNCE_MS,
 } from './src/tree/constants';
-import { attachmentsLandInsideShare } from './src/tree/paths';
+import { nodeIdFromRoom } from './src/tree/ids';
+import { attachmentsLandInsideShare, relPath } from './src/tree/paths';
 import { TreeDoc } from './src/tree/TreeDoc';
 import { Bootstrap } from './src/sync/Bootstrap';
 import { DeviceState } from './src/sync/DeviceState';
@@ -335,6 +336,9 @@ class SyncRuntime {
     // that borrows a room because the registry's transport is built over it, and
     // it opens nothing until `connect`.
     this.mux = new MuxLink(link);
+    this.mux.onFrameTooLarge((room) => {
+      new Notice(tooLargeNotice(this.roomLabel(room)), 15_000);
+    });
 
     // ⚠ THE USER'S OWN DECISION, TAKEN AHEAD OF THE CLIENT'S. A deployment can
     // accept the `/_mux` upgrade and carry nothing on it, and from in here that
@@ -907,6 +911,7 @@ class SyncRuntime {
         requested: this.plugin.settings.useCompatibilityConnection,
         chosen: this.compatibilityChosen,
       },
+      tooLarge: [...this.mux.roomsTooLarge.keys()].map((room) => this.roomLabel(room)),
       synced: () => syncedStatus(
         this.shareRoot,
         this.reconciler.deferredAttachments,
@@ -916,6 +921,14 @@ class SyncRuntime {
         this.reconciler.uncheckableAttachments,
       ),
     });
+  }
+
+  /** A note room's share-relative path, or null for the tree's room. */
+  private roomLabel(room: string): string | null {
+    const id = nodeIdFromRoom(room);
+    if (id === null) return null;
+    const fields = this.tree.get(id);
+    return fields === null ? room : relPath(fields);
   }
 
   // ---------------------------------------------------------- §7.3 downloads
