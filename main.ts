@@ -37,7 +37,7 @@
 import {
   MarkdownView, Notice, Platform, Plugin, TFolder, normalizePath, requestUrl,
 } from 'obsidian';
-import type { TAbstractFile } from 'obsidian';
+import type { TAbstractFile, TFile } from 'obsidian';
 import type { EditorView } from '@codemirror/view';
 
 import { SettingsTab } from './src/ui/SettingsTab';
@@ -1195,7 +1195,10 @@ export default class ShadowLinkPlugin extends Plugin {
    * session. Registering a second one would leave the first still installed and
    * holding a stale binding.
    */
-  readonly editorBinding: CodeMirrorBinding = new CodeMirrorBinding((path) => this.viewFor(path));
+  readonly editorBinding: CodeMirrorBinding = new CodeMirrorBinding(
+    (path) => this.viewFor(path),
+    (cm) => this.copiesOf(cm),
+  );
 
   private runtime: SyncRuntime | null = null;
   private statusEl: HTMLElement | null = null;
@@ -1496,5 +1499,20 @@ export default class ShadowLinkPlugin extends Plugin {
       if (cm !== undefined) found.push(cm);
     });
     return found.length > 0 ? found[0] : null;
+  }
+
+  /** The other CM6 views showing the file `cm` shows: the panes of a split note. */
+  private copiesOf(cm: EditorView): EditorView[] {
+    let file: TFile | null = null;
+    const views: Array<{ file: TFile; cm: EditorView }> = [];
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || view.file === null) return;
+      const other = (view.editor as unknown as { cm?: EditorView } | undefined)?.cm;
+      if (other === undefined) return;
+      if (other === cm) file = view.file;
+      else views.push({ file: view.file, cm: other });
+    });
+    return file === null ? [] : views.filter((v) => v.file === file).map((v) => v.cm);
   }
 }

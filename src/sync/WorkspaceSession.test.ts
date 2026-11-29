@@ -22,8 +22,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as Y from 'yjs';
-import { history, isolateHistory, redo, undo, undoDepth } from '@codemirror/commands';
-import { EditorState, Transaction } from '@codemirror/state';
+import { history, historyField, isolateHistory, redo, undo, undoDepth } from '@codemirror/commands';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import type { Extension, TransactionSpec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
@@ -2991,8 +2991,11 @@ function intoText(text: Y.Text, tr: Transaction): void {
   });
 }
 
-/** Bound, with a history as Obsidian's editor has one, and y-sync's two orders written out. */
-function boundLeaf(doc: string): {
+/**
+ * Bound, with a history as Obsidian's editor has one, and y-sync's two orders written out.
+ * `copies` are the other panes showing the same note.
+ */
+function boundLeaf(doc: string, copies: EditorView[] = []): {
   binding: CodeMirrorBinding;
   leaf: ReturnType<typeof leafOf>;
   text: Y.Text;
@@ -3000,7 +3003,7 @@ function boundLeaf(doc: string): {
   peer: (from: number, insert: string) => void;
   run: (command: (view: EditorView) => boolean) => boolean;
 } {
-  const binding = new CodeMirrorBinding(() => leaf.view);
+  const binding = new CodeMirrorBinding(() => leaf.view, () => copies);
   const leaf = leafOf(doc, [history(), binding.editorExtension()]);
   const text = ytextOf(doc);
   binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: doc });
@@ -3090,8 +3093,10 @@ test('each bind starts the history afresh, and an unbound editor keeps its own',
 });
 
 test('what another pane of the note typed is undone there, once, and never put back here', () => {
-  const { binding, leaf, text, run } = boundLeaf('line0\n');
+  const copies: EditorView[] = [];
+  const { binding, leaf, text, run } = boundLeaf('line0\n', copies);
   const other = leafOf('line0\n', [history(), binding.editorExtension()]);
+  copies.push(other.view);
   // What Obsidian does with a change in one pane: the same change, as `set`, in the other.
   const copyHere = (): void => {
     run((view) => {
@@ -3154,6 +3159,102 @@ test('a pane that mirrors the bound note keeps what it is handed out of its hist
   binding.unmount();
   other.view.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'set' });
   assert.equal(last(other), undefined, 'and with nothing bound nothing is a mirror');
+});
+
+test('a property set through the properties editor is undone on a bound note, and the typing stays', () => {
+  const { leaf, local, run } = boundLeaf('body');
+  local(4, ' and a sentence');
+
+  // Obsidian writes the new frontmatter into the pane as a `set` edit.
+  run((view) => {
+    view.dispatch({ changes: { from: 0, insert: '---\ntags: [x]\n---\n' }, userEvent: 'set' });
+    return true;
+  });
+  assert.equal(leaf.doc(), '---\ntags: [x]\n---\nbody and a sentence');
+
+  assert.equal(run(undo), true);
+  assert.equal(leaf.doc(), 'body and a sentence');
+});
+
+// Obsidian builds a reopened note's state with the plugins' extensions in a compartment of its own
+// and, after it, `historyField.init` with the history it saved when the note last closed.
+
+/** A history as Obsidian keeps it between sessions. */
+const savedHistory = (state: EditorState): unknown => state.toJSON({ history: historyField });
+
+/** What that history is once restored. */
+const restoredHistory = (saved: unknown): unknown => (
+  EditorState.fromJSON(saved, { extensions: [history()] }, { history: historyField }).field(historyField)
+);
+
+/** The note's first session: typed into, then closed. */
+function closedAfterTyping(doc: string, typed: string): { saved: unknown; doc: string } {
+  let state = EditorState.create({ doc, extensions: [history()] });
+  state = state.update({ changes: { from: doc.length, insert: typed }, userEvent: 'input.type' }).state;
+  return { saved: savedHistory(state), doc: state.doc.toString() };
+}
+
+/** That note reopened and bound, with ' more' typed into it. */
+function reopenedAndTyped(): {
+  binding: CodeMirrorBinding;
+  leaf: ReturnType<typeof leafOf>;
+  plugins: Compartment;
+} {
+  const first = closedAfterTyping('hello', ' world');
+  const plugins = new Compartment();
+  const binding = new CodeMirrorBinding(() => leaf.view);
+  const leaf = leafOf(first.doc, [
+    history(),
+    plugins.of(binding.editorExtension()),
+    historyField.init(() => restoredHistory(first.saved)),
+  ]);
+  assert.equal(undoDepth(leaf.view.state), 1, 'Obsidian restored the history');
+
+  const text = ytextOf(first.doc);
+  const mounted = binding.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: first.doc });
+  assert.equal(mounted.ok, true);
+  assert.equal(undoDepth(leaf.view.state), 0, 'the bind starts it empty');
+  leaf.view.dispatch({ changes: { from: 11, insert: ' more' }, userEvent: 'input.type' });
+  intoText(text, leaf.transactions.at(-1)!);
+  assert.equal(leaf.doc(), 'hello world more');
+  return { binding, leaf, plugins };
+}
+
+test('a reopened note, once unbound, undoes what was typed while it was bound', () => {
+  const { binding, leaf } = reopenedAndTyped();
+  binding.unmount();
+
+  assert.equal(undo(leaf.view), true);
+  assert.equal(leaf.doc(), 'hello world');
+});
+
+test('a reopened note keeps the history it has when the plugin unloads', () => {
+  const { binding, leaf, plugins } = reopenedAndTyped();
+  binding.unmount();
+  leaf.view.dispatch({ effects: plugins.reconfigure([]) });
+
+  assert.equal(undo(leaf.view), true);
+  assert.equal(leaf.doc(), 'hello world');
+
+  // What Obsidian saves at close and restores at the next open, without the plugin.
+  const saved = savedHistory(leaf.view.state);
+  const plain = leafOf(leaf.doc(), [history(), historyField.init(() => restoredHistory(saved))]);
+  assert.equal(undo(plain.view), false, 'the one edit is already undone');
+  assert.equal(redo(plain.view), true);
+  assert.equal(plain.doc(), 'hello world more');
+});
+
+test('after the plugin reloads, the next bind still starts the history empty', () => {
+  const { binding, leaf, plugins } = reopenedAndTyped();
+  binding.unmount();
+  leaf.view.dispatch({ effects: plugins.reconfigure([]) });
+
+  const reloaded = new CodeMirrorBinding(() => leaf.view);
+  leaf.view.dispatch({ effects: plugins.reconfigure(reloaded.editorExtension()) });
+  const text = ytextOf(leaf.doc());
+  assert.equal(reloaded.apply('Shared/a.md', text, new FakeAwareness(), { kind: 'agree', expect: leaf.doc() }).ok, true);
+  assert.equal(undoDepth(leaf.view.state), 0);
+  assert.equal(undo(leaf.view), false);
 });
 
 // ================================================================ decide, as a table

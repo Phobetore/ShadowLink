@@ -54,7 +54,7 @@
 import * as Y from 'yjs';
 import { yCollab } from 'y-codemirror.next';
 import { history, historyField, redo } from '@codemirror/commands';
-import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
+import { Compartment, EditorState, Prec, StateEffect, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
@@ -1407,10 +1407,18 @@ export class WorkspaceSession {
  */
 export class CodeMirrorBinding implements EditorBinding {
   private readonly compartment = new Compartment();
+  /** Present in a state once `apply` has appended its history init there. */
+  private readonly historyKept = new Compartment();
   private mounted: EditorView | null = null;
 
-  /** Resolve the CM6 view of the leaf whose file is `path`, or null. */
-  constructor(private readonly viewFor: (path: string) => EditorView | null) {}
+  /**
+   * `viewFor` resolves the CM6 view of the leaf whose file is `path`, or null;
+   * `copiesOf` lists the other views showing the file a view shows.
+   */
+  constructor(
+    private readonly viewFor: (path: string) => EditorView | null,
+    private readonly copiesOf: (view: EditorView) => readonly EditorView[] = () => [],
+  ) {}
 
   editorExtension(): Extension {
     return [
@@ -1520,10 +1528,24 @@ export class CodeMirrorBinding implements EditorBinding {
     // Every way to undo reaches the editor's own history: the keys, both Edit menu items, a
     // `beforeinput` and `Editor.undo()`. It starts each bind empty: Obsidian restores a reopened
     // note's history, and nothing in it was recorded against the shared text.
+    //
+    // The field takes its value from the first `historyField.init` in the state, again whenever
+    // that changes. A reopened note holds Obsidian's, with the history saved at its last close,
+    // after this compartment. The one appended here, as high as the one in this compartment and
+    // after it, comes first once this compartment empties or the plugin unloads, so the editor
+    // keeps the history it has. Never into a state Obsidian rebuilt without this compartment.
+    const keep = this.compartment.get(view.state) !== undefined
+      && this.historyKept.get(view.state) === undefined
+      ? [StateEffect.appendConfig.of(Prec.highest(this.historyKept.of(
+        historyField.init(() => view.state.field(historyField)),
+      )))]
+      : [];
     view.dispatch({
-      effects: this.compartment.reconfigure([
+      effects: [this.compartment.reconfigure([
         yCollab(text, awareness, { undoManager: false }),
-        historyField.init(() => EditorState.create({ extensions: history() }).field(historyField)),
+        Prec.highest(historyField.init(
+          () => EditorState.create({ extensions: history() }).field(historyField),
+        )),
         // Obsidian's Edit > Redo sends Mod-Shift with a lowercase `z`, which its keymap reads as
         // Mod-z: an undo whenever there is one left.
         Prec.high(EditorView.domEventHandlers({
@@ -1534,17 +1556,19 @@ export class CodeMirrorBinding implements EditorBinding {
           },
         })),
         // y-sync dispatches a peer's edit once the `Y.Text` holds it, and a local edit before. A
-        // `set` edit is Obsidian copying another pane of this note into this one: it is that
-        // pane's to undo.
+        // `set` edit that leaves this pane holding what another pane of the note holds is Obsidian
+        // copying that pane into this one: it is that pane's to undo. Its other `set` edits, from
+        // the properties editor or a reload from disk, are this pane's.
         EditorState.transactionExtender.of((tr) => (
           tr.docChanged && (
-            tr.isUserEvent('set')
+            (tr.isUserEvent('set')
+              && this.copiesOf(view).some((copy) => copy.state.doc.eq(tr.newDoc)))
             || (tr.newDoc.length === text.length && tr.newDoc.toString() === text.toString())
           )
             ? { annotations: Transaction.addToHistory.of(false) }
             : null
         )),
-      ]),
+      ]), ...keep],
     });
 
     // The gate: raw `===`, re-read from the live state after every dispatch.
