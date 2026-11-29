@@ -294,7 +294,8 @@ note outside the editor, by `git`, a script, another plugin or Obsidian's own li
 updates, is never shared, and is set aside as a conflicted copy the next time the
 note is opened. Leaving a note while the other person is still typing in it can
 leave a copy nobody needed. [What it does not do](#what-it-does-not-do) has those
-and the rest, as you would meet them. And nothing here has been run on a phone yet.
+and the rest, as you would meet them. And nothing here has been run on a phone yet,
+so for now Obsidian offers it on desktop only.
 
 So: treat it as a beta, keep the backups you would keep anyway, and please
 [open an issue](https://github.com/Phobetore/ShadowLink/issues) when something
@@ -392,8 +393,9 @@ Real limitations of the current release, not hypothetical ones.
 
 **Where it has not been run**
 
-- **Phones and tablets.** ShadowLink has never been run on one. The phone figures
-  on this page are what the code sets, not anything measured.
+- **Phones and tablets.** ShadowLink has never been run on one, so the manifest
+  marks it desktop-only until it has. The phone figures on this page are what the
+  code sets, not anything measured.
 - **Beside another sync tool.** Obsidian Sync, iCloud or Syncthing on the same
   folder has not been tried. What they write into a closed note is an edit made
   outside the editor, as above, so expect conflicted copies rather than a merge.
@@ -431,7 +433,7 @@ first time a vault joins, one dialog says in counts and sizes what is about to b
 adopted, downloaded, held back and uploaded, before anything is touched.
 
 **[INSTALL.md](INSTALL.md)** is the whole thing, written for somebody who does not
-code. Node.js 18 or newer, Windows, macOS or Linux, about twenty minutes.
+code. Node.js 22, Windows, macOS or Linux, about twenty minutes.
 
 ## For developers
 

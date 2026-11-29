@@ -32,14 +32,15 @@ Do this once, on the machine that will host the share.
 
 ### What you need
 
-[Node.js](https://nodejs.org) version 18 or newer. To check what you have, open a
-terminal — PowerShell on Windows, Terminal on macOS or Linux — and run:
+[Node.js](https://nodejs.org) version 22, the one every test runs on. To check
+what you have, open a terminal — PowerShell on Windows, Terminal on macOS or
+Linux — and run:
 
 ```bash
 node --version
 ```
 
-If it prints something lower than `v18`, or an error, install the LTS version
+If it prints something lower than `v22`, or an error, install the LTS version
 from [nodejs.org](https://nodejs.org) and try again.
 
 ### Get it running
