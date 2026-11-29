@@ -182,12 +182,14 @@ export function registerBlobCases(getServer, basePort) {
     assert.ok(received < buf.length, `the upload really was interrupted (${received})`);
 
     // A client that blindly restarts from zero is refused rather than silently
-    // appending over its own bytes, and is told where to seek to.
+    // appending over its own bytes, and is told where to seek to. One small chunk:
+    // the server answers before reading a body, and a large one still being written
+    // when it closes the socket is an EPIPE here instead of the answer.
     const blind = await call(server, {
       method: 'PATCH',
       path: `/blob/${WS}/${hash}`,
-      headers: { 'content-range': `bytes 0-${buf.length - 1}/${buf.length}` },
-      body: buf,
+      headers: { 'content-range': `bytes 0-1023/${buf.length}` },
+      body: buf.subarray(0, 1024),
     });
     assert.equal(blind.status, 409, 'a blind restart is refused, not silently accepted');
     assert.equal(Number(blind.headers['x-shadowlink-received']), received);
