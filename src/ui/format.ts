@@ -33,6 +33,7 @@
 // nothing of the publish queue is pulled in at runtime.
 
 import type { ParkReason } from '../sync/PublishQueue.ts';
+import { MUX_MAX_FRAME_BYTES } from '../tree/constants.ts';
 
 /**
  * A size with one significant decimal where that helps and none where it does
@@ -98,6 +99,8 @@ export interface BarState {
   route: MuxRouteFacts;
   /** Which connection is actually carrying the tree, and which one was asked for. */
   compatibility: BarCompatibility;
+  /** Notes the link will not send because they are over the server's limit; null is the tree. */
+  tooLarge: ReadonlyArray<string | null>;
 }
 
 /** Longer than one reconnect, so a socket that is replaced at once never reaches the bar. */
@@ -307,6 +310,29 @@ export function compatibilityLine(state: BarCompatibility): string | null {
   return state.requested ? COMPATIBILITY_PENDING_LINE : null;
 }
 
+/** A note by its share-relative path, or the tree when `label` is null. */
+function nameOf(label: string | null): string {
+  return label === null ? 'the list of shared files' : `"${label}"`;
+}
+
+/** What the user is told, once, when a note is over the server's limit. */
+export function tooLargeNotice(label: string | null): string {
+  return `ShadowLink cannot sync ${nameOf(label)}: it is over the server's `
+    + `${formatBytes(MUX_MAX_FRAME_BYTES)} limit. The rest of the vault keeps syncing.`;
+}
+
+/** The tooltip line for the notes the link is refusing now, or null when there are none. */
+export function tooLargeLine(labels: ReadonlyArray<string | null>): string | null {
+  if (labels.length === 0) return null;
+  const limit = formatBytes(MUX_MAX_FRAME_BYTES);
+  if (labels.length === 1) {
+    return `${nameOf(labels[0])} is not syncing: it is over the server's ${limit} limit.`;
+  }
+  const named = labels.slice(0, MAX_NAMED).map(nameOf).join(', ');
+  const more = labels.length > MAX_NAMED ? ` and ${labels.length - MAX_NAMED} more` : '';
+  return `${named}${more} are not syncing: each is over the server's ${limit} limit.`;
+}
+
 /**
  * What the status bar should say right now.
  *
@@ -315,8 +341,9 @@ export function compatibilityLine(state: BarCompatibility): string | null {
  * stopped writing says so next; one that has not joined yet is not "synced"; a lost
  * connection and attachments that keep failing are said ahead of any work they are
  * holding up; work owed is named as a count; and only then does the synced wording
- * get a say. The compatibility line is appended to whichever of the seven wins,
- * because it is true of all of them.
+ * get a say. The compatibility line, and the line naming notes over the server's
+ * limit, are appended to whichever of the seven wins, because they are true of all
+ * of them.
  *
  * ⚠ `routeUnserved` OUTRANKS `paused`, and that is not a cosmetic ordering. In
  * that state the pause reads "ShadowLink could not reach the workspace", which is
@@ -351,9 +378,10 @@ export function compatibilityLine(state: BarCompatibility): string | null {
  */
 export function statusLine(state: BarState): StatusLine {
   const line = barState(state);
-  const compatibility = compatibilityLine(state.compatibility);
-  if (compatibility === null) return line;
-  return { text: line.text, tooltip: `${line.tooltip}\n${compatibility}` };
+  const extra = [tooLargeLine(state.tooLarge), compatibilityLine(state.compatibility)]
+    .filter((l): l is string => l !== null);
+  if (extra.length === 0) return line;
+  return { text: line.text, tooltip: [line.tooltip, ...extra].join('\n') };
 }
 
 function barState(state: BarState): StatusLine {

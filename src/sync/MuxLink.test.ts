@@ -27,8 +27,10 @@ import {
   type MuxLinkConfig, type MuxRouteEvidence, type MuxSocket, type MuxUnsupportedReason,
 } from './MuxLink.ts';
 import {
-  MUX_DIAL_PATIENCE, MUX_RECONNECT_BACKOFF_MS, MUX_RECONNECT_JITTER, TREE_SYNC_TIMEOUT_MS,
+  MUX_DIAL_PATIENCE, MUX_MAX_FRAME_BYTES, MUX_RECONNECT_BACKOFF_MS, MUX_RECONNECT_JITTER,
+  TREE_SYNC_TIMEOUT_MS,
 } from '../tree/constants.ts';
+import { MAX_FRAME_BYTES as SERVER_MAX_FRAME_BYTES } from '../../server/mux.js';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -1755,4 +1757,116 @@ test('a close on a socket that never OPENED is a failed dial; one that opened is
   drain();
   made[4]?.fire('close');
   assert.equal(reports, 1, 'the consecutive count survived a socket that opened');
+});
+
+// ---------------------------------------------------------------- the server's frame limit
+
+test('the client refuses frames over exactly the limit the server enforces', () => {
+  assert.equal(MUX_MAX_FRAME_BYTES, SERVER_MAX_FRAME_BYTES,
+    'the client and the server disagree about the largest frame');
+
+  // A transport that records sizes and decodes nothing, so 32 MiB costs one copy.
+  const sizes: number[] = [];
+  const socket: MuxSocket = { ...silentSocket(), send: (data) => { sizes.push(data.byteLength); } };
+  const link = new MuxLink({
+    serverUrl: 'ws://host:1234', serverKey: KEY, workspaceId: WORKSPACE,
+    openSocket: () => socket, idleTimeoutMs: 0, connectTimeoutMs: 0,
+  });
+  link.subscribe('n_big', { onPayload: () => undefined });
+  link.connect();
+  // 'n_big' is 6 bytes as a varString, and a 32 MiB length is 4 as a varUint.
+  const atLimit = new Uint8Array(MUX_MAX_FRAME_BYTES - 10);
+  assert.equal(link.send('n_big', atLimit), true, 'a frame at the limit was refused');
+  assert.deepEqual(sizes, [MUX_MAX_FRAME_BYTES]);
+  const reports: number[] = [];
+  link.onFrameTooLarge((_room, size) => { reports.push(size); });
+  assert.equal(link.send('n_big', new Uint8Array(MUX_MAX_FRAME_BYTES - 9)), false,
+    'a frame one byte over the limit was sent');
+  assert.deepEqual(sizes, [MUX_MAX_FRAME_BYTES], 'the oversized frame reached the wire');
+  assert.deepEqual(reports, [MUX_MAX_FRAME_BYTES + 1]);
+  link.destroy();
+});
+
+test('a frame over the limit is not sent, is reported once, and the link stays up for the other rooms', () => {
+  const { link, mux, timers } = makeLink({ maxFrameBytes: 64 });
+  const reports: Array<[string, number]> = [];
+  link.onFrameTooLarge((room, size) => { reports.push([room, size]); });
+  const big = link.subscribe('n_big', collector());
+  const small = link.subscribe('n_small', collector());
+  link.connect();
+  const socket = mux.sockets[0];
+
+  assert.equal(big.send(new Uint8Array(100)), false, 'an oversized frame was sent');
+  assert.equal(socket.sent.some((f) => f.room === 'n_big'), false, 'it reached the wire');
+  assert.deepEqual(reports, [['n_big', encodeMuxFrame('n_big', new Uint8Array(100)).byteLength]]);
+  assert.equal(link.connected, true, 'one room took the link down');
+  assert.equal(timers.filter((t) => t !== undefined).length, 0, 'a reconnect was scheduled');
+
+  // ⚠ Everything after it for that room is refused on this socket too, or a flush's
+  // SyncStep1 would be answered as though the refused frame had gone.
+  assert.equal(big.send(bytes(0, 0, 1, 0)), false, 'a SyncStep1 went out behind a refused frame');
+  assert.equal(big.send(new Uint8Array(100)), false);
+  assert.equal(reports.length, 1, 'the same room was reported twice');
+  assert.deepEqual([...link.roomsTooLarge.keys()], ['n_big']);
+
+  assert.equal(small.send(bytes(7, 7)), true, 'another room stopped syncing');
+  assert.deepEqual(socket.sent.map((f) => f.room), ['n_small']);
+  assert.equal(link.stats.framesTooLarge, 3);
+
+  // The leave still goes, or the server goes on relaying the room to a client that left.
+  big.unsubscribe();
+  assert.equal(link.stats.leavesSent, 1, 'the leave of a refused room was refused');
+  // A note's room is released between publish attempts, and the note is still not syncing.
+  assert.deepEqual([...link.roomsTooLarge.keys()], ['n_big'], 'a released room stopped being named');
+  // Taken again, it gets a fresh try, or its handshake never goes and every attempt
+  // waits out the sync timeout.
+  const again = link.subscribe('n_big', collector());
+  assert.equal(again.send(bytes(7)), true, 'a room taken again could not even handshake');
+  assert.equal(link.roomsTooLarge.size, 0);
+});
+
+test('a refused room tries again on the next socket, and is not reported again', () => {
+  const { link, mux, fire } = makeLink({ maxFrameBytes: 64 });
+  const reports: string[] = [];
+  link.onFrameTooLarge((room) => { reports.push(room); });
+  const big = link.subscribe('n_big', collector());
+  link.connect();
+  assert.equal(big.send(new Uint8Array(100)), false);
+  assert.equal(link.roomsTooLarge.has('n_big'), true);
+
+  mux.dropSockets();
+  assert.equal(link.roomsTooLarge.has('n_big'), true, 'the refusal was forgotten while the link was down');
+  fire();
+  assert.equal(link.connected, true);
+  assert.equal(link.roomsTooLarge.has('n_big'), true, 'a new socket alone made the room look synced');
+  assert.equal(big.send(bytes(7)), true, 'a room that fits now was still refused');
+  assert.equal(link.roomsTooLarge.size, 0, 'a room whose frame went is still named');
+  assert.equal(big.send(new Uint8Array(100)), false);
+  assert.equal(link.roomsTooLarge.has('n_big'), true);
+  assert.deepEqual(reports, ['n_big'], 'the same room was reported on every socket');
+});
+
+test('a 1009 close does not reset the ladder, and an ordinary close after it does', () => {
+  const { link, mux, timers, fire } = makeLink();
+  link.subscribe('n_big', collector());
+  link.connect();
+
+  // A server with a smaller limit than this client's: every socket opens, and
+  // every one is closed with 1009 for the frame the room sends again on it.
+  const rungs: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    mux.sockets[mux.sockets.length - 1].serverClose(1009);
+    const armed = timers.filter((t) => t !== undefined);
+    rungs.push(armed[armed.length - 1].ms);
+    fire();
+    assert.equal(link.connected, true);
+  }
+  const top = MUX_RECONNECT_BACKOFF_MS[MUX_RECONNECT_BACKOFF_MS.length - 1];
+  assert.deepEqual(rungs, [...MUX_RECONNECT_BACKOFF_MS, top, top],
+    'a socket closed with 1009 put the ladder back on its first rung');
+
+  mux.sockets[mux.sockets.length - 1].serverClose(1006);
+  const armed = timers.filter((t) => t !== undefined);
+  assert.equal(armed[armed.length - 1].ms, MUX_RECONNECT_BACKOFF_MS[0],
+    'an ordinary close no longer starts the ladder again');
 });

@@ -415,6 +415,33 @@ test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that 
   }
 });
 
+test('a 1009 is logged once per workspace, with the workspace and the frame size', async () => {
+  const server = await startMuxHub({ persistDebounceMs: 600_000 });
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(' ')); };
+  try {
+    // An older client sends the same oversized frame on every reconnect.
+    const sends = [['w1', MAX_FRAME_BYTES + 1], ['w1', MAX_FRAME_BYTES + 2], ['w2', MAX_FRAME_BYTES + 3]];
+    for (const [workspace, bytes] of sends) {
+      const client = new MuxClient(server.muxUrl(workspace));
+      await client.connect();
+      client.sendRaw(Buffer.alloc(bytes));
+      assert.equal(await until(() => client.closeInfo !== null, 10_000), true, 'an oversized frame was accepted');
+      assert.equal(client.closeInfo.code, 1009);
+      assert.equal(server.lastMux().stats.frameTooLarge, bytes, 'the refused frame was not measured');
+      client.abort();
+    }
+    const logged = lines.filter((l) => l.includes('1009'));
+    assert.equal(logged.length, 2, `expected one line per workspace, got ${JSON.stringify(logged)}`);
+    assert.match(logged[0], new RegExp(`workspace w1: a ${MAX_FRAME_BYTES + 1}-byte frame`));
+    assert.match(logged[1], new RegExp(`workspace w2: a ${MAX_FRAME_BYTES + 3}-byte frame`));
+  } finally {
+    console.error = original;
+    await server.stop();
+  }
+});
+
 test('a socket that never reads is terminated once it has stayed over the ceiling', async () => {
   const ws = new FakeSocket();
   const hub = new FlakyHub();

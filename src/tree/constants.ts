@@ -384,6 +384,13 @@ export const MUX_SUBSCRIBE_SLOT_MS = 30_000;
 export const MUX_SUBSCRIBE_CEILING = 8_191;
 
 /**
+ * The largest frame the server accepts, `MAX_FRAME_BYTES` in `server/mux.js`: over
+ * it the server closes the socket with 1009. The link refuses a larger frame before
+ * sending it. A test holds the two equal.
+ */
+export const MUX_MAX_FRAME_BYTES = 32 * 1024 * 1024;
+
+/**
  * How many rooms hold a hydrated `Y.Doc` at once (spec §8.1).
  *
  * ⚠ REPORTED AT SLICE 4, NOT ENFORCED, and that is a decision rather than an

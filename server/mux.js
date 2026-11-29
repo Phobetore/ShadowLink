@@ -43,8 +43,10 @@ export const MUX_DOC_ID = '_mux';
 /**
  * The largest WebSocket message the server accepts, on either route; over it the
  * sender sees close code 1009. A client's largest frame is one room's whole state:
- * measured, 1 MiB for a 2,000-note tree at the path length limit, 4.11 MiB at the
- * room cap, and for a note its UTF-8 text plus about 50 B.
+ * measured, about 1.2 MiB for a 2,000-note tree at the path length limit, about
+ * 4.7 MiB at the room cap, and for a note its UTF-8 text plus about 50 B. The client
+ * refuses a larger frame before sending it (`MUX_MAX_FRAME_BYTES`, held equal by a
+ * test).
  */
 export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
@@ -348,6 +350,28 @@ const SHARED_WRITE_GATE = createFanoutGate(MUX_SNAPSHOT_WRITE_CONCURRENCY);
  */
 const WRITE_GOVERNOR = Symbol.for('shadowlink.mux.snapshotWriteGovernor');
 
+/**
+ * Workspaces whose 1009 has been logged, per hub. An older client sends the same
+ * frame again on every reconnect, so one line per workspace is what an operator
+ * can read.
+ */
+const LOGGED_TOO_LARGE = new WeakMap();
+
+function logTooLarge(hub, workspaceId, bytes) {
+  let logged = LOGGED_TOO_LARGE.get(hub);
+  if (logged === undefined) {
+    logged = new Set();
+    LOGGED_TOO_LARGE.set(hub, logged);
+  }
+  if (logged.has(workspaceId)) return;
+  logged.add(workspaceId);
+  const frame = typeof bytes === 'number' ? `a ${bytes}-byte frame` : 'a frame';
+  console.error(
+    `[mux] workspace ${workspaceId}: ${frame} was over the size limit, so its socket was`
+    + ' closed with 1009; later ones from this workspace are not logged',
+  );
+}
+
 /** The write governor installed on `hub`, or undefined. Test/diagnostic. */
 export function snapshotWriteGovernor(hub) {
   return hub?.[WRITE_GOVERNOR];
@@ -633,6 +657,8 @@ export function attachMux(ws, {
     peakFanoutInFlight: 0,
     /** Last contained error, for diagnostics. Never thrown at a caller. */
     lastError: null,
+    /** The size of a frame `ws` refused with 1009, as its header declared it, or null. */
+    frameTooLarge: null,
   };
 
   let closed = false;
@@ -891,7 +917,14 @@ export function attachMux(ws, {
 
   ws.on('message', onMessage);
   ws.on('close', shutdown);
-  ws.on('error', shutdown);
+  ws.on('error', (err) => {
+    if (err?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+      // `ws` has no public read of the length the frame header declared.
+      stats.frameTooLarge = ws._receiver?._totalPayloadLength ?? null;
+      logTooLarge(hub, workspaceId, stats.frameTooLarge);
+    }
+    shutdown();
+  });
 
   return {
     workspaceId,
