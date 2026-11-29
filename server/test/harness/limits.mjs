@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test, assert } from './runner.mjs';
 import { startServer } from './server.mjs';
 import {
-  MAX_FRAME_BYTES, MuxClient, SYNC, sleep, syncPayload, textOfUpdate, until, updateFor,
+  MAX_FRAME_BYTES, MuxClient, RoomClient, SYNC, sleep, syncPayload, textOfUpdate, until, updateFor,
   updateFrameOfLength,
 } from './mux.mjs';
 
@@ -115,6 +115,31 @@ export function registerLimitCases(basePort) {
       }
     } finally {
       client.abort();
+      await server.stop();
+      server.cleanup();
+    }
+  });
+
+  test('82c a note over the frame limit crosses the per-room route', async () => {
+    const server = await startServer({ port: basePort + 2 });
+    const sender = new RoomClient(server.url(ROOM, 'limits'));
+    const peer = new RoomClient(server.url(ROOM, 'limits'));
+    try {
+      await sender.connect();
+      await peer.connect();
+      let closed = null;
+      sender.ws.on('close', (code) => { closed = code; });
+      const size = MAX_FRAME_BYTES + 1024 * 1024;
+      sender.insert('y'.repeat(size));
+      assert.equal(
+        await peer.waitFor(() => peer.text.length === size, 60_000), true,
+        'the note never reached a peer on the per-room route',
+      );
+      assert.equal(closed, null, 'the per-room route refused the note');
+      assert.equal((await health(server)).status, 200);
+    } finally {
+      sender.destroy();
+      peer.destroy();
       await server.stop();
       server.cleanup();
     }

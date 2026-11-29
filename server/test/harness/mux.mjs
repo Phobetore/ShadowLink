@@ -298,7 +298,8 @@ export async function startMuxHub({
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'sl-mux-'));
   const hub = new DocHub(dataDir, { persistDebounceMs });
   const httpServer = createServer((_req, res) => { res.writeHead(404).end(); });
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  const muxWss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  const roomWss = new WebSocketServer({ noServer: true });
   /** Every mux handle this server created, newest last. */
   const muxes = [];
   /** Upgrades the shipped auth refused, as `{ url, code }`. */
@@ -312,6 +313,7 @@ export async function startMuxHub({
       socket.destroy();
       return;
     }
+    const wss = result.docId === MUX_DOC_ID ? muxWss : roomWss;
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (result.docId === MUX_DOC_ID) {
         muxes.push(attachMux(ws, {
@@ -349,7 +351,7 @@ export async function startMuxHub({
       return `ws://127.0.0.1:${port}/${room}?t=${key}&w=${workspace}`;
     },
     async stop() {
-      for (const client of wss.clients) {
+      for (const client of [...muxWss.clients, ...roomWss.clients]) {
         try { client.terminate(); } catch { /* already gone */ }
       }
       // Every write this server still owes must land before the directory it
@@ -366,7 +368,8 @@ export async function startMuxHub({
       // ...and the debounced writes that were already enqueued when the timers
       // were cancelled, which no fan-out is waiting on.
       await Promise.all([...hub._persistChain.values()]);
-      wss.close();
+      muxWss.close();
+      roomWss.close();
       await new Promise((res) => { httpServer.close(res); });
       await sleep(20);
       try { rmSync(dataDir, { recursive: true, force: true }); } catch { /* ignore */ }

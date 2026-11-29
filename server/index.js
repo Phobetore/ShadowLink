@@ -51,7 +51,10 @@ const httpServer = createServer((req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+const muxWss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+// The per-room route keeps ws's own limit: its client sends a note's whole state in one
+// message and cannot tell a refusal from a dropped connection, so it would resend for ever.
+const roomWss = new WebSocketServer({ noServer: true });
 
 httpServer.on('upgrade', (req, socket, head) => {
   const result = authorizeUpgrade(req.url, (key) => auth.validateServerKey(key));
@@ -60,6 +63,7 @@ httpServer.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
+  const wss = result.docId === MUX_DOC_ID ? muxWss : roomWss;
   wss.handleUpgrade(req, socket, head, (ws) => {
     // `_mux` matches the upgrade's `DOC_RE`, so this route needs no grammar change
     // and a client that never names it takes the branch below unaffected. The

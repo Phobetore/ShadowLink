@@ -369,7 +369,8 @@ test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that 
   const server = await startMuxHub({ persistDebounceMs: 600_000 });
   const sender = new MuxClient(server.muxUrl('w1'));
   const peer = new MuxClient(server.muxUrl('w1'));
-  const perRoom = new RoomClient(server.roomUrl('small', 'w1'));
+  const perRoom = new RoomClient(server.roomUrl('roomy', 'w1'));
+  const perRoomPeer = new RoomClient(server.roomUrl('roomy', 'w1'));
   try {
     await sender.connect();
     await peer.connect();
@@ -396,10 +397,17 @@ test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that 
     peer.pushUpdate('small', updateFor('still relaying'));
     assert.equal(await until(() => server.hub.getText('w1/small') === 'still relaying', 3000), true);
 
+    // The per-room route keeps ws's own limit, so a note that size still crosses there.
     await perRoom.connect();
-    const closed = new Promise((resolve) => { perRoom.ws.on('close', resolve); });
-    perRoom.ws.send(Buffer.alloc(MAX_FRAME_BYTES + 1));
-    assert.equal(await closed, 1009, 'the per-room route has no limit');
+    await perRoomPeer.connect();
+    let perRoomClosed = null;
+    perRoom.ws.on('close', (code) => { perRoomClosed = code; });
+    perRoom.insert('y'.repeat(MAX_FRAME_BYTES + 1));
+    assert.equal(
+      await perRoomPeer.waitFor(() => perRoomPeer.text.length === MAX_FRAME_BYTES + 1, 30_000), true,
+      'a message over the frame limit did not cross the per-room route',
+    );
+    assert.equal(perRoomClosed, null, 'the per-room route refused it');
 
     assert.equal(MAX_FRAME_BYTES, 32 * 1024 * 1024, 'the shipped limit moved');
     assert.equal(
@@ -410,6 +418,7 @@ test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that 
     sender.abort();
     peer.abort();
     perRoom.destroy();
+    perRoomPeer.destroy();
     await server.stop();
   }
 });

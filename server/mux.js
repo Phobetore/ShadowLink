@@ -25,8 +25,8 @@ import { isValidDocId } from './upgradeAuth.js';
 export const MUX_DOC_ID = '_mux';
 
 /**
- * The largest WebSocket message the server accepts, on either route; over it the
- * sender sees close code 1009. A client's largest frame is one room's whole state:
+ * The largest WebSocket message this route accepts; over it the sender sees close
+ * code 1009. A client's largest frame is one room's whole state:
  * measured, about 1.2 MiB for a 2,000-note tree at the path length limit, about
  * 4.7 MiB at the room cap, and for a note its UTF-8 text plus about 50 B. The client
  * refuses a larger frame before sending it (`MUX_MAX_FRAME_BYTES`, held equal by a

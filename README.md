@@ -276,8 +276,8 @@ it and the same scenario passing with it:
   written now until they press it.
 - **A note too large for the server no longer takes the connection down.** It made
   the plugin reconnect about once a second, for ever, sending the whole note each
-  time. Now that one note is named and refused, and the rest keeps syncing, except
-  on the compatibility connection ([below](#what-it-does-not-do)).
+  time. Now that one note is named and refused, and the rest keeps syncing
+  ([below](#what-it-does-not-do)).
 
 The undo fix is worth a sentence of its own, because it removed a mechanism rather
 than adding one: undo works because the second undo history is gone, not because a
@@ -330,10 +330,10 @@ Real limitations of the current release, not hypothetical ones.
   to the server, and the server takes nothing larger. You are told once, the status
   bar's tooltip names the note, and the rest of the vault keeps syncing. Cut it back
   under the limit while it is open and it still does not sync until you close and
-  reopen it. That is on the default connection. On the compatibility connection,
-  which the settings offer and which the plugin falls back to when the default one
-  cannot be used, a note this large still makes it reconnect several times a
-  second, sending the note each time.
+  reopen it. That is on the default connection. The compatibility connection, which
+  the settings offer and which the plugin falls back to when the default one cannot
+  be used, carries a note up to about 100 MB. Past that it reconnects for ever,
+  sending the note each time, and nothing says so.
 - **New attachments can land outside the shared folder.** Obsidian's *Default
   location for new attachments* is a vault-wide setting whose default is the vault
   root. If yours points outside the share, an image you drag into a shared note is
