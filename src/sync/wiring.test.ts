@@ -717,6 +717,20 @@ test('no scheduled pass runs before the bootstrap is ready', () => {
   assert.ok(gate < run.indexOf('this.reconciler.reconcile('), 'before it runs anything');
 });
 
+// Binding a note whose file differs from the workspace's copy replaces the file. Before the
+// first sync, or after it was cancelled, that is a write the user has not agreed to.
+test('no note is bound before the bootstrap is ready', () => {
+  const binds = block('\n  private bindsNow(path: string): boolean {', 'main.ts no longer has bindsNow');
+  assert.ok(binds.includes("this.bootstrap.phase === 'ready' && this.isSharedNote(path)"));
+  const opened = block(
+    "\n    plugin.registerEvent(plugin.app.workspace.on('file-open', (file) => {",
+    'main.ts no longer listens to file-open',
+  );
+  assert.ok(opened.includes('this.session.open(path !== null && this.bindsNow(path) ? path : null)'));
+  const start = block('\n  async start(): Promise<void> {', 'main.ts no longer defines start()');
+  assert.ok(start.includes('if (active !== null && this.bindsNow(active.path)) {'));
+});
+
 test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
 });

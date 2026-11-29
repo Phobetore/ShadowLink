@@ -663,7 +663,7 @@ class SyncRuntime {
     // `file-open`, so without this the one note the user is actually looking at
     // is the one note that does not collaborate until they switch away and back.
     const active = this.plugin.app.workspace.getActiveFile();
-    if (active !== null && this.isSharedNote(active.path)) {
+    if (active !== null && this.bindsNow(active.path)) {
       void this.session.open(active.path);
     }
 
@@ -805,7 +805,7 @@ class SyncRuntime {
 
     plugin.registerEvent(plugin.app.workspace.on('file-open', (file) => {
       const path = file === null ? null : file.path;
-      void this.session.open(path !== null && this.isSharedNote(path) ? path : null);
+      void this.session.open(path !== null && this.bindsNow(path) ? path : null);
     }));
   }
 
@@ -1164,6 +1164,14 @@ class SyncRuntime {
     if (this.shareRoot === '') return false;
     if (!path.toLowerCase().endsWith('.md')) return false;
     return path.startsWith(`${this.shareRoot}/`);
+  }
+
+  /**
+   * A shared note, once the first sync has run. Before that, or after it was cancelled,
+   * binding one can replace the file with the workspace's copy.
+   */
+  private bindsNow(path: string): boolean {
+    return this.bootstrap.phase === 'ready' && this.isSharedNote(path);
   }
 
   /** One failing handler must never take the event pipeline down with it. */
