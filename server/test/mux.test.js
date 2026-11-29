@@ -362,7 +362,7 @@ test('MUX_MAX_ROOMS_PER_SOCKET caps new rooms and leaves the open ones alone', (
   assert.equal(ws.readyState, 1);
   assert.equal(ws.terminated, false);
 
-  assert.equal(MUX_MAX_ROOMS_PER_SOCKET, 8_192, 'the shipped cap moved (spec §8.1)');
+  assert.equal(MUX_MAX_ROOMS_PER_SOCKET, 8_192, 'the shipped cap moved');
 });
 
 test('a frame at MAX_FRAME_BYTES is relayed, and one byte more closes only that socket with 1009', async () => {

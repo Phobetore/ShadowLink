@@ -417,7 +417,7 @@ function parseArgs(argv) {
 }
 
 const USAGE = `
-sweep-blobs — move unreferenced attachment blobs out of the store (spec §6.5)
+sweep-blobs — move unreferenced attachment blobs out of the store
 
   --dir <path>        data directory (default $PERSISTENCE_DIR or ./data)
   --workspace <id>    only this workspace

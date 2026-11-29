@@ -766,7 +766,7 @@ test('both ends of the I7 publish deferral are wired to the session (§6.2)', ()
 // healthy in the status bar, keep its whole structural sync, and never publish
 // another note. Nothing type-checks this: `onUnsupported` is optional, and a
 // registry with no switch is a registry that compiles.
-test('an unsupported link moves the note rooms too, not just the tree (P3 §4)', () => {
+test('an unsupported link moves the note rooms too, not just the tree', () => {
   const ctor = block(
     '\n  constructor(private readonly plugin: ShadowLinkPlugin, deviceId: string) {',
     'main.ts no longer defines the runtime constructor',
@@ -796,7 +796,7 @@ test('an unsupported link moves the note rooms too, not just the tree (P3 §4)',
 // down. `RegistryDocPort.destroy()` only gives that port's own handles back; a
 // session still holding one would keep a socket subscription and a `Y.Doc` alive
 // past the runtime that built them.
-test('dispose tears the room registry down, and before the link (P3 §1.1)', () => {
+test('dispose tears the room registry down, and before the link', () => {
   const dispose = body('\n  async dispose(): Promise<void> {', 'main.ts no longer defines dispose');
   const rooms = dispose.indexOf('this.rooms.destroy()');
   const mux = dispose.indexOf('this.mux.destroy()');

@@ -36,7 +36,7 @@ const auth = new Auth(config.persistenceDir);
 await auth.bootstrap(`ws://0.0.0.0:${config.port}`);
 
 console.log('\n========================================');
-console.log('  SHADOWLINK SERVER (P0 — text sync)');
+console.log('  SHADOWLINK SERVER');
 console.log('========================================');
 console.log(`  Port:       ${config.port}`);
 console.log(`  Creds file: ${config.persistenceDir}/SHADOWLINK_ADMIN_CREDS.txt`);

@@ -1142,7 +1142,7 @@ async function main() {
   const rooms = registerRoomCases(() => server, LEGACY_PORT + 40);
   registerLimitCases(LEGACY_PORT + 50);
 
-  console.log('ShadowLink — structural end-to-end (P1 spec §10 Group C, P2 spec §11 Group C)\n');
+  console.log('ShadowLink — structural end-to-end\n');
   let summary = { failed: 1, passed: 0, skipped: 0 };
   try {
     server = await startServer({ port: PORT });

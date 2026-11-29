@@ -3460,7 +3460,7 @@ test('nothing in the decision is normalised, at any point', () => {
 
 // ================================================================ source guards
 
-test('the path-derived room encoder is gone (spec §6.3: no migration)', () => {
+test('the path-derived room encoder is gone, and rooms keyed by path are not migrated', () => {
   const source = readFileSync(new URL('./WorkspaceSession.ts', import.meta.url), 'utf8');
   assert.equal(source.includes('toDocId'), false, 'toDocId must be deleted entirely');
   assert.equal(source.includes('btoa'), false, 'no base64url path encoding survives');

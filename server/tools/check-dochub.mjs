@@ -98,9 +98,9 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileUR
     console.error('\nDocHub is NOT untouched:\n');
     for (const line of failures) console.error(`  - ${line}`);
     console.error(
-      '\nP3 spec §4: the mux was measured against an UNMODIFIED DocHub, and the'
-      + '\nslice that introduced it ships on that claim. Revert the change, or'
-      + '\nre-measure the transport and move the pin in the same commit.\n',
+      '\nThe mux was measured against this exact DocHub.js, and it ships on that'
+      + '\nclaim. Revert the change, or re-measure the transport and move the pin'
+      + '\nin the same commit.\n',
     );
     process.exit(1);
   }
