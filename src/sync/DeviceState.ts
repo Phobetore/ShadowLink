@@ -1,7 +1,7 @@
 // src/sync/DeviceState.ts
-// Per-device, non-CRDT state (spec §2.5) behind an injected storage port.
+// Per-device, non-CRDT state behind an injected storage port.
 //
-// Everything here is a LOCAL fact about this machine: which node is materialized
+// Everything here is a local fact about this machine: which node is materialized
 // at which path, which nodes this device may publish, what the user already
 // declined, and how many remote deletions have been applied recently. None of it
 // belongs in the tree document, because none of it is true for any other peer.
@@ -11,9 +11,9 @@
 // by a different machine routinely appears in this machine's plugin directory.
 // Applying its `materialized` map here would replay another machine's layout as a
 // mass relocation, and applying its `declinedNodes` would silently disable
-// deletions. So the file is trusted only when it names THIS device and THIS
-// workspace, and is discarded whole otherwise. A cold start is not an error —
-// every map below is re-derivable from the tree plus the disk (spec §4.5).
+// deletions. So the file is trusted only when it names this device and this
+// workspace, and is discarded whole otherwise. A cold start is not an error:
+// every map below is re-derivable from the tree plus the disk.
 //
 // No `obsidian` import, no node builtins.
 
@@ -25,19 +25,17 @@ import {
 import { isValidWorkspaceId } from '../tree/ids.ts';
 
 /**
- * Persistence for one opaque blob.
+ * Persistence for one opaque blob. Not atomic.
  *
- * This used to promise an ATOMIC write — "`.tmp`, then `adapter.rename`" — and
- * the real implementation cannot keep it. Obsidian's adapter refuses a rename
- * onto an occupied destination, deterministically and on every platform, so only
- * the FIRST write of a key is atomic and every one after it overwrites the live
- * file in place. `ObsidianStatePort.ts`'s header has the whole story, including
- * what a crash inside that window costs and why the removal call that would
- * change it was weighed and refused.
+ * Obsidian's adapter refuses a rename onto an occupied destination, on every
+ * platform, so only the first write of a key is atomic and every later one
+ * overwrites the live file in place. `ObsidianStatePort.ts`'s header says what a
+ * crash inside that window costs and why the removal call that would avoid it is
+ * not used.
  *
- * What survives of the promise, and what `load()` below is built on: a torn state
- * file read back on the next start is indistinguishable from a corrupt one, so it
- * must cold-start rather than partially adopt.
+ * What `load()` below is built on: a torn state file read back on the next start
+ * is indistinguishable from a corrupt one, so it must cold-start rather than
+ * partially adopt.
  */
 export interface StatePort {
   read(key: string): Promise<string | null>;
@@ -62,7 +60,7 @@ export interface ContentHashEntry {
   len: number;
   /**
    * The file's modification time when the hash was recorded. The cheap staleness
-   * oracle: the recorded hash is trusted only when size AND mtime still agree.
+   * oracle: the recorded hash is trusted only when size and mtime still agree.
    * Optional, because a device that never observed one must re-hash rather than
    * assume.
    */
@@ -75,43 +73,41 @@ export interface StagingEntry {
   at: number;
 }
 
-/** Spec §2.5. */
 export interface DeviceStateData {
   v: 1;
   deviceId: string;
   workspaceId: string;
   /** nodeId -> the vault path this device actually wrote it to. */
   materialized: Record<string, string>;
-  /** nodeIds this device created, and may therefore publish (spec R-S1, invariant I5). */
+  /** nodeIds this device created, and may therefore publish (only a creator seeds). */
   owned: Record<string, true>;
   publish: Record<string, PublishEntry>;
-  /** Last CONFIRMED document text per node — the basis of the `proven` check in §5.3. */
+  /** Last confirmed document text per node: the basis of the deletion `proven` check. */
   contentHash: Record<string, ContentHashEntry>;
   /** Remote deletes the user chose to keep locally. */
   declinedNodes: string[];
-  /** fold(vaultPath) of the same, so a lost nodeId cannot re-share them (invariant I13). */
+  /** fold(vaultPath) of the same, so a lost nodeId cannot re-share them. */
   declinedPaths: string[];
-  /** Applied remote deletions, for the rate window (§5.4). */
+  /** Applied remote deletions, for the delete rate window. */
   deleteBudget: Array<{ at: number }>;
   staging: Record<string, StagingEntry>;
 
-  // ------------------------------------------------- attachments (spec §8.4)
+  // ------------------------------------------------- attachments
   //
-  // All three are LOCAL facts about this machine's fetching decisions, which is
+  // All three are local facts about this machine's fetching decisions, which is
   // why they are here and not in the tree: another device's disk, budget and
   // dismissed notices are none of this one's business.
 
   /**
-   * nodeId -> attachment BYTES this device chose not to fetch yet (§7.2).
+   * nodeId -> attachment bytes this device chose not to fetch yet.
    *
-   * Usually there is nothing on disk for it at all — the node was never
-   * materialized here. It also covers the narrower case where an older version IS
-   * on disk and the REPLACEMENT was held back, which from the user's side is the
-   * same fact ("this version has not been downloaded") and takes the same remedy.
-   * The `sha256` says which of the two it is: it always names the bytes the tree
-   * wants here, never the bytes on disk.
+   * Usually there is nothing on disk for it at all: the node was never
+   * materialized here. It also covers an older version on disk whose replacement
+   * was held back, which from the user's side is the same fact ("this version has
+   * not been downloaded") and takes the same remedy. The `sha256` always names the
+   * bytes the tree wants here, never the bytes on disk.
    *
-   * A session-budget refusal is deliberately absent from here — that is a
+   * A session-budget refusal is deliberately absent from here: that is a
    * statement about one run of the plugin, not about the share.
    */
   fetchDeferred: Record<string, { sha256: string; bytes: number }>;
@@ -131,19 +127,18 @@ const STATE_VERSION = 1;
 /**
  * Filename within the plugin's data directory; the port resolves the directory.
  *
- * The id is CHECKED here, not trusted, and this is the half of that check that is
+ * The id is checked here, not trusted, and this is the half of that check that is
  * a safety property. The settings tab refuses an unusable id at the keystroke,
- * which protects ids typed since it started doing so — while `data.json` is a
- * plain file people open, it is replicated between machines by everything that
- * syncs `.obsidian/`, and it was written by whatever version of this plugin ran
- * last. `ObsidianStatePort` joins what comes back from here onto
- * `.obsidian/plugins/shadowlink/` with `normalizePath`, and `normalizePath` tidies
- * slashes without resolving `..`.
+ * but `data.json` is a plain file people open, it is replicated between machines
+ * by everything that syncs `.obsidian/`, and it was written by whatever version
+ * of this plugin ran last. `ObsidianStatePort` joins what comes back from here
+ * onto `.obsidian/plugins/shadowlink/` with `normalizePath`, and `normalizePath`
+ * tidies slashes without resolving `..`.
  *
- * A THROW, never a substitute name (I15). A refusal costs a cold start, which is
- * recoverable by construction (spec §4.5) and loses nothing; quietly falling back
- * to some other filename would let two workspaces share one state file, each
- * discarding the other's on load, for ever and without a word.
+ * A throw, never a substitute name. A refusal costs a cold start, which is
+ * recoverable and loses nothing; quietly falling back to some other filename
+ * would let two workspaces share one state file, each discarding the other's on
+ * load, for ever and without a word.
  */
 export function deviceStateKey(workspaceId: string, deviceId: string): string {
   if (!isValidWorkspaceId(workspaceId)) {
@@ -317,7 +312,7 @@ export class DeviceState {
       raw = await this.port.read(this.key);
     } catch {
       // An unreadable file is exactly as untrustworthy as an absent one, and a
-      // cold start is recoverable (spec §4.5). Throwing here would abort boot.
+      // cold start is recoverable. Throwing here would abort boot.
       raw = null;
     }
     if (raw === null) return this.coldStart();
@@ -331,8 +326,8 @@ export class DeviceState {
     if (!isRecord(parsed)) return this.coldStart();
     if (parsed.v !== STATE_VERSION) return this.coldStart();
 
-    // Spec §2.5: the identity check. Discard the file ENTIRELY on a mismatch —
-    // no merging, no partial trust.
+    // The identity check. Discard the file entirely on a mismatch: no merging,
+    // no partial trust.
     if (parsed.deviceId !== this.deviceId || parsed.workspaceId !== this.workspaceId) {
       return this.coldStart();
     }
@@ -360,18 +355,15 @@ export class DeviceState {
   }
 
   /**
-   * Flush only when the bytes would DIFFER from the last write this instance made.
+   * Flush only when the bytes would differ from the last write this instance made.
    *
    * The reconciler ends every pass here, and a converged share reconciles on every
-   * remote change: rebuilding the same maps out of the same evidence and writing
-   * them again is a whole-object serialization plus a disk write, repeatedly, for
-   * a file that did not move. On a share with a thousand attachments that is
+   * remote change: rewriting an unchanged file is a whole-object serialization
+   * plus a disk write each time. On a share with a thousand attachments that is
    * megabytes every couple of seconds on a phone.
    *
-   * It is a SEPARATE method rather than a change to `flush`, because `flush`'s
-   * contract — called on unload, before a rename, after a staging journal entry —
-   * is "the disk now holds this", and a caller that needs that guarantee must not
-   * have it quietly turned into "…unless I thought nothing changed".
+   * Separate from `flush`, whose callers (unload, before a rename, after a
+   * staging journal entry) need "the disk now holds this" unconditionally.
    *
    * @returns true when a write was actually issued.
    */
@@ -392,7 +384,7 @@ export class DeviceState {
 
   // ---------------------------------------------------------- delete rate window
 
-  /** Record one APPLIED remote deletion (spec §5.4). */
+  /** Record one applied remote deletion. */
   recordDeletion(at: number = this.now()): void {
     this.data.deleteBudget.push({ at });
   }
@@ -406,8 +398,8 @@ export class DeviceState {
   }
 
   /**
-   * True once the window is full. The budget is PERSISTED, so a restart cannot
-   * reset it — that is what turns the circuit breaker from a nuisance into a
+   * True once the window is full. The budget is persisted, so a restart cannot
+   * reset it: that is what turns the circuit breaker from a nuisance into a
    * containment mechanism for a peer deleting hundreds of files.
    */
   deleteBudgetExhausted(at: number = this.now()): boolean {
@@ -437,7 +429,7 @@ export class DeviceState {
     // Serialize at write time, not at schedule time, so the newest state wins.
     const json = JSON.stringify(this.data);
     await this.port.write(this.key, json);
-    // Only after the port RETURNED: a write that threw did not reach the disk, and
+    // Only after the port returned: a write that threw did not reach the disk, and
     // recording it would let `flushIfChanged` skip the retry.
     this.lastWritten = json;
   }

@@ -1,14 +1,12 @@
 // src/sync/PublishQueue.test.ts
 //
-// Spec §6.2. Every test runs against the in-memory fakes plus a real `TreeDoc`,
-// so the `s` write is observed through the same Y.Map the rest of the workspace
-// reads it from.
+// Every test runs against the in-memory fakes plus a real `TreeDoc`, so the `s`
+// write is observed through the same Y.Map the rest of the workspace reads it from.
 //
-// The queue is the one place in P1 that WRITES a note's first bytes into a shared
-// document, so most of what follows is about the four ways that goes wrong:
-// two devices seeding the same doc (I5), seeding a doc that never synced (I4),
-// writing under a live editor binding (I7), and marking a node published before
-// the update came back (I17).
+// The queue writes a note's first bytes into a shared document, so most of what
+// follows is about the four ways that goes wrong: two devices seeding the same
+// doc, seeding a doc that never synced, writing under a live editor binding, and
+// marking a node published before the update came back.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,9 +72,9 @@ interface Harness {
   open: { id: string | null };
   notices: string[];
   /**
-   * What the injected `sleep` does — the test's chance to change the file DURING
+   * What the injected `sleep` does: the test's chance to change the file during
    * the settle window, which is the only way to exercise the check that exists
-   * because Obsidian announces a file before it is finished (§3.2).
+   * because Obsidian announces a file before it is finished.
    */
   settle: { run: () => Promise<void> };
   /** Mint an owned, materialized, unpublished node holding `text` on disk. */
@@ -106,7 +104,7 @@ function makeHarness(over: Partial<PublishQueueDeps> = {}): Harness {
     tree,
     openNodeId: () => open.id,
     now: () => clock.now,
-    // Deterministic, so the settle window (§3.2) is a step the test controls
+    // Deterministic, so the settle window is a step the test controls
     // rather than 400 ms of real time in every attachment case.
     settleMs: 0,
     sleep: () => settle.run(),
@@ -185,14 +183,11 @@ function portOf(inner: FakeVault): VaultPort {
 }
 
 /**
- * I17, asserted against the two places the invariant actually names.
- *
- * A base is a claim that these exact bytes are simultaneously in the WORKSPACE and
- * on THIS DISK. A test that spells the expected sha256 out as a literal cannot
- * tell the two apart — it passes just as happily when the literal is the remote
- * document's text and the disk holds something else, which is precisely the bug
- * this file used to assert. So the expectation is read back from the disk and from
- * the content doc rather than written down.
+ * A base is a claim that these exact bytes are in the workspace and on this disk
+ * at once. A test that spells the expected sha256 out as a literal cannot tell the
+ * two apart: it passes just as well when the literal is the remote document's text
+ * and the disk holds something else. So the expectation is read back from the disk
+ * and from the content doc rather than written down.
  */
 async function assertBaseIsOnDisk(h: Harness, id: string): Promise<void> {
   const path = h.state.data.materialized[id];
@@ -205,7 +200,7 @@ async function assertBaseIsOnDisk(h: Harness, id: string): Promise<void> {
   assert.equal(onDisk, inWorkspace, `the disk and the workspace differ, so there is no base to name`);
 }
 
-/** I18, exactly as the engine applies it: compare and hash on normalized endings. */
+/** Compare and hash on normalized line endings, as the engine does. */
 function normLF(text: string): string {
   return text.replace(/\r\n/g, '\n');
 }
@@ -218,15 +213,14 @@ interface PeerVault {
 }
 
 /**
- * Run the REAL reconciler on a second device against the tree this harness's queue
- * just wrote — its own vault, its own device state, and the SAME `FakeDocs`,
- * because one workspace has one content document and the peer opens the very room
- * the publish arm just touched.
+ * Run the real reconciler on a second device against the tree this harness's queue
+ * just wrote: its own vault, its own device state, and the same `FakeDocs`, because
+ * one workspace has one content document and the peer opens the very room the
+ * publish arm just touched.
  *
- * A queue test can only assert what the tree says. What `s` MEANS happens on the
- * other machine, and for a note it means exactly one thing: `Reconciler.materialize`
- * writes the document's text to the canonical path. That is the assertion worth
- * having, because a 0-byte file there is the harm — not the bit in the tree.
+ * What `s` means happens on the other machine, and for a note it means one thing:
+ * `Reconciler.materialize` writes the document's text to the canonical path. A
+ * 0-byte file there is the harm, not the bit in the tree.
  */
 async function peerReconcile(h: Harness): Promise<PeerVault> {
   const vault = new FakeVault();
@@ -252,7 +246,7 @@ async function peerReconcile(h: Harness): Promise<PeerVault> {
   return { files: vault.snapshot(), notices };
 }
 
-// ---------------------------------------------------------------- I5: only the creator publishes
+// ---------------------------------------------------------------- only the creator publishes
 
 test('the owner publishes: the doc is seeded, `s` is set and the hash is recorded', async () => {
   const h = makeHarness();
@@ -276,12 +270,10 @@ test('the owner publishes: the doc is seeded, `s` is set and the hash is recorde
 });
 
 test('a file holding a lone \\r seeds a document that holds none (I18)', async () => {
-  // The queue is one of only two writers that put disk bytes into a content
-  // document, so it is one of the two places the "a content document contains no
-  // `\r`, ever" guarantee is made. The normalizer here handled `\r\n` and not a
-  // lone `\r`, so a classic-Mac file seeded a document that could never afterwards
-  // be bound into an editor: CodeMirror normalizes both, the two sides never
-  // compared equal, and the note refused to mount for the rest of its life.
+  // The queue is one of two writers that put disk bytes into a content document,
+  // so it is one of the two places that guarantee a content document never holds
+  // a `\r`. A lone `\r` left in one would keep the note from ever binding into an
+  // editor: CodeMirror normalizes both forms, so the two sides never compare equal.
   const h = makeHarness();
   const id = h.add('mac.md', 'one\rtwo\r\nthree');
 
@@ -296,9 +288,9 @@ test('a file holding a lone \\r seeds a document that holds none (I18)', async (
   }, 'and the base names the normalized form, which is the only form there is');
 });
 
-// I5 is the invariant with the worst failure mode in P1: two devices seeding one
-// content doc do not conflict, they CONCATENATE, and every peer's note ends up
-// holding both copies. The gate is therefore checked at both ends of the queue.
+// Two devices seeding one content doc do not conflict, they concatenate, and every
+// peer's note ends up holding both copies. So only the creator publishes, and the
+// gate is checked at both ends of the queue.
 test('a node this device does not own is never queued and never published', async () => {
   const h = makeHarness();
   const id = h.add('todo.md', 'the body');
@@ -328,18 +320,16 @@ test('a pending entry restored for a node we do not own is refused, not acted on
   assert.equal(h.docs.calls.length, 0, 'not one doc call (I5)');
   assert.equal(h.vault.callsTo('read').length, 0, 'and not one disk read');
   assert.equal(h.tree.get(id)!.s, undefined);
-  // KEPT AND REPORTED, NEVER DROPPED — and this assertion used to read
-  // `pendingCount() === 1`, which is where the entry was reported and it was the
-  // wrong number: nothing about this entry is waiting to upload, and no amount
-  // of waiting changes it, so the status bar promised an upload for the lifetime
-  // of the vault. Kept is the half that matters and it is unchanged.
+  // Kept and reported, never dropped. It is not counted as pending: nothing about
+  // it is waiting to upload and no amount of waiting changes that, so counting it
+  // would have the status bar promise an upload for the lifetime of the vault.
   assert.deepEqual(h.state.data.publish[id].state, 'pending', 'the entry is kept');
   assert.equal(h.queue.pendingCount(), 0, 'and is not an upload in progress');
   assert.deepEqual(h.queue.blocked().map((b) => b.id), [id], 'it is reported here instead');
   assert.notEqual(h.queue.lastError(id), undefined, 'and it is not invisible');
 });
 
-// ---------------------------------------------------------------- I4: never seed an unsynced doc
+// ---------------------------------------------------------------- never seed an unsynced doc
 
 test('a content doc that did not sync is retried, and `pending` survives a restart', async () => {
   const h = makeHarness();
@@ -375,7 +365,7 @@ test('a content doc that did not sync is retried, and `pending` survives a resta
   assert.equal(h.tree.get(id)!.s, 1);
 });
 
-// ---------------------------------------------------------------- I7: single writer per file
+// ---------------------------------------------------------------- single writer per file
 
 test('a publish defers while the note is open, issuing no disk and no doc call', async () => {
   const h = makeHarness();
@@ -400,7 +390,7 @@ test('a publish defers while the note is open, issuing no disk and no doc call',
   assert.equal(h.tree.get(id)!.s, 1);
 });
 
-// ---------------------------------------------------------------- I17: confirm, then advance
+// ---------------------------------------------------------------- confirm, then advance
 
 test('`s` is written only after the flush has come back', async () => {
   const h = makeHarness();
@@ -454,7 +444,7 @@ test('an unconfirmed flush publishes nothing and backs off instead', async () =>
   assert.equal(h.state.data.publish[id].attempts, 1);
 });
 
-// ---------------------------------------------------------------- I5: an occupied doc is left alone
+// ---------------------------------------------------------------- an occupied doc is left alone
 
 test('a content doc that already holds text is never overwritten', async () => {
   const h = makeHarness();
@@ -469,18 +459,13 @@ test('a content doc that already holds text is never overwritten', async () => {
     h.docs.calls.filter((c) => c.op === 'insertIfEmpty').length, 0,
     'insertIfEmpty is not even attempted against a non-empty doc',
   );
-  // The node IS published — by the other device.
+  // The node is published, by the other device.
   assert.equal(h.tree.get(id)!.s, 1);
-  // ⚠ CHANGED, deliberately. This used to read "so the watermark is the remote
-  // text, never the local text this device happened to be holding", and assert
-  // `contentHash = hash('someone else got here first')`. That is the second site
-  // of the lying watermark: I17 says a base names bytes simultaneously in the
-  // WORKSPACE and on THIS DISK, and here the disk holds 'my local copy'. Recording
-  // the remote's hash makes the base describe a file that is not there — and
-  // recording the local's would let `isProvenNote` trash unpublished work. Neither
-  // is true, so neither is written. The full argument, with the deletion pass that
-  // measures the cost, is in "a base is not recorded for a remote text this disk
-  // does not hold (I17)" below.
+  // A base names bytes that are in the workspace and on this disk at once, and
+  // here the disk holds 'my local copy'. The remote's hash would describe a file
+  // that is not there, and the local's would let `isProvenNote` trash unpublished
+  // work, so neither is written. The deletion pass that measures the cost is in
+  // "a base is not recorded for a remote text this disk does not hold" below.
   assert.equal(
     h.state.data.contentHash[id], undefined,
     'no bytes are in the workspace and on this disk at once, so there is no base',
@@ -514,30 +499,23 @@ test('a doc seeded concurrently between the open and the insert is retried, not 
   assert.equal(h.state.data.publish[id].state, 'pending', 'it is retried instead');
 });
 
-// ------------------------------------------------ I6: an empty note is a note mid-write
+// ------------------------------------------------ an empty note is a note mid-write
 
 /**
- * ⚠ The defect that corrupted the first real share, and the reason `s` may not
- * mean "a flush came back".
+ * Why `s` may not mean "a flush came back".
  *
- * Obsidian's "New note" writes a ZERO-BYTE file and opens it, so for as long as it
- * takes the author to reach for the keyboard the vault holds a real, ordinary,
- * empty note. A drain in that window seeds nothing — `remote.length === 0 &&
- * text.length > 0` is false — flushes an empty document, which round-trips
- * perfectly, and marks the node published anyway.
+ * Obsidian's "New note" writes a zero-byte file and opens it, so until the author
+ * types, the vault holds a real, empty note. A drain in that window seeds nothing
+ * and flushes an empty document, which round-trips perfectly.
  *
- * `s === 1` is the WHOLE definition of "published" for a note (`isPublished`), so
- * every peer promotes the node out of `pending` and materializes it, and
- * materializing a document that holds nothing writes a 0-byte file on the
- * canonical path. `Reconciler`'s own comment states the rule that breaks: a
- * zero-byte file there is "worse than no file, because it looks correct and gets
- * deleted by hand". The hand deletion is a tombstone, and the tombstone propagates
- * to everyone — including the author, who was still typing.
+ * `s === 1` is the whole definition of "published" for a note (`isPublished`), so
+ * publishing it would have every peer materialize a document that holds nothing: a
+ * 0-byte file on the canonical path, which looks correct and gets deleted by hand.
+ * The hand deletion is a tombstone, and it propagates to everyone, including the
+ * author, who was still typing.
  *
- * The attachment arm has refused exactly this since P2 ("a zero-byte file is never
- * published, however settled it looks"). This is the same refusal, for the arm
- * where the consequence is worse: a 0-byte attachment is obviously broken, a
- * 0-byte note looks like a note the user emptied.
+ * The attachment arm refuses a zero-byte file the same way. A 0-byte attachment is
+ * obviously broken; a 0-byte note looks like a note the user emptied.
  */
 test('an empty note is not published, and no peer writes a 0-byte decoy (I6)', async () => {
   const h = makeHarness();
@@ -554,7 +532,7 @@ test('an empty note is not published, and no peer writes a 0-byte decoy (I6)', a
   assert.equal(h.state.data.publish[id].attempts, 0, 'and no rung of the ladder was charged');
   assert.deepEqual(h.notices, [], 'an empty note is ordinary; nobody is warned about one');
 
-  // Refusing to PUBLISH is not refusing to EXIST. The node keeps its id, its name
+  // Refusing to publish is not refusing to exist. The node keeps its id, its name
   // and its place in the tree; what a peer sees is a node under Pending.
   const derived = deriveTree(h.tree.entries());
   assert.deepEqual(derived.pending, [id], 'peers list it as pending, not as a file');
@@ -569,11 +547,11 @@ test('an empty note is not published, and no peer writes a 0-byte decoy (I6)', a
 test('a node the session published itself stops being work the queue owes (I7)', async () => {
   // `publishOne` defers on a node the session holds open, and a deferral is "not
   // now" rather than "not ever", so the entry stays pending and stays counted.
-  // The session publishes a brand-new note the moment it has a byte in it — it
-  // has to, because the queue may not touch a live document — so it is the one
-  // writer of `s` that owes the queue an answer. Without one, a note held open
-  // asks the reconciler for a full pass every 30 seconds for as long as it is
-  // open, and the status bar says "1 file waiting to upload" the whole time.
+  // The session publishes a brand-new note the moment it has a byte in it, since
+  // the queue may not touch a live document, so it is the one writer of `s` that
+  // owes the queue an answer. Without one, a note held open asks the reconciler
+  // for a full pass every 30 seconds while it is open, and the status bar says
+  // "1 file waiting to upload" the whole time.
   const h = makeHarness();
   const id = h.add('Untitled.md', 'the author started typing');
   h.queue.enqueue(id);
@@ -592,13 +570,13 @@ test('a node the session published itself stops being work the queue owes (I7)',
 });
 
 /**
- * The other half of the refusal, and the regression it would be easy to ship.
+ * The other half of the refusal.
  *
- * A note that is empty when it is created is the NORMAL case, not an edge one, so
- * "an empty note is never published" must not mean "a note created empty is never
- * published". Nothing re-admits the node — `enqueue` is a deliberate no-op for a
- * node that already has an entry — so the pending entry the refusal leaves behind
- * is the entire mechanism, and the next drain must be all it takes.
+ * A note that is empty when it is created is the normal case, so "an empty note is
+ * never published" must not mean "a note created empty is never published".
+ * Nothing re-admits the node (`enqueue` is a no-op for a node that already has an
+ * entry), so the pending entry the refusal leaves behind is the whole mechanism,
+ * and the next drain must be all it takes.
  */
 test('the same note publishes itself as soon as it has a byte in it', async () => {
   const h = makeHarness();
@@ -608,8 +586,8 @@ test('the same note publishes itself as soon as it has a byte in it', async () =
   await h.queue.drain();
   assert.equal(h.tree.get(id)!.s, undefined, 'refused while it was empty');
 
-  // The author types. `enqueue` refuses the node — it already has an entry — so
-  // what publishes it is the entry the refusal kept, and nothing else.
+  // The author types. `enqueue` refuses the node, so the entry the refusal kept is
+  // what publishes it.
   h.vault.seed(`${SHARE}/Sans titre.md`, 'f', 'the first line');
   h.queue.enqueue(id);
   assert.equal(h.state.data.publish[id].attempts, 0, 're-admission changed nothing');
@@ -629,19 +607,15 @@ test('the same note publishes itself as soon as it has a byte in it', async () =
 });
 
 /**
- * ⚠ The regression the refusal above ships on its own, and the reason `parked`
- * exists.
+ * Why `parked` exists.
  *
- * A refused entry stays `pending` on purpose — nothing else will ever re-offer
- * the node, because `VaultWatcher.onModify` returns early for notes, so the
- * 30-second retry IS the mechanism that publishes it after the first keystroke.
- * But the status bar reads `pendingCount()` and says "ShadowLink: syncing…" /
- * "N file(s) waiting to upload" for as long as it is above zero, and never
- * reaches `syncedStatus()`.
- *
- * So one permanently-empty note in the share pins the status bar on "syncing…"
- * for the lifetime of the vault. A note created and deleted before its first
- * character is worse: publish entries are never pruned, so nothing can ever
+ * A refused entry stays `pending` on purpose: `VaultWatcher.onModify` returns
+ * early for notes, so nothing else re-offers the node, and the 30-second retry is
+ * what publishes it after the first keystroke. But the status bar reads
+ * `pendingCount()` and says "ShadowLink: syncing…" / "N file(s) waiting to upload"
+ * while it is above zero. Counted, one permanently empty note would pin the bar on
+ * "syncing…" for the lifetime of the vault, and since publish entries are never
+ * pruned, a note created and deleted before its first character could never
  * clear it.
  *
  * An empty note is not waiting to upload. There is nothing to upload.
@@ -675,11 +649,10 @@ test('a parked note rejoins the count the moment a drain sees content in it', as
 });
 
 test('a note that is not text is parked too, and stops pinning the bar as well', async () => {
-  // The same permanent shape, and it predates the empty-note refusal: a `.md`
-  // node over bytes that are not UTF-8 is refused on every drain for ever, and
-  // the file has to be renamed by hand before that can change. The user is told
-  // once, by Notice. The status bar has nothing to add and no business claiming
-  // an upload is in progress.
+  // The same permanent shape: a `.md` node over bytes that are not UTF-8 is
+  // refused on every drain, and the file has to be renamed by hand before that
+  // can change. The user is told once, by Notice; the status bar has no business
+  // claiming an upload is in progress.
   const h = makeHarness();
   const notText = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0xc0, 0x80]);
   const id = h.tree.createNode({ k: 'f', d: '', n: 'notes.md' }, NOW);
@@ -697,21 +670,17 @@ test('a note that is not text is parked too, and stops pinning the bar as well',
 });
 
 /**
- * ⚠ The regression the PARK ships on its own, and it is worse than the one the
- * park fixed.
+ * Nothing else in the plugin re-offers a note: `VaultWatcher.onModify` returns
+ * early for one by design, so `main.ts`'s 30-second interval is the only periodic
+ * drain, and it asks `pendingCount() > 0`, which leaves parked entries out.
+ * Without a second question the drain could never reach them again: an empty note
+ * would never publish after its first keystroke, and a `.md` file the user
+ * renames back to text would stay refused for the lifetime of the vault.
  *
- * Nothing else in the plugin ever re-offers a note. `VaultWatcher.onModify`
- * returns early for one by design (I7), so `main.ts`'s 30-second interval is the
- * ONLY periodic drain there is — and that interval asks `pendingCount() > 0`.
- * Take parked entries out of that number without giving the interval a second
- * question, and the drain can never reach them again: an empty note publishes
- * itself on the first keystroke and then never, and a `.md` file the user
- * renames back to text stays refused for the lifetime of the vault.
- *
- * `repark()` is that second question, and it is a `stat` per parked entry —
- * typically zero of them — rather than a full pass, because an idle vault
- * holding one permanently empty note would otherwise pay a tree derivation and a
- * stat per attachment every 30 seconds for ever.
+ * `repark()` is that second question. It is a `stat` per parked entry, typically
+ * none, rather than a full pass, because an idle vault holding one permanently
+ * empty note would otherwise pay a tree derivation and a stat per attachment
+ * every 30 seconds.
  */
 test('a park is not a grave: repark is what lets the drain reach one again', async () => {
   const h = makeHarness();
@@ -733,13 +702,10 @@ test('a park is not a grave: repark is what lets the drain reach one again', asy
 });
 
 test('an ordinary drain does not destroy a park it cannot lift', async () => {
-  // The two halves this round built disagreed, and the drain won. `publishOne`
-  // unparked BEFORE it looked at the path, so an entry whose file has gone —
-  // the exact case the park exists for, a note created and deleted before its
-  // first character — was unparked, failed, left pending, and counted for ever.
-  // `repark` gets the same case right: it skips an entry with no bound path.
-  //
-  // The drain is not hypothetical. Every reconcile pass ends in one.
+  // `repark` leaves parked a live entry with no bound path, and a drain must agree
+  // with it. An entry whose file has gone (a note created and deleted before its
+  // first character) that a drain unparked would fail, stay pending, and be
+  // counted for ever. Every reconcile pass ends in a drain.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
   h.queue.enqueue(id);
@@ -768,14 +734,13 @@ test('an ordinary drain does not destroy a park it cannot lift', async () => {
 });
 
 /**
- * FOUR STATES NOTHING CAN EVER LIFT, and `park` cannot express any of them.
+ * States nothing can lift, which `park` cannot express.
  *
- * `park` says "the user's file can lift this" — an empty note, a `.md` file that
- * is not text — and `repark` is how the drain reaches one again. There was no
- * state for "nothing can lift this", so a dead node, an unowned entry and a
- * deleted attachment all stayed `pending` and counted for ever, and because no
- * rung of the ladder is charged on those paths `stalled()` was empty and
- * `lastError` was undefined, so they were invisible in diagnostics as well.
+ * `park` says "the user's file can lift this" (an empty note, a `.md` file that is
+ * not text), and `repark` is how the drain reaches one again. A dead node, an
+ * unowned entry and a deleted attachment are none of those: they must stop being
+ * counted, and since no rung of the ladder is charged on those paths, `stalled()`
+ * cannot show them, so they must stay visible through `lastError` and `blocked()`.
  *
  * Every one of these winds the clock past every rung of the ladder and drains
  * again, because "for ever" is the claim being tested.
@@ -824,8 +789,8 @@ test('an attachment deleted before it publishes stops being work', async () => {
 });
 
 test('an entry for a node this device does not own stops being work', async () => {
-  // The restart case the I5 re-check exists for: an entry read back from a state
-  // file written before ownership was resolved.
+  // The restart case the ownership re-check at drain exists for: an entry read
+  // back from a state file written before ownership was resolved.
   const h = makeHarness();
   const id = h.add('theirs.md', 'a peer wrote this');
   h.queue.enqueue(id);
@@ -918,9 +883,9 @@ test('a note that is not text unparks when its size or mtime moves', async () =>
 });
 
 test('a note deferred because it is open is still an upload this device owes', async () => {
-  // The line the park must not cross. Deferring a note the user has open (I7) is
-  // "not now", not "not ever": closing the tab is all it takes, and the file is
-  // full of the user's words in the meantime. That IS a file waiting to upload.
+  // The line the park must not cross. Deferring a note the user has open is "not
+  // now", not "not ever": closing the tab is all it takes, and the file is full of
+  // the user's words in the meantime. That is a file waiting to upload.
   const h = makeHarness();
   const id = h.add('open.md', 'a note the user is looking at');
   h.open.id = id;
@@ -934,24 +899,22 @@ test('a note deferred because it is open is still an upload this device owes', a
 });
 
 /**
- * ⚠ I17's second site, and the sharper half of it: a base is a claim that these
- * exact bytes are simultaneously IN THE WORKSPACE and ON THIS DISK.
+ * A base is a claim that these exact bytes are in the workspace and on this disk
+ * at once.
  *
  * When the content doc already holds a peer's text, the queue publishes nothing
- * and marks the node `s: 1` — correctly, the workspace really does hold published
- * content. But the disk still holds this device's own copy, so there are no bytes
- * that satisfy both halves, and there is therefore no base to record. Both
- * available answers are lies with different victims:
+ * and marks the node `s: 1`, correctly: the workspace does hold published content.
+ * But the disk still holds this device's own copy, so no bytes satisfy both halves
+ * and there is no base to record. Either available hash would be wrong:
  *
- *  * the REMOTE's hash names bytes this disk does not hold — every reader of the
- *    base is then reasoning about a file that is not there;
- *  * the LOCAL's hash names bytes the workspace does not hold — and that one has
- *    teeth, because `isProvenNote` compares the base with the disk, finds they
- *    agree, and lets the deletion pass TRASH unpublished local work that no peer
- *    can give back.
+ *  * the remote's names bytes this disk does not hold, so every reader of the base
+ *    reasons about a file that is not there;
+ *  * the local's names bytes the workspace does not hold, and `isProvenNote` would
+ *    compare it with the disk, find they agree, and let the deletion pass trash
+ *    unpublished local work that no peer can give back.
  *
- * So: no base. Ignorance is the answer that keeps the file, and the pass below is
- * the real `Deletions` proving it.
+ * So no base is recorded, which keeps the file; the pass below is the real
+ * `Deletions` showing it.
  */
 test('a base is not recorded for a remote text this disk does not hold (I17)', async () => {
   const h = makeHarness();
@@ -1177,10 +1140,10 @@ test('a drain is idempotent: a published node is never opened or seeded twice', 
   assert.equal(h.queue.pendingCount(), 0);
 });
 
-// ---------------------------------------------------------------- P2 §3.2: requeue
+// ---------------------------------------------------------------- requeue
 
-// Spec test A13. Markdown publication happens once, so `enqueue` refuses a node it
-// already has an entry for. Attachment publication REPEATS — the same node's bytes
+// Markdown publication happens once, so `enqueue` refuses a node it already has
+// an entry for. Attachment publication repeats — the same node's bytes
 // can change — so admission needs a second door, and that door must not become a
 // way to reset the backoff ladder on every pass.
 test('requeue admits new content and is a genuine no-op for content already queued', () => {
@@ -1241,7 +1204,7 @@ test('requeue reopens an entry left over from the markdown path, which carries n
   });
 });
 
-// ---------------------------------------------------------------- P2 §3.2: publishBlobOne
+// ---------------------------------------------------------------- publishBlobOne
 //
 // The attachment arm. Everything below is about the four ways it can put bytes in
 // front of a peer that are not the bytes the user has: publishing a file that is
@@ -1275,13 +1238,13 @@ interface PeerVerdict {
 }
 
 /**
- * Run the REAL deletion pass on a second device against the tree this harness's
+ * Run the real deletion pass on a second device against the tree this harness's
  * queue just wrote.
  *
  * A queue test can only assert what the tree says; the harm a bad tombstone does
  * happens on the other machine, so this builds Ben: his own vault holding the
  * last published version, his own device state with the node bound and its base
- * recorded, and the SAME content-addressed store Ada uploaded to.
+ * recorded, and the same content-addressed store Ada uploaded to.
  */
 async function peerDeletionPass(
   h: Harness, id: string, name: string, bytes: Uint8Array,
@@ -1294,7 +1257,7 @@ async function peerDeletionPass(
   const now = (): number => h.clock.now;
   const state = new DeviceState(new MemoryStatePort(), 'device-2', 'ws-1', now, 0);
   const notices: string[] = [];
-  state.data.materialized[id] = path;                      // Ben materialized it (§3.3)
+  state.data.materialized[id] = path;                      // Ben materialized it
   const st = (await vault.stat(path))!;
   state.data.contentHash[id] = {
     sha256: await hashOfBytes(bytes), len: bytes.length, mtime: st.mtime,
@@ -1305,7 +1268,7 @@ async function peerDeletionPass(
 }
 
 /**
- * The same pass, on THIS device, over the vault and device state the queue has
+ * The same pass, on this device, over the vault and device state the queue has
  * just been publishing from.
  *
  * The queue writes the base a later deletion reads, so "what does a tombstone do
@@ -1322,7 +1285,7 @@ async function deletionPassHere(h: Harness, path: string): Promise<PeerVerdict> 
  * The `DeletionContext` a reconcile pass assembles, spelled out here the way
  * `Reconciler.describeDesiredState` spells it out rather than shared with it, so a
  * change to either one shows up as a difference instead of as a silently agreeing
- * abstraction. Shared between the two callers ABOVE, which are the same pass on
+ * abstraction. Shared between the two callers above, which are the same pass on
  * two devices and must not drift apart from each other.
  */
 async function runDeletionPass(
@@ -1437,7 +1400,7 @@ test('B1: an attachment uploads once, sets `s` and `b` together, and records the
   const id = h.addBlob('diagram.png', bytes);
   const sha = await hashOfBytes(bytes);
 
-  // Every state the tree was OBSERVED in, one entry per transaction. A peer sees
+  // Every state the tree was observed in, one entry per transaction. A peer sees
   // exactly this sequence, so a two-transaction publish shows up here as a frame
   // in which the node is published and names no bytes.
   const seen: Array<{ s?: number; b?: string }> = [];
@@ -1465,10 +1428,10 @@ test('B1: an attachment uploads once, sets `s` and `b` together, and records the
   assert.equal(h.docs.calls.length, 0, 'no content doc is involved in an attachment at all');
 });
 
-// ⚠ B2. Obsidian fires `create` when a file APPEARS. A publish that skips the
-// settle check uploads whatever prefix has landed — and because the store
-// verifies what it is given, the truncated object is then authoritative for every
-// peer, for ever, under a hash that matches it perfectly.
+// Obsidian fires `create` when a file appears. A publish that skips the settle
+// check uploads whatever prefix has landed, and because the store verifies what
+// it is given, the truncated object is then authoritative for every peer, for
+// ever, under a hash that matches it perfectly.
 test('B2: a file still being written is not published, and publishes once it settles', async () => {
   const h = makeHarness();
   const half = png(1, 32);
@@ -1476,7 +1439,7 @@ test('B2: a file still being written is not published, and publishes once it set
   const id = h.addBlob('capture.png', half);
   const path = `${SHARE}/capture.png`;
 
-  // The rest of the file lands DURING the settle window — exactly the race the
+  // The rest of the file lands during the settle window: exactly the race the
   // two stats exist to lose.
   h.settle.run = async (): Promise<void> => { h.vault.seedBinary(path, whole); };
 
@@ -1490,7 +1453,7 @@ test('B2: a file still being written is not published, and publishes once it set
   assert.equal(h.state.data.publish[id].state, 'pending');
   assert.equal(h.state.data.publish[id].attempts, 1, 'behind a backoff, never dropped');
 
-  // It settles, and the SAME entry converges on the whole file.
+  // It settles, and the same entry converges on the whole file.
   h.settle.run = async (): Promise<void> => undefined;
   h.clock.now = h.state.data.publish[id].nextAt;
   await h.queue.drain();
@@ -1500,8 +1463,8 @@ test('B2: a file still being written is not published, and publishes once it set
   assert.equal(h.tree.get(id)!.b, refOf(sha, whole.length));
 });
 
-// ⚠ B2, the half a length check cannot cover. A writer that replaces a file's
-// contents IN PLACE — an export re-run, a screenshot tool rewriting its buffer —
+// The half a length check cannot cover. A writer that replaces a file's
+// contents in place — an export re-run, a screenshot tool rewriting its buffer —
 // leaves the size identical, so "the bytes I read are as long as the bytes I
 // stat'd" agrees perfectly with a file that changed underneath. Only the mtime
 // clause of the settle check sees it, and without that clause a half-written
@@ -1545,13 +1508,11 @@ test('B2: a zero-byte file is never published, however settled it looks', async 
 });
 
 test('a settled 0-byte attachment is refused by I6, not by the settle check', async () => {
-  // The blob arm was the writer of `s: 1` that made NO I6 statement. A 0-byte
-  // attachment was rejected incidentally, by the settle check reading
-  // `st.bytes === 0` as "the writer has not finished" — so the rule held by
-  // accident, the diagnostic said something that was not true, and the entry
-  // charged a rung of the ladder and stayed counted for the lifetime of the
-  // vault. Relax that one comparison for zero-length files and `s: 1` lands on
-  // an empty blob with no guard anywhere.
+  // A 0-byte attachment is refused as empty, not as unsettled. Read as "the
+  // writer has not finished", it would charge a rung of the ladder, stay counted
+  // for the lifetime of the vault and give a diagnostic that is not true, and the
+  // refusal would rest on one comparison in the settle check: relaxed for
+  // zero-length files, `s: 1` would land on an empty blob with no guard anywhere.
   const h = makeHarness();
   const id = h.addBlob('clip.png', new Uint8Array(0));
   h.queue.enqueue(id);
@@ -1578,8 +1539,8 @@ test('a settled 0-byte attachment is refused by I6, not by the settle check', as
 });
 
 test('a file still being written is still told apart from an empty one', async () => {
-  // The two used to be the same answer. They are different states: one ends by
-  // waiting and charges the ladder, the other never does and must not.
+  // Different states: one ends by waiting and charges the ladder, the other never
+  // does and must not.
   const h = makeHarness();
   const id = h.addBlob('clip.png', png());
   h.queue.enqueue(id);
@@ -1597,10 +1558,8 @@ test('a file still being written is still told apart from an empty one', async (
 
 test('every writer of `s: 1` is one of the three, so a fourth cannot ship silently', () => {
   // `s` is the whole definition of "published", it is never re-offered by
-  // anybody, and it has three writers that each have to make the same I6
-  // statement in their own words. Nothing anywhere greps for it, so a fourth
-  // would land with no guard and no test — which is the shape of the bug that
-  // started this whole investigation.
+  // anybody, and it has three writers that each have to refuse empty content in
+  // their own words. Without this, a fourth would land with no guard and no test.
   //
   // This does not prove the three are right; the behavioural tests above and in
   // WorkspaceSession.test.ts do that, one per writer. It proves that the set is
@@ -1628,17 +1587,17 @@ test('every writer of `s: 1` is one of the three, so a fourth cannot ship silent
     {
       // the note arm and the attachment arm
       'src/sync/PublishQueue.ts': 2,
-      // the editing session, which owns a node it holds open (I7)
+      // the editing session, which owns a node it holds open
       'src/sync/WorkspaceSession.ts': 1,
     },
     'a new writer of `s: 1` must state I6 where it writes it, and be listed here',
   );
 });
 
-// ⚠ B3, and the sharpest form of I17. `put` resolving true is OUR account of a
-// round trip; only a fresh `has` is the store's. A node whose `s` is set is never
-// re-offered by anybody, so advancing it against bytes the store does not hold is
-// permanent — not a retry.
+// Confirm, then advance. `put` resolving true is our account of a round trip;
+// only a fresh `has` is the store's. A node whose `s` is set is never re-offered
+// by anybody, so advancing it against bytes the store does not hold is permanent,
+// not a retry.
 test('B3: an upload the store will not confirm publishes nothing and retries', async () => {
   const h = makeHarness();
   const bytes = png();
@@ -1891,7 +1850,7 @@ test('a refused upload (413/507/422) charges the ladder and publishes nothing', 
   assert.equal(h.tree.get(id)!.x, undefined);
 });
 
-// I8. The steady state of every converged attachment on every device: the tree
+// The steady state of every converged attachment on every device: the tree
 // already names these exact bytes, so the pass costs one stat pair and nothing
 // else — no read, no upload, and above all no second object.
 test('a node whose reference already names the bytes on disk is not re-uploaded', async () => {
@@ -1912,7 +1871,7 @@ test('a node whose reference already names the bytes on disk is not re-uploaded'
   assert.equal(h.state.data.publish[id].state, 'done');
   assert.equal(h.state.data.contentHash[id]?.sha256, sha, 'the base is recorded all the same');
 
-  // And the ceiling is CACHED: a second publish of the same node — here admitted
+  // And the ceiling is cached: a second publish of the same node — here admitted
   // with a stale intent, as a device that had not seen the tree yet would — costs
   // the store nothing at all.
   h.blobs.resetCalls();
@@ -1922,7 +1881,7 @@ test('a node whose reference already names the bytes on disk is not re-uploaded'
   assert.equal(h.state.data.publish[id].intent, sha, 'and the entry converges on the real hash');
 });
 
-// I5a. The first publish stays creator-only, and the gate is re-checked at drain
+// The first publish stays creator-only, and the gate is re-checked at drain
 // rather than trusted from admission.
 test('an unpublished attachment this device does not own is never uploaded', async () => {
   const h = makeHarness();
@@ -1941,7 +1900,7 @@ test('an unpublished attachment this device does not own is never uploaded', asy
   assert.deepEqual(h.queue.blocked().map((b) => b.id), [id]);
 });
 
-// I13. A node the user deleted while its publish was queued is not published back
+// A node the user deleted while its publish was queued is not published back
 // into existence.
 test('a dead attachment node is never published', async () => {
   const h = makeHarness();
@@ -1955,7 +1914,7 @@ test('a dead attachment node is never published', async () => {
   assert.equal(h.tree.get(id)!.s, undefined);
 });
 
-// I7, and no backoff is charged: the user merely has the image open in a leaf.
+// No backoff is charged: the user merely has the image open in a leaf.
 test('an attachment open in a leaf defers without touching the disk or the ladder', async () => {
   const h = makeHarness();
   const id = h.addBlob('diagram.png', png());
@@ -1969,15 +1928,15 @@ test('an attachment open in a leaf defers without touching the disk or the ladde
   assert.deepEqual(h.state.data.publish[id], { state: 'pending', attempts: 0, nextAt: 0 });
 });
 
-// ---------------------------------------------------------------- §3.2: retract
+// ---------------------------------------------------------------- retract
 
-// ⚠ B23, the publish arm. Above the cap the node is RETRACTED: tombstoned,
-// recorded, explained once — and the file is left exactly where the user put it.
-// The binding goes with it, because a dead node still bound to a real file is
-// what the deletion pass reads as "rescue this into ShadowLink Recovered/".
+// Above the cap the node is retracted: tombstoned, recorded, explained once, and
+// the file is left exactly where the user put it. The binding goes with it,
+// because a dead node still bound to a real file is what the deletion pass reads
+// as "rescue this into ShadowLink Recovered/".
 //
-// ⚠ A PIN ON §7.4 AS AMENDED. The `why: 'server'` arm below only exists because
-// the two ceilings are two numbers: folded with `min()` there would be one, and
+// The `why: 'server'` arm below only exists because the server ceiling and the
+// device memory cap stay two numbers: folded with `min()` there would be one, and
 // nothing could reach this verdict or say which remedy the user has.
 test('B23: a file over the server limit is retracted, and the file is untouched', async () => {
   const h = makeHarness();
@@ -2013,15 +1972,14 @@ test('B23: a file over the server limit is retracted, and the file is untouched'
   assert.match(h.notices[0], /scan\.tiff/);
 });
 
-// ⚠ B24, the publish arm: the cap is checked BEFORE the bytes are allocated. A
-// cap enforced after `readBinary` is no cap at all on the device it protects —
-// the phone is already out of memory by then.
+// The cap is checked before the bytes are allocated. A cap enforced after
+// `readBinary` is no cap at all on the device it protects: the phone is already
+// out of memory by then.
 //
-// ⚠ AND THE ARCHITECTURAL PIN ON §7.4 AS AMENDED. The store is not asked
-// ANYTHING here — not even `/limits`. That is the machine-checkable form of "the
-// memory cap is a fact about the device, knowable offline": under a folded
+// The store is not asked anything here, not even `/limits`, because the memory
+// cap is a fact about the device, knowable offline. Under a folded
 // `min(platformCap, maxFileBytes)` the device cap could not be computed without a
-// network round trip, and this line would have to be deleted.
+// network round trip.
 test('B24: a file over the device cap is retracted without ever being read', async () => {
   const h = makeHarness({ memoryCapBytes: () => 100 });
   const id = h.addBlob('clip.mov', png(2, 512));
@@ -2039,29 +1997,25 @@ test('B24: a file over the device cap is retracted without ever being read', asy
   assert.equal(h.tree.get(id)!.x, 1);
 });
 
-// ------------------------------------------------- §3.2: retract, on a REPLACE
+// ------------------------------------------------- retract, on a replace
 //
-// ⚠ Everything above tests retract against a node that was NEVER PUBLISHED, and
-// that is the only case §3.2's safety argument covers: "the node was never
-// published, so no peer materialized it and `collectDeletable` skips it".
+// Retracting is safe only for a node that was never published: no peer
+// materialized it, so `collectDeletable` skips it. But `publishBlobOne` admits a
+// published node on purpose (any peer holding the node materialized may publish a
+// replace), and the reconciler requeues on every pass. Against a published node
+// the tombstone a retract writes is indistinguishable from a deliberate delete:
+// every peer has the file materialized, its bytes still hash to the reference the
+// tree names, and the store still holds them, so the peer's deletion pass proves
+// the content and trashes it. Worse than a delete, in fact: a retract writes no
+// `xh`, so `canResurrect` can never bring the node back.
 //
-// `publishBlobOne` admits a published node on purpose — I5a at PublishQueue.ts
-// lets any peer holding the node materialized publish a REPLACE — so the
-// argument's precondition is one `requeue` away from being false, and §3.5's
-// rule 2 makes that requeue on every pass. Against a published node the
-// tombstone retract writes is indistinguishable from a deliberate delete: every
-// peer has the file materialized, its bytes still hash to the reference the tree
-// names, and the store still holds them, so the peer's deletion pass PROVES the
-// content and trashes it. Worse than a delete, in fact — retract writes no `xh`,
-// so `canResurrect` can never bring the node back.
+// A size refusal must therefore refuse the bytes, never the node. The user is
+// promised the file untouched and simply not shared, nothing moved and nothing
+// deleted, and for a replace that promise is about the previous version too.
 //
-// A size refusal must therefore refuse the BYTES, never the node. §7.5 promises
-// the user "the file untouched and simply not shared. Nothing is moved, nothing
-// is deleted", and for a replace that promise is about the previous version too.
-//
-// ⚠ A PIN ON §7.4 AS AMENDED: the server ceiling is a policy about writing and
-// is folded into nothing. This test is the server arm; the device cap is nowhere
-// near it, and the two are only independently reachable while they stay apart.
+// The server ceiling is a policy about writing and is folded into nothing. This
+// test is the server arm; the device cap is nowhere near it, and the two are only
+// independently reachable while they stay apart.
 
 test('an oversized replace refuses the new bytes and leaves the published node live', async () => {
   const h = makeHarness();
@@ -2095,8 +2049,8 @@ test('an oversized replace refuses the new bytes and leaves the published node l
     h.state.data.contentHash[id], { sha256: oldSha, len: old.length, mtime: st.mtime },
     'the base still names what is simultaneously in the tree and on some disk (I17)',
   );
-  // `oversized` is keyed by folded PATH and self-heals in reconciler step 6 —
-  // which skips any path a LIVE node claims, before it ever asks the size. A
+  // `oversized` is keyed by folded path and self-heals in reconciler step 6,
+  // which skips any path a live node claims before it ever asks the size. A
   // record written here would sit in device state for ever and, if the node were
   // properly deleted later, stop `onCreate` re-adopting the file at all.
   assert.deepEqual(h.state.data.oversized, {}, 'and no path was poisoned');
@@ -2116,19 +2070,19 @@ test('an oversized replace refuses the new bytes and leaves the published node l
     '"it is not being shared" would be a lie about the version that still is',
   );
 
-  // §3.5 rule 2 requeues on EVERY pass. The intent travels with the closed entry,
-  // so the same disk bytes are a no-op rather than a Notice per pass.
+  // The reconciler requeues on every pass. The intent travels with the closed
+  // entry, so the same disk bytes are a no-op rather than a Notice per pass.
   h.queue.requeue(id, bigSha);
   await h.queue.drain();
   assert.equal(h.notices.length, 1, 'and not once per pass');
   assert.equal(h.tree.get(id)!.x, undefined);
   assert.equal(h.blobs.callsTo('put').length, 0);
 
-  // ⚠ THE GAP THIS TEST LEFT OPEN. "Not once per pass" was asserted of the
-  // NOTICE, and INSTALL.md promises it of the WORK: "a refused replacement is
-  // retried only when the file changes again". The closed entry carries the
-  // intent, so a requeue for the same bytes must cost nothing at all — no stat,
-  // no read, no upload, and no second question to the server about its ceiling.
+  // Not once per pass of the work either: INSTALL.md promises "a refused
+  // replacement is retried only when the file changes again". The closed entry
+  // carries the intent, so a requeue for the same bytes must cost nothing at all:
+  // no stat, no read, no upload, and no second question to the server about its
+  // ceiling.
   h.vault.resetCalls();
   h.blobs.resetCalls();
   h.queue.requeue(id, bigSha);
@@ -2143,9 +2097,8 @@ test('an oversized replace refuses the new bytes and leaves the published node l
   assert.equal(h.notices.length, 1);
 });
 
-// ⚠ The other half of that pin (§7.4 as amended): the device arm, reached with no
-// lowered server ceiling anywhere. Two arms, independently reachable, which is
-// only a meaningful sentence while the two numbers stay two numbers.
+// The device arm, reached with no lowered server ceiling anywhere. The two arms
+// are independently reachable only while the two numbers stay two numbers.
 test('the device-cap arm refuses a published attachment too, without ever reading it', async () => {
   const h = makeHarness({ memoryCapBytes: () => 100 });
   const old = png(1, 64);
@@ -2173,13 +2126,10 @@ test('the device-cap arm refuses a published attachment too, without ever readin
   assert.match(h.notices[0], /previous version/);
 });
 
-// ⚠ The pin on §7.4 as amended that measures the actual COST of getting it wrong,
-// rather than the shape of the answer. Nothing below is added to or reworded.
-//
-// The user-visible half, and the only assertion that measures the actual harm:
-// what the OTHER device does with the tree the queue just produced. Ben's pass
+// The cost of getting an oversized replace wrong, measured where the harm is:
+// what the other device does with the tree the queue just produced. Ben's pass
 // is the real `Deletions`, over a context assembled the way the reconciler
-// assembles it — so this fails today for the reason it would fail a user.
+// assembles it, so this fails for the reason it would fail a user.
 test('a peer holding the published attachment does not lose it to an oversized replace', async () => {
   const h = makeHarness();
   const old = png(1, 512);
@@ -2206,9 +2156,8 @@ test('a peer holding the published attachment does not lose it to an oversized r
   );
 });
 
-// I2, in the one place where it cannot be undone by a later pass: an unknown
-// ceiling must never be read as a small one. §7.4 as amended states this as
-// "the publish proceeds"; the test below is what makes that literal.
+// An unknown ceiling must never be read as a small one, and here a wrong reading
+// could not be undone by a later pass: the publish proceeds.
 test('a limits() that could not be asked does not retract anything', async () => {
   const h = makeHarness();
   const bytes = png();
@@ -2228,9 +2177,9 @@ test('a limits() that could not be asked does not retract anything', async () =>
 
 // ---------------------------------------------------------------- the ladder, with intent
 
-// A13's other half. `fail` must carry the intent forward, or the very next
-// requeue for the same bytes reads as new work and resets `attempts` to zero —
-// and §3.5 requeues on EVERY reconcile pass, so the ladder would never advance.
+// `fail` must carry the intent forward, or the very next requeue for the same
+// bytes reads as new work and resets `attempts` to zero, and the reconciler
+// requeues on every pass, so the ladder would never advance.
 test('a failed attachment publish keeps its intent, so requeueing cannot reset the ladder', async () => {
   const h = makeHarness();
   const bytes = png();
@@ -2249,18 +2198,18 @@ test('a failed attachment publish keeps its intent, so requeueing cannot reset t
   assert.equal(h.state.data.publish[id].nextAt, NOW + PUBLISH_BACKOFF_MS[0]);
 });
 
-// ⚠ The property §8.4 exists for is not "the attachment lane is capped" — it is
-// "a 200 MB video occupying every slot must not park the publication of every
-// note in the vault behind it for the whole upload". A test that instruments only
-// the attachment path measures the cap and says nothing at all about that:
-// serializing the two lanes outright, `await Promise.all(lane(attachments, …))`
-// and only then the notes, leaves such a test green.
+// The property that matters is not "the attachment lane is capped" but "a 200 MB
+// video occupying every slot must not park the publication of every note in the
+// vault behind it for the whole upload". A test that instruments only the
+// attachment path measures the cap and says nothing about that: serializing the
+// two lanes outright, `await Promise.all(lane(attachments, …))` and only then the
+// notes, leaves such a test green.
 //
-// So this one holds BOTH lanes open at once and watches them overlap. Each lane
+// So this one holds both lanes open at once and watches them overlap. Each lane
 // is parked at its own gate; the test waits for both to fill to their own width
-// SIMULTANEOUSLY, which is unreachable under any serialization in either order,
-// and then releases the notes alone and watches every one of them publish while
-// an attachment upload is still open.
+// simultaneously, which is unreachable under any serialization in either order,
+// then releases the notes alone and watches every one of them publish while an
+// attachment upload is still open.
 test('attachments drain in their own lane, and notes keep theirs', async () => {
   const h = makeHarness();
   for (let i = 0; i < 6; i++) h.addBlob(`img-${i}.png`, png(i));
@@ -2327,13 +2276,13 @@ test('attachments drain in their own lane, and notes keep theirs', async () => {
   assert.equal(q.pendingCount(), 0, 'everything published');
 });
 
-// ---------------------------------------------------------------- P2 §3.6: the seed guard
+// ---------------------------------------------------------------- the seed guard
 
-// ⚠ B21's other half. A `.md` node whose file is not text is reachable today: a
-// kind-crossing rename mints one, and so does `publishUntracked` for any
-// non-text file somebody named `.md`. `vault.read` decodes it as UTF-8, which is
-// LOSSY — every invalid byte becomes U+FFFD — and seeding that into a `Y.Text` is
-// irreversible, because `s` is never re-offered. Refusing costs one `stat`.
+// A `.md` node whose file is not text is reachable: a kind-crossing rename mints
+// one, and so does `publishUntracked` for any non-text file somebody named `.md`.
+// `vault.read` decodes it as UTF-8, which is lossy (invalid bytes become U+FFFD),
+// and seeding that into a `Y.Text` is irreversible, because `s` is never
+// re-offered.
 test('B21: a markdown node whose bytes are not UTF-8 is never seeded', async () => {
   const h = makeHarness();
   // A PNG signature and a run of bytes no UTF-8 decoder can round-trip.
@@ -2368,15 +2317,12 @@ test('B21: a markdown node whose bytes are not UTF-8 is never seeded', async () 
 });
 
 test('a file cut mid-emoji is not text, and the byte count says it is', async () => {
-  // THE HOLE IN THE OLD GUARD, and it is the one shape a `.md` is most likely to
-  // arrive in: a file truncated in the middle of a four-byte character. Its
-  // comment claimed a lossy decode always fails the length check in the other
-  // direction because "U+FFFD is three bytes for every invalid one". That is not
-  // what the decoder does — it collapses a TRUNCATED multi-byte sequence into ONE
-  // U+FFFD, so three invalid bytes re-encode to exactly three and the round trip
-  // succeeds on bytes that are not text.
+  // The shape a `.md` is most likely to arrive in: a file truncated in the middle
+  // of a four-byte character. The decoder collapses a truncated multi-byte
+  // sequence into one U+FFFD, so three invalid bytes re-encode to exactly three
+  // and a byte-count round trip succeeds on bytes that are not text.
   //
-  // What that cost: `s: 1` on mojibake, permanently, because `s` is never
+  // Published, that is `s: 1` on mojibake, permanently, because `s` is never
   // re-offered. The author's disk keeps `f0 9f 92`; every peer's `materialize`
   // writes `ef bf bd`; and the author's own next open decodes lossily too, so
   // both sides agree on the corruption.
@@ -2415,11 +2361,10 @@ test('a mid-file truncation is refused too, so this is not an end-of-file rule',
 });
 
 test('every lead byte of the family that slipped through is refused', async () => {
-  // The escapees under the old byte-count rule were exactly `F0..F4` followed by
-  // two continuation bytes — one four-byte character cut after three. Each lead
-  // byte gets its own drain rather than one representative, because the family
-  // was named from a measurement and a guard that closed four fifths of it would
-  // look identical from any single case.
+  // A byte-count round trip lets through exactly `F0..F4` followed by two
+  // continuation bytes: one four-byte character cut after three. Each lead byte
+  // gets its own drain rather than one representative, because a guard that
+  // closed four fifths of the family would look identical from any single case.
   for (const lead of [0xF0, 0xF1, 0xF2, 0xF3, 0xF4]) {
     const h = makeHarness();
     const id = h.tree.createNode({ k: 'f', d: '', n: 'notes.md' }, NOW);
@@ -2436,8 +2381,8 @@ test('every lead byte of the family that slipped through is refused', async () =
 });
 
 test('a note that legitimately contains U+FFFD is still published', async () => {
-  // The other direction, and the reason the new guard reads the BYTES rather
-  // than refusing anything whose decode contains a replacement character:
+  // The other direction, and the reason the guard reads the bytes rather than
+  // refusing anything whose decode contains a replacement character:
   // U+FFFD is an ordinary character and a note may hold one on purpose. Its
   // three bytes are valid UTF-8, so they decode without loss and the file is
   // text.
@@ -2454,22 +2399,14 @@ test('a note that legitimately contains U+FFFD is still published', async () => 
 });
 
 // The guard must not refuse ordinary notes. CRLF is the case that would break a
-// naive length check on the NORMALIZED text: `normLF` shortens it by one byte per
+// naive length check on the normalized text: `normLF` shortens it by one byte per
 // line, and the file on disk is the length the encoder sees, not the length after
 // normalization.
 //
-// ⚠ `empty.md` CHANGED, deliberately. It used to be asserted alongside the others,
-// `s === 1` — an EMPTY note publishing — which is the defect the I6 tests above
-// describe: `s` is the whole definition of "published" for a note, so a peer
-// materializes it and writes a 0-byte file on the canonical path. That assertion
-// and "an empty attachment is a file mid-write (I6)" three hundred lines below it
-// were the same question answered two opposite ways; this is the arm that was
-// wrong, and it is the arm where the consequence is worse.
-//
-// It stays in the table rather than being removed, because it is a genuine case
-// for the guard THIS test is about: 0 bytes on disk re-encode to 0 bytes, so an
-// empty file must not be mistaken for a lossy decode. What changes is only the
-// expectation — the guard passes it, and it is refused one step later, by I6.
+// `empty.md` is a genuine case for the guard: 0 bytes on disk re-encode to 0
+// bytes, so an empty file must not be mistaken for a lossy decode. The guard
+// passes it, and it is refused one step later, because an empty note is not
+// published.
 test('the seed guard passes ordinary text, including CRLF and non-ASCII', async () => {
   const h = makeHarness();
   const cases: Array<[string, string]> = [
@@ -2495,23 +2432,23 @@ test('the seed guard passes ordinary text, including CRLF and non-ASCII', async 
   assert.deepEqual(h.notices, [], 'and nobody was warned about a note that is fine');
 });
 
-// ----------------------------------------------- §7.4: one consumer of /limits
+// ----------------------------------------------- one consumer of /limits
 
 /**
- * The publish path is the ONLY consumer that gets a value which moves.
+ * The publish path is the only consumer that gets a value which moves.
  *
- * This is the assertion that generalizes to a seventh consumer, which is why it
- * is written over the source rather than over one harness: a contributor who
- * folds the server's ceiling into the reconciler, the deletion pass, the vault
- * watcher or the bootstrap classifier has to call `limits()` from there, and this
- * trips on the call rather than on whatever it went on to break.
+ * Written over the source rather than over one harness so that it covers any new
+ * consumer: a contributor who folds the server's ceiling into the reconciler, the
+ * deletion pass, the vault watcher or the bootstrap classifier has to call
+ * `limits()` from there, and this trips on the call rather than on whatever it
+ * went on to break.
  *
- * What it would break is not subtle. `GET /blob/<ws>/<sha>` enforces no size
- * limit at all — `MAX_FILE_SIZE_MB` is checked only on the PATCH ingress — so the
- * bytes of an over-limit object are served on request. A device that folded the
- * ceiling into its memory cap would refuse to hash, bind, prove, resurrect or
- * download a file it is perfectly able to hold, and every remote tombstone for
- * one would become a `ShadowLink Recovered/` rescue.
+ * What it would break: `GET /blob/<ws>/<sha>` enforces no size limit at all
+ * (`MAX_FILE_SIZE_MB` is checked only on the PATCH ingress), so the bytes of an
+ * over-limit object are served on request. A device that folded the ceiling into
+ * its memory cap would refuse to hash, bind, prove, resurrect or download a file
+ * it is perfectly able to hold, and every remote tombstone for one would become a
+ * `ShadowLink Recovered/` rescue.
  */
 test('limits() has exactly one production caller, and it is the publish path (§7.4)', () => {
   const dir = fileURLToPath(new URL('.', import.meta.url));
@@ -2519,7 +2456,7 @@ test('limits() has exactly one production caller, and it is the publish path (§
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
     // The port's own declaration and its HTTP implementation are what `limits()`
-    // IS; the question here is who ASKS.
+    // is; the question here is who asks.
     if (name === 'BlobPort.ts' || name === 'ObsidianBlobPort.ts') continue;
     const src = readFileSync(join(dir, name), 'utf8');
     if (/\bblobs\.limits\s*\(/.test(src)) callers.push(name);
@@ -2532,24 +2469,20 @@ test('limits() has exactly one production caller, and it is the publish path (§
   );
 });
 
-// ------------------------------------------- §9: the ceiling after a 413 / 507
+// ------------------------------------------- the ceiling after a 413 / 507
 
 /**
- * The natural next paragraph of "a limits() that could not be asked does not
- * retract anything", and the bug that paragraph's memo introduced.
+ * `/limits` is asked once per session and remembered: it is the one value in the
+ * publish path that moves, and asking per file would be a round trip per
+ * attachment. `BlobPort.limits` and `ObsidianBlobPort` promise it is re-fetched
+ * after a 413/507.
  *
- * `/limits` is asked once per session and remembered, which is right: it is the
- * one value in the publish path that moves, and asking per file would be a round
- * trip per attachment. But the memo had no invalidation, while §9's endpoint
- * table, `BlobPort.limits` and `ObsidianBlobPort` all promise it is "re-fetched
- * after a 413/507".
- *
- * Without that, a self-hoster who LOWERS `MAX_FILE_SIZE_MB` mid-session puts
+ * Without that, a self-hoster who lowers `MAX_FILE_SIZE_MB` mid-session puts
  * every over-limit attachment into an unbounded silent loop: the cached ceiling
  * still says the old number, so nothing retracts; the whole file is re-read and
  * re-hashed and re-offered on every rung; the server answers 413 every time; and
- * the user is told nothing, because §7.5's Notice lives on the retract path this
- * never reaches.
+ * the user is told nothing, because the oversize Notice lives on the retract path
+ * this never reaches.
  */
 test('a 413 re-reads the ceiling, so a lowered limit converges instead of looping', async () => {
   const h = makeHarness();
@@ -2579,8 +2512,8 @@ test('a 413 re-reads the ceiling, so a lowered limit converges instead of loopin
   assert.equal(h.tree.get(id)!.x, undefined, 'nothing was decided on a stale number');
   assert.deepEqual(h.notices, [], 'and a 413 alone is not something to tell the user');
 
-  // The next rung. This is the whole change: the ceiling is unknown again, so it
-  // is asked again, and the answer is now the number that will actually decide.
+  // The next rung. The ceiling is unknown again, so it is asked again, and the
+  // answer is now the number that will actually decide.
   h.clock.now = h.state.data.publish[id].nextAt;
   await h.queue.drain();
 
@@ -2598,7 +2531,7 @@ test('a 413 re-reads the ceiling, so a lowered limit converges instead of loopin
   assert.match(h.notices[0], /scan\.tiff/);
   assert.match(h.notices[0], /this server accepts/);
 
-  // The memo is NARROWED, not disabled. A publish that is not refused must not
+  // The memo is narrowed, not disabled. A publish that is not refused must not
   // turn into a `/limits` round trip per attachment.
   const quiet = h.addBlob('note.png', png(3, 128));
   h.queue.enqueue(quiet);
@@ -2609,10 +2542,10 @@ test('a 413 re-reads the ceiling, so a lowered limit converges instead of loopin
 });
 
 /**
- * The other half, and the reason to invalidate on 507 rather than only on 413.
+ * The reason to invalidate on 507 rather than only on 413.
  *
- * §9, `BlobPort.limits` and `ObsidianBlobPort` all say "413/507". Only the 413
- * changes a decision — a full store is a RETRY, not a refusal, and the node must
+ * `BlobPort.limits` and `ObsidianBlobPort` both say "413/507". Only the 413
+ * changes a decision — a full store is a retry, not a refusal, and the node must
  * stay live and pending with nothing recorded and nothing said. Invalidating on
  * quota costs one extra `/limits` GET per rung and changes nothing else, which is
  * the price of a contract that is true rather than half-true.
@@ -2652,13 +2585,14 @@ test('a 507 re-reads the ceiling too, and is still a retry rather than a refusal
 // ================================================================ the tick
 
 /**
- * `main.ts`'s `drainTick`, verbatim, and every test below drives THIS rather
- * than `drain()`.
+ * `main.ts`'s `drainTick` as far as the queue is concerned (the real one
+ * schedules a reconcile pass, which ends in a drain), and every test below drives
+ * this rather than `drain()`.
  *
- * The difference is the whole of the last defect this file records. `drainTick`
- * asks two questions and drains only if one of them says yes; a test that calls
- * `drain()` unconditionally every iteration is draining where the product never
- * does, and it will report a state as reachable that in the plugin is not.
+ * `drainTick` asks two questions and drains only if one of them says yes; a test
+ * that calls `drain()` unconditionally every iteration is draining where the
+ * product never does, and it will report a state as reachable that in the plugin
+ * is not.
  */
 async function drainTick(h: Harness): Promise<'drain' | 'repark-drain' | 'nothing'> {
   if (h.queue.pendingCount() > 0) { await h.queue.drain(); return 'drain'; }
@@ -2667,15 +2601,15 @@ async function drainTick(h: Harness): Promise<'drain' | 'repark-drain' | 'nothin
 }
 
 test('the drain alone publishes a note that was empty when it was first offered', async () => {
-  // THIS IS WHAT CARRIES A BRAND-NEW NOTE now that the session's seed arm refuses
-  // to publish a buffer the disk has not vouched for. The session may bind
-  // nothing at all for that open; the note still has to reach the workspace, and
-  // this is the path that takes it there — from the FILE, which is where a new
-  // note's bytes appear once Obsidian persists the dirty buffer.
+  // This is what carries a brand-new note: the session's seed arm refuses to
+  // publish a buffer the disk has not vouched for, and may bind nothing at all for
+  // that open. The note still has to reach the workspace, and this path takes it
+  // there from the file, which is where a new note's bytes appear once Obsidian
+  // persists the dirty buffer.
   //
   // Nothing else in the plugin notices that write: `VaultWatcher.onModify`
-  // returns early for a note by design (I7), so this interval is the only thing
-  // that will ever ask again.
+  // returns early for a note by design, so this interval is the only thing that
+  // will ever ask again.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
   h.queue.enqueue(id);
@@ -2694,7 +2628,7 @@ test('the drain alone publishes a note that was empty when it was first offered'
 
 test('and it takes exactly one tick, so the wait is one retry interval', async () => {
   // The size of the gap, as a number rather than as a claim. A note the session
-  // did not seed is published on the FIRST tick after its bytes land, not after
+  // did not seed is published on the first tick after its bytes land, not after
   // a ladder or a full pass — so the worst case is one `PUBLISH_RETRY_MS`.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
@@ -2708,17 +2642,15 @@ test('and it takes exactly one tick, so the wait is one retry interval', async (
 });
 
 test('a parked empty note the user deleted stops advertising itself', async () => {
-  // The park's own scenario, made worse by the fix that introduced the park:
-  // Obsidian's "New note" is a 0-byte file and is parked `empty` (correct), the
-  // user changes their mind, and the watcher tombstones the node and unbinds it
-  // inside a LOCAL tree transaction — which the tree observer deliberately does
-  // not follow with a reconcile.
+  // Obsidian's "New note" is a 0-byte file and is parked `empty`; the user changes
+  // their mind, and the watcher tombstones the node and unbinds it inside a local
+  // tree transaction, which the tree observer deliberately does not follow with a
+  // reconcile.
   //
   // From there `drainTick` never drains again: `pendingCount()` is 0 because the
-  // entry is parked, and `repark` used to skip an entry with no bound path. So
-  // `publishOne` was never called, `blockOf` never saw the tombstone, and the
-  // tooltip told the user for the rest of the session to type into a file that
-  // does not exist — one line per untitled note they ever thought better of.
+  // entry is parked. So `repark` itself has to see the tombstone, or the tooltip
+  // tells the user for the rest of the session to type into a file that does not
+  // exist, one line per untitled note they ever thought better of.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
   h.queue.enqueue(id);
@@ -2744,17 +2676,14 @@ test('a parked empty note the user deleted stops advertising itself', async () =
 });
 
 test('a parked note whose node is still live keeps its park, and says what it is', async () => {
-  // The other side of the same question. Unbound but LIVE is not a state nothing
-  // can lift — the file may come back — so `blockOf` answers null and the park
-  // stays. Making the missing path itself a BLOCK would have silenced a note
-  // that is still owed an upload.
+  // The other side of the same question. Unbound but live is not a state nothing
+  // can lift (the file may come back), so `blockOf` answers null and the park
+  // stays. Making the missing path itself a block would silence a note that is
+  // still owed an upload.
   //
-  // But the park's own sentence stopped being true there, and a shipped test
-  // blessed the state by asserting only the stored reason. `'empty'` promises
-  // "it will be shared as soon as you type", and there is nothing on this device
-  // to type into: measured over 48 ticks with the file given bytes, all 48 did
-  // nothing, the note stayed unpublished, and the tooltip kept asking. So
-  // `parked()` reports what is actually true of the entry.
+  // But `'empty'` promises "it will be shared as soon as you type", and there is
+  // nothing on this device to type into, so `parked()` reports what is actually
+  // true of the entry.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
   h.queue.enqueue(id);
@@ -2773,7 +2702,7 @@ test('a parked note whose node is still live keeps its park, and says what it is
 });
 
 test('a parked note takes its own reason back the moment its file is bound again', async () => {
-  // `'unbound'` is a REPORT, not a refusal: nothing overwrites what parked the
+  // `'unbound'` is a report, not a refusal: nothing overwrites what parked the
   // entry, so when a path reappears `repark` asks that reason's own question
   // about it and the drain behind it publishes.
   const h = makeHarness();
@@ -2796,11 +2725,11 @@ test('a parked note takes its own reason back the moment its file is bound again
 });
 
 test('an open note is published by the drain too, so a refused bind strands nothing', async () => {
-  // The queue defers on a node the SESSION holds open (I7) — and a seed the
-  // session refused is a node it does not hold open, so the deferral does not
-  // apply and the note publishes while the user is still typing into it. Without
-  // this, "the publish path takes it from here" would be false for exactly the
-  // case the seed arm now hands to it.
+  // The queue defers on a node the session holds open, and a seed the session
+  // refused is a node it does not hold open, so the deferral does not apply and
+  // the note publishes while the user is still typing into it. Without this, "the
+  // publish path takes it from here" would be false for exactly the case the seed
+  // arm hands to it.
   const h = makeHarness();
   const id = h.add('Sans titre.md', '');
   h.queue.enqueue(id);

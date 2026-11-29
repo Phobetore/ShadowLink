@@ -1,44 +1,40 @@
 // src/sync/Deletions.ts
-// Reconciler step 4: applying a remote tombstone to the local vault (spec §5.3,
-// §5.4).
+// Reconciler step 4: applying a remote tombstone to the local vault.
 //
-// This is the most dangerous module in P1, so it is written around one rule and
-// one posture.
+// This module can destroy user content, so it is written around one rule and one
+// posture.
 //
-// THE RULE — `proven`. A file is removed only when its bytes are provably the
+// The rule: `proven`. A note is removed only when its bytes are provably the
 // bytes of the shared document: the node says it was seeded, this device recorded
 // a confirmed content hash for it, and that hash still matches what is on disk
-// right now. Anything else — an unseeded node, a hash we never recorded, a hash
-// that no longer matches, or a note the user has open — is content this device
+// right now. Anything else (an unseeded node, a hash never recorded, a hash that
+// no longer matches the disk, a note the user has open) is content this device
 // cannot prove is recoverable from the workspace.
 //
-// AN ATTACHMENT IS PROVEN DIFFERENTLY, and more strongly (spec §5.1). Its
-// authoritative digest rides in the TREE, where every peer can see it, and the
-// content-addressed store can be asked whether it still holds exactly those
-// bytes — so the comparison is against the workspace's own digest rather than a
-// device-local memory, and the store's answer is evidence the bytes are
-// retrievable NOW. The happy consequence is the one that matters at 200 MB: for
-// markdown `proven` fails often and `ShadowLink Recovered/` fills with small text
-// files, while for a binary it usually succeeds, so the common attachment delete
-// goes to the restorable `.trash` instead of becoming a permanent gigabyte in a
-// folder nobody prunes.
+// An attachment is proven differently, and more strongly. Its digest rides in the
+// tree, where every peer can see it, and the content-addressed store can be asked
+// whether it still holds exactly those bytes, which is evidence they are
+// retrievable now. So for markdown `proven` fails often and `ShadowLink
+// Recovered/` fills with small text files, while for a binary it usually
+// succeeds, so the common attachment delete goes to the restorable `.trash`
+// instead of becoming a permanent gigabyte in a folder nobody prunes.
 //
-// THE POSTURE — rescue on ignorance. Unproven content is not left in place and it
-// is not removed: it is MOVED into `ShadowLink Recovered/` under a name that says
-// who deleted it and when, and the node is added to the declined set so no later
-// pass tries again. A rescue is a rename, so an open editor leaf follows the file
-// and no bytes ever exist only in memory. Removal proper goes to the vault-local
-// `.trash`, which is restorable from inside Obsidian on every platform including
-// mobile; the two irreversible vault calls named by invariant I1 appear nowhere
-// in this file, and `Deletions.test.ts` asserts that by reading the source.
+// The posture: rescue on ignorance. Unproven content is neither left in place nor
+// removed: it is moved into `ShadowLink Recovered/` under a name that says who
+// deleted it and when, and the node is added to the declined set so no later pass
+// tries again. A rescue is a rename, so an open editor leaf follows the file and
+// no bytes ever exist only in memory. Removal goes to the vault-local `.trash`,
+// which is restorable from inside Obsidian on every platform including mobile.
+// The two irreversible vault calls (a permanent delete, a system-trash move)
+// appear nowhere in this file, and `Deletions.test.ts` asserts that by reading
+// the source.
 //
-// The circuit breaker (§5.4, §5.3) sits in front of all of it. A batch that would
-// push this device past its persisted deletion rate window, a batch whose
-// attachments total more than the byte alert, and ANY batch on a bootstrap pass —
-// the "you were offline while the team reorganized" case — apply nothing until a
-// human says otherwise. A missing dialog, a rejected dialog and an explicit "keep
-// my copies" are all the same answer: decline, persist the decision, never ask
-// again.
+// A circuit breaker sits in front of all of it. A batch that would push this
+// device past its persisted deletion rate window, a batch whose attachments total
+// more than the byte alert, and any batch on a bootstrap pass (the "you were
+// offline while the team reorganized" case) apply nothing until a human says
+// otherwise. A missing dialog, a rejected dialog and an explicit "keep my copies"
+// are the same answer: decline, persist the decision, never ask again.
 //
 // No `obsidian` import, no node builtins.
 
@@ -65,7 +61,7 @@ export type BulkChoice = 'apply' | 'keep';
 export interface BulkSummary {
   count: number;
   /**
-   * Total size of the batch's ATTACHMENTS, from their tree references (§5.3).
+   * Total size of the batch's attachments, from their tree references.
    *
    * Zero for a batch of notes: markdown has no size in the tree, and inventing
    * one would mean reading every file to answer a question about a dialog.
@@ -77,7 +73,7 @@ export interface BulkSummary {
   samplePaths: string[];
 }
 
-/** One tombstone that survived `collectDeletable`. `path` is the LITERAL disk casing. */
+/** One tombstone that survived `collectDeletable`. `path` is the literal disk casing. */
 export interface Deletable {
   id: string;
   path: string;
@@ -87,10 +83,10 @@ export interface Deletable {
 export interface DeletionsDeps {
   vault: VaultPort;
   /**
-   * The attachment store (spec §8.3), used for one thing only: asking whether the
-   * exact bytes a tombstoned `'b'` node names are still retrievable (§5.1).
+   * The attachment store, used for one thing only: asking whether the exact
+   * bytes a tombstoned `'b'` node names are still retrievable.
    *
-   * Optional, and absent means "cannot ask" — which reads as rescue, like every
+   * Optional, and absent means "cannot ask", which reads as rescue like every
    * other form of ignorance in this module.
    */
   blobs?: BlobPort;
@@ -99,21 +95,21 @@ export interface DeletionsDeps {
   shareRoot: string;
   now?: () => number;
   /**
-   * §7.4's per-device whole-file allocation cap, injected as a plain number so
+   * The per-device whole-file allocation cap, injected as a plain number so
    * nothing here has to know what platform it is running on. It gates the prove
    * hash exactly as it gates every other whole-file read.
    */
   memoryCapBytes: () => number;
   notice?: (msg: string, ms?: number) => void;
   /**
-   * Ask the user about a batch that exceeds the budget. MUST default to 'keep':
-   * the caller's dialog defaults to do-nothing and Escape means do-nothing (§5.4).
-   * Omitted => treated as 'keep' (never silently apply).
+   * Ask the user about a batch that trips the circuit breaker. Must default to
+   * 'keep': the caller's dialog defaults to do-nothing and Escape means
+   * do-nothing. Omitted => treated as 'keep' (never silently apply).
    */
   confirmBulk?: (summary: BulkSummary) => Promise<BulkChoice>;
-  /** nodeId currently bound in the editor, or null (I7). */
+  /** nodeId currently bound in the editor, or null. */
   openNodeId?: () => string | null;
-  /** Unbind the editor from that node before its file is touched (I7). */
+  /** Unbind the editor from that node before its file is touched. */
   closeSession?: (nodeId: string) => Promise<void>;
 }
 
@@ -123,7 +119,7 @@ export type { DeletionContext };
 
 // ============================================================ internals
 
-/** How long the two notices stay up (spec §5.3). */
+/** How long the rescue and trash notices stay up. */
 const RESCUE_NOTICE_MS = 10_000;
 const TRASH_NOTICE_MS = 6_000;
 
@@ -137,18 +133,16 @@ const EMPTY_REFS: ReadonlyMap<string, BlobRef> = new Map<string, BlobRef>();
  * The collaborators one `apply` runs against.
  *
  * The pass's own structures win over the constructor deps wherever the context
- * supplies them: a deletion must be decided against the same vault, the same
- * disk view, the same ticket book and the same clock the rest of the pass used,
- * and the reconciler hands those over precisely so step 4 cannot drift from
- * them. The deps remain the fallback for a caller that assembles a partial
- * context, and the only source for what a pass cannot know — the dialog and the
- * editor session.
+ * supplies them: a deletion must be decided against the same vault, disk view,
+ * ticket book and clock the rest of the pass used. The deps are the fallback for
+ * a caller that assembles a partial context, and the only source for what a pass
+ * cannot know: the dialog and the editor session.
  */
 interface Env {
   vault: VaultPort;
-  /** Null when no store was wired: "cannot ask", which is never proof (I2). */
+  /** Null when no store was wired: "cannot ask", which is never proof. */
   blobs: BlobPort | null;
-  /** The pass's parsed references for LIVE published `'b'` nodes (§5.2). */
+  /** The pass's parsed references for live published `'b'` nodes. */
   blobRefs: ReadonlyMap<string, BlobRef>;
   state: DeviceState;
   tickets: Tickets;
@@ -166,7 +160,7 @@ function baseOf(path: string): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
-/** I18: compare and hash on normalized line endings; never write the result to disk. */
+/** Compare and hash on normalized line endings; never write the result to disk. */
 function normLF(text: string): string {
   return text.replace(/\r\n/g, '\n');
 }
@@ -181,21 +175,21 @@ function displayName(f: NodeFields): string {
 }
 
 /**
- * Spec §5.3's rescue name: `<basename> (deleted by <who> <date>)<ext>`.
+ * The rescue name: `<basename> (deleted by <who> <date>)<ext>`.
  *
  * The basename keeps its own extension, so a rescued `todo.md` becomes
  * `todo.md (deleted by Ann 2026-06-26).md` and a rescued `shot.png` becomes
- * `shot.png (deleted by Ann 2026-06-26).png`. That is the spec's literal
- * construction and it is the right one: the name Obsidian shows is then exactly
+ * `shot.png (deleted by Ann 2026-06-26).png`: the name Obsidian shows is exactly
  * the name the file had, plus the reason it moved.
  *
- * The FALLBACK is kind-aware (§5.2). `validateRel` guarantees a `'b'` node has an
- * extension, so it is unreachable today — but a hardcoded `.md` on a rescued PNG
- * would be silently wrong the day that stops being true, and the file would come
- * back as an unreadable note rather than an image.
+ * The fallback is kind-aware. `validateRel` guarantees a `'b'` node has an
+ * extension, so it is unreachable today, but a hardcoded `.md` on a rescued PNG
+ * would bring the file back as an unreadable note rather than an image the day
+ * that stops being true.
  *
- * Exported for its Group A test: it is a pure naming function, and reaching it
- * only through a context that could not legally exist would test less than it.
+ * Exported so it can be tested directly: it is a pure naming function, and
+ * reaching it only through a context that could not legally exist would test
+ * less than it.
  */
 export function rescueName(path: string, f: NodeFields, fallbackAt: number): string {
   const who = safeInFilename(displayName(f));
@@ -212,8 +206,8 @@ function summaryOf(batch: Deletable[]): BulkSummary {
     const name = item.f.xb;
     if (name !== undefined && !deletedBy.includes(name)) deletedBy.push(name);
     // The tree's own claim about how big the file is. It is already here, so the
-    // byte total costs no `stat` and no read — which is what makes it affordable
-    // to compute for every batch, tripped or not.
+    // byte total costs no `stat` and no read, which makes it affordable to
+    // compute for every batch, tripped or not.
     bytes += parseBlobRef(item.f.b)?.bytes ?? 0;
   }
   return {
@@ -234,8 +228,8 @@ export class Deletions {
   private readonly deps: DeletionsDeps;
 
   /**
-   * The open dialog, if any. §5.4: a batch arriving while one is open coalesces
-   * into the pending decision instead of stacking a second window on top of it.
+   * The open dialog, if any. A batch arriving while one is open coalesces into
+   * the pending decision instead of stacking a second window on top of it.
    */
   private pending: Promise<BulkChoice> | null = null;
 
@@ -243,18 +237,18 @@ export class Deletions {
     this.deps = deps;
   }
 
-  /** Reconciler step 4. Never throws: per-item failures land in `ctx.failures` (I15). */
+  /** Reconciler step 4. Never throws: per-item failures land in `ctx.failures`. */
   async apply(ctx: DeletionContext): Promise<void> {
     const env = this.envOf(ctx);
     const batch = this.collectDeletable(ctx);
 
     if (batch.length > 0) {
       const summary = summaryOf(batch);
-      // Three conditions, and the third is why a count is not enough on its own:
+      // The byte alert is there because a count is not enough on its own:
       // deleting one 200 MB video is at least as consequential as deleting eleven
-      // notes, and the count budget waves it straight through. Bootstrap remains
-      // unconditional — a batch that arrived while this device was away is
-      // exactly the case a user cannot undo by hand.
+      // notes, and the count budget lets it straight through. Bootstrap trips
+      // unconditionally: a batch that arrived while this device was away is the
+      // case a user cannot undo by hand.
       const tripped = ctx.cause === 'bootstrap'
         || this.overBudget(env, batch.length)
         || summary.bytes > REMOTE_DELETE_BYTES_ALERT;
@@ -269,23 +263,23 @@ export class Deletions {
       }
     }
 
-    // CF-7: the rate window, the declined sets and every unbind above are only
+    // The rate window, the declined sets and every unbind above are only
     // containment if they are on disk. The reconciler's `finally` flushes too;
     // this makes the module correct on its own.
     await this.persist(env);
   }
 
   /**
-   * Spec §5.3. Every filter here is an invariant, not a heuristic:
+   * Every filter here is an invariant, not a heuristic:
    *
-   *  - a dead FOLDER is not ours — the reconciler's step 5 sweeps those, and only
+   *  - a dead folder is not ours: the reconciler's step 5 sweeps those, and only
    *    when `listDir` proves them genuinely empty;
-   *  - an untracked path was never written by this device (I2, I12);
+   *  - an untracked path was never written by this device;
    *  - a path that is not on disk is already gone: unbind and no-op, which is
-   *    what makes a replayed pass free (test 39);
-   *  - a path a LIVE node claims, or that another node is bound to, belongs to
-   *    that node — a tombstone never removes a file by path alone (I12);
-   *  - a node the user already declined stays declined, forever (§5.4).
+   *    what makes a replayed pass free;
+   *  - a path a live node claims, or that another node is bound to, belongs to
+   *    that node: a tombstone never removes a file by path alone;
+   *  - a node the user already declined stays declined, forever.
    *
    * Public because it is the whole verdict: a test that cannot see the batch can
    * only assert on what happened afterwards.
@@ -312,22 +306,22 @@ export class Deletions {
       if (f.k === 'd') continue;                              // step 5's, not ours
 
       const recorded = env.state.data.materialized[id];
-      if (recorded === undefined) continue;                   // untracked (I2, I12)
+      if (recorded === undefined) continue;                   // untracked
       if (!ctx.disk.hasFold(recorded)) {
         ctx.unbind(id);                                       // already gone: idempotent
         continue;
       }
       const key = fold(recorded);
-      if (ctx.wantAtFold.has(key)) continue;                  // a live node claims it (I12)
+      if (ctx.wantAtFold.has(key)) continue;                  // a live node claims it
       const holders = boundAtFold.get(key);
-      if (holders !== undefined && holders.some((held) => held !== id)) continue;   // I12
+      if (holders !== undefined && holders.some((held) => held !== id)) continue;   // another node's
       if (declined.has(id)) continue;
 
       const literal = ctx.disk.literal(recorded)!;
-      // A file node whose recorded path now holds a FOLDER is an ambiguity, and
-      // an ambiguity is never a deletion (I2).
+      // A file node whose recorded path now holds a folder is an ambiguity, and
+      // an ambiguity is never a deletion.
       if (ctx.disk.kindOf(literal) !== 'f') continue;
-      if (!assertInsideShare(env.shareRoot, literal)) continue;                     // I10
+      if (!assertInsideShare(env.shareRoot, literal)) continue;                     // outside the share
 
       out.push({ id, path: literal, f });
     }
@@ -335,13 +329,13 @@ export class Deletions {
   }
 
   /**
-   * Spec §5.4 with carry-forwards CF-5 and CF-6 applied.
+   * The count budget.
    *
-   * CF-6: the gate is `+ n > BUDGET`, not `>= BUDGET`. A 47-file batch arriving on
-   * an empty budget is not "exhausted" by the latter and would apply in full —
-   * which is the shape of both catastrophic obsidian-livesync incidents.
+   * The gate is `+ n > BUDGET`, not `>= BUDGET`. A 47-file batch arriving on an
+   * empty budget is not "exhausted" by the latter and would apply in full, which
+   * is the shape of both catastrophic obsidian-livesync incidents.
    *
-   * CF-5: the window is pruned with the pass's injected clock. Pruning against a
+   * The window is pruned with the pass's injected clock. Pruning against a
    * caller-supplied timestamp (an event mtime, a batch stamp, an NTP correction)
    * empties the persisted budget for good and disarms the breaker permanently.
    */
@@ -350,16 +344,16 @@ export class Deletions {
   }
 
   /**
-   * Spec §5.3. The verdict is recomputed in the same tick as the act, because the
-   * gap between "this is safe to remove" and "remove it" is a window in which the
-   * user can open the note — and trashing a note somebody is typing in is the
-   * failure this whole module exists to prevent.
+   * The verdict is recomputed in the same tick as the act, because the gap
+   * between "this is safe to remove" and "remove it" is a window in which the
+   * user can open the note, and trashing a note somebody is typing in is the
+   * failure this module exists to prevent.
    */
   private async applyOne(ctx: DeletionContext, env: Env, item: Deletable): Promise<void> {
     const { id, path, f } = item;
 
-    // I7, and the ordering matters: the CM6 binding is dropped BEFORE the file's
-    // bytes are read or moved, never after.
+    // The CM6 binding is dropped before the file's bytes are read or moved,
+    // never after.
     const openNodeId = this.deps.openNodeId;
     const closeSession = this.deps.closeSession;
     if (openNodeId !== undefined && closeSession !== undefined && openNodeId() === id) {
@@ -369,7 +363,7 @@ export class Deletions {
     const openAtVerdict = env.vault.isOpenInLeaf(path);
     const proven = !openAtVerdict && await this.isProven(env, item);
     // The re-check. `isProven` awaited a read and a hash; the leaf may have been
-    // bound in between (Group B test 36).
+    // bound in between.
     const openNow = env.vault.isOpenInLeaf(path);
 
     if (openAtVerdict || openNow || !proven) {
@@ -379,19 +373,19 @@ export class Deletions {
     }
 
     // Reached only when the move or the removal returned. A failed item is still
-    // on disk and still bound, so the next pass retries it (I15, I17).
-    ctx.removedThisPass.add(fold(path));                      // I13
-    env.state.recordDeletion(env.now());                      // §5.4
+    // on disk and still bound, so the next pass retries it.
+    ctx.removedThisPass.add(fold(path));                      // never republished
+    env.state.recordDeletion(env.now());                      // charges the rate window
   }
 
   /**
-   * `proven`, split by kind — and the split is the whole of §5.1.
+   * `proven`, split by kind.
    *
    * The two rules answer the same question ("are these bytes recoverable from the
    * workspace?") from different evidence, and a note read through the binary rule
    * or an attachment read through the markdown one is not a near miss: markdown's
    * `read` decodes a PNG to lossy UTF-8, so its hash could never match and every
-   * remote attachment delete would rescue — 200 MB at a time, into a folder
+   * remote attachment delete would rescue, 200 MB at a time, into a folder
    * nobody prunes.
    */
   private async isProven(env: Env, item: Deletable): Promise<boolean> {
@@ -401,9 +395,9 @@ export class Deletions {
   }
 
   /**
-   * `proven` for markdown — spec §5.3. All three clauses are necessary and none is
-   * sufficient: `s` says the creator published SOMETHING, the recorded hash says
-   * this device confirmed WHAT, and the comparison says the disk still holds it.
+   * `proven` for markdown. All three clauses are necessary and none is
+   * sufficient: `s` says the creator published something, the recorded hash says
+   * this device confirmed what, and the comparison says the disk still holds it.
    */
   private async isProvenNote(env: Env, item: Deletable): Promise<boolean> {
     if (item.f.s !== 1) return false;
@@ -414,40 +408,39 @@ export class Deletions {
   }
 
   /**
-   * `proven` for an attachment — spec §5.1, and STRONGER than the markdown rule
-   * rather than weaker.
+   * `proven` for an attachment, stronger than the markdown rule rather than
+   * weaker.
    *
    * Markdown can only ask a device-local memory what the shared bytes were. A
-   * binary's authoritative digest is in the TREE, where every peer can see it, and
-   * the store can be asked whether it still holds those exact bytes — so `H ===
+   * binary's authoritative digest is in the tree, where every peer can see it, and
+   * the store can be asked whether it still holds those exact bytes, so `H ===
    * ref.sha256` compares against the workspace's own digest, and `has` is positive
-   * evidence that the bytes are retrievable NOW rather than that we once saw them.
+   * evidence that the bytes are retrievable now rather than that we once saw them.
    *
    * Both failure directions keep the user's file, and they are different failures:
-   * `has` THROWS on transport, which leaves through `guarded` with nothing
+   * `has` throws on transport, which leaves through `guarded` with nothing
    * removed and nothing decided; a definite `false` means this copy may be the
-   * only copy, which is a rescue. Anything above either ceiling is a rescue too —
-   * "defaults to rescue on ignorance", unchanged.
+   * only copy, which is a rescue. Anything above either ceiling is a rescue too.
    */
   private async isProvenBlob(env: Env, item: Deletable): Promise<boolean> {
-    // A deletable is a DEAD node, and the pass's reference map holds LIVE ones,
+    // A deletable is a dead node, and the pass's reference map holds live ones,
     // so a node in both is the two halves of one derivation disagreeing about
-    // whether this file should exist. An ambiguity is never a deletion (I2).
+    // whether this file should exist. An ambiguity is never a deletion.
     if (env.blobRefs.has(item.id)) return false;
 
     const ref = parseBlobRef(item.f.b);
     if (item.f.s !== 1 || ref === null) return false;    // never published => never proven
     const blobs = env.blobs;
-    if (blobs === null) return false;                    // no store to ask (I2)
+    if (blobs === null) return false;                    // no store to ask
 
     const st = await env.vault.stat(item.path);
-    if (st === null) return false;                       // I2
+    if (st === null) return false;                       // cannot look: not proof
 
-    // The SAME two-clause staleness oracle step 2.5 uses, and for the same reason:
+    // The same two-clause staleness oracle step 2.5 uses, for the same reason:
     // size alone misses every same-size edit, and without the mtime clause a
-    // recorded hash is trusted for ever — so an edit made while Obsidian was
+    // recorded hash is trusted for ever, so an edit made while Obsidian was
     // closed would be invisible at exactly the moment it decides a deletion. A
-    // base with no mtime at all confirmed a hash but never confirmed WHEN.
+    // base with no mtime at all confirmed a hash but never confirmed when.
     const known = env.state.data.contentHash[item.id];
     const fresh = known !== undefined
       && known.mtime !== undefined
@@ -465,7 +458,7 @@ export class Deletions {
 
     if (H !== ref.sha256) return false;                  // some other version => rescue
 
-    // A LIVE probe, never a cached answer: the cache says what this device saw,
+    // A live probe, never a cached answer: the cache says what this device saw,
     // and the question is what the workspace can still hand back.
     return (await blobs.has(H)).present;
   }
@@ -482,7 +475,7 @@ export class Deletions {
   private async rescue(ctx: DeletionContext, env: Env, item: Deletable): Promise<void> {
     const { id, path, f } = item;
     const dest = await this.uniquify(env, `${RECOVERED_DIR}/${rescueName(path, f, env.now())}`);
-    // I10: the reserved folder is outside the share, so containment is checked
+    // The reserved folder is outside the share, so containment is checked
     // against it explicitly rather than assumed from the name.
     if (!assertInsideShare(env.shareRoot, dest, true)) {
       throw new Error(`rescue: destination is not inside a reserved folder: ${dest}`);
@@ -498,14 +491,14 @@ export class Deletions {
     ctx.disk.remove(path);
     ctx.unbind(id);
     pushOnce(env.state.data.declinedNodes, id);
-    pushOnce(env.state.data.declinedPaths, fold(path));       // I13
+    pushOnce(env.state.data.declinedPaths, fold(path));       // a lost binding cannot re-share it
     env.notice(
       `"${baseOf(path)}" was deleted by ${displayName(f)}. Your copy is in ${RECOVERED_DIR}/.`,
       RESCUE_NOTICE_MS,
     );
   }
 
-  /** The only removal path: the vault-local `.trash` (I1). */
+  /** The only removal path: the vault-local `.trash`. */
   private async trash(ctx: DeletionContext, env: Env, item: Deletable): Promise<void> {
     const { id, path, f } = item;
     env.tickets.arm('delete', path);
@@ -520,9 +513,9 @@ export class Deletions {
   }
 
   /**
-   * §5.4's "keep my copies", also reached by a missing dialog and by a rejected
-   * one. Nothing on disk changes; the decision is recorded by node id AND by
-   * folded path, so a lost binding cannot re-share the file later (I13).
+   * The dialog's "keep my copies", also reached by a missing dialog and by a
+   * rejected one. Nothing on disk changes; the decision is recorded by node id
+   * and by folded path, so a lost binding cannot re-share the file later.
    */
   private declineAll(env: Env, batch: Deletable[]): void {
     for (const item of batch) {
@@ -593,26 +586,21 @@ export class Deletions {
   }
 
   /**
-   * Adapter-level existence, and an unreadable answer is not evidence of absence
-   * (I2). The error PROPAGATES: `rescue` runs inside `guarded`, so it becomes one
+   * Adapter-level existence, and an unreadable answer is not evidence of absence.
+   * The error propagates: `rescue` runs inside `guarded`, so it becomes one
    * contained failure with the file still on disk and still bound, and the next
-   * pass retries it once the adapter can answer again (I15, I17).
+   * pass retries it once the adapter can answer again.
    *
-   * Swallowing it to `false` would be a guess, and both callers guess in the same
-   * direction — the one that lets the rename proceed. `uniquify` would report an
-   * occupied destination as free and hand `vault.rename` a path that already
-   * holds an EARLIER rescue; the adapter's `rename`, unlike its `create` /
-   * `createBinary` / `createFolder` siblings, performs no occupancy check, so one
-   * rescued file would land on top of another inside the single folder whose
-   * whole purpose is that nothing in it is ever lost. `ensureRecoveredDir` would
-   * invent a folder it could not see.
+   * Swallowing it to `false` would be a guess in the direction that lets the
+   * rename proceed. `uniquify` would report an occupied destination as free and
+   * hand `vault.rename` a path that already holds an earlier rescue; the
+   * adapter's `rename`, unlike its `create` / `createBinary` / `createFolder`
+   * siblings, performs no occupancy check, so one rescued file would land on top
+   * of another. `ensureRecoveredDir` would invent a folder it could not see.
    *
-   * Guessing "occupied" instead is no better: `uniquify` would probe 998 further
+   * Guessing "occupied" is no better: `uniquify` would probe 998 further
    * candidates that throw just as hard and end in a misleading "could not find a
    * free name", and `ensureRecoveredDir` would skip a creation that may be needed.
-   * Propagation is also what this module already does with every other unreadable
-   * answer — `vault.stat` rejects rather than reporting null, and `blobs.has`
-   * throws rather than reporting absent.
    */
   private async exists(env: Env, path: string): Promise<boolean> {
     return await env.vault.exists(path);

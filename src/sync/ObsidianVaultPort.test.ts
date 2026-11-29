@@ -2,23 +2,22 @@
 //
 // The adapter that writes the user's real notes, against a hand-rolled `Vault`.
 //
-// `FakeVault` in `fakes.ts` is what every reconciler test in Group B runs on, so
-// a divergence between it and this adapter does not fail loudly — it makes the
-// whole suite pass while the real thing corrupts a vault. Until this file, that
-// divergence was completely unguarded: nothing loaded `ObsidianVaultPort` at all,
-// because the published `obsidian` package is types only. The stub in
-// `src/testing/` is what makes it loadable; the fake below is deliberately
-// HOSTILE, offering exactly the things the real API offers and the adapter is
-// supposed to defend against:
+// `FakeVault` in `fakes.ts` is what every reconciler test runs on, so a
+// divergence between it and this adapter does not fail loudly — it makes the
+// whole suite pass while the real thing corrupts a vault. The published
+// `obsidian` package is types only; the stub in `src/testing/` is what makes the
+// adapter loadable at all. The fake below is deliberately hostile, offering
+// exactly the things the real API offers and the adapter is supposed to defend
+// against:
 //
-//  * `getAbstractFileByPath` is a case-SENSITIVE map read, as Obsidian's is, so a
-//    case-variant neighbour is invisible to it (I11);
+//  * `getAbstractFileByPath` is a case-sensitive map read, as Obsidian's is, so a
+//    case-variant neighbour is invisible to it;
 //  * the loaded-file index is happy to hand back dot paths, so `list()` filtering
 //    them has to be the adapter's own work;
-//  * `trash` records which bin it was pointed at (I1);
+//  * `trash` records which bin it was pointed at;
 //  * the adapter's `list`/`stat` see dot paths, and `stat` answers null for
 //    something that is not there — the answer `listDir` must turn into an error
-//    rather than an empty folder (I2).
+//    rather than an empty folder.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,8 +28,8 @@ import type { Kind, VaultPort } from './VaultPort.ts';
 
 /**
  * `module.register()`, reached through a cast: the pinned `@types/node` predates
- * it, and `package.json` is out of scope on this branch. It needs no
- * command-line flag, which is what lets the client suite stay plain `node --test`.
+ * it. It needs no command-line flag, which is what lets the client suite stay
+ * plain `node --test`.
  */
 const register = (nodeModule as unknown as {
   register: (specifier: string, parentURL: string) => void;
@@ -40,7 +39,7 @@ const register = (nodeModule as unknown as {
  * Load the adapter with `obsidian` pointed at the stub.
  *
  * Memoized and lazy — not top-level — because `target: ES6` in `tsconfig.json`
- * forbids top-level await and that file is out of scope too.
+ * forbids top-level await.
  */
 let loaded: Promise<{
   FileClass: typeof TFile;
@@ -97,20 +96,20 @@ function parentOf(path: string): string {
 class FakeObsidianVault {
   readonly calls: Call[] = [];
   /**
-   * BYTES are the single truth, exactly as `FakeVault` keeps them. A parallel
+   * Bytes are the single truth, exactly as `FakeVault` keeps them. A parallel
    * binary map beside a string one produces a fake where `create` then
    * `readBinary` fails while production succeeds — the class of divergence that is
-   * invisible until it is catastrophic (spec §8.5).
+   * invisible until it is catastrophic.
    */
   readonly bytes = new Map<string, Uint8Array>();
   readonly root: TFolder;
-  /** Set to make the next `adapter.stat` THROW: "I could not look" (I2). */
+  /** Set to make the next `adapter.stat` throw: "I could not look", not "absent". */
   statThrows: Error | null = null;
   /** Monotonic, bumped on every write, so the size+mtime staleness test can bite. */
   private clock = 1_700_000_000_000;
   private readonly mtimes = new Map<string, number>();
 
-  /** Every removal, with the bin it was routed to. Invariant I1 lives here. */
+  /** Every removal, with the bin it was routed to: nothing may reach the system one. */
   readonly trashed: Array<{ path: string; system: boolean }> = [];
 
   private readonly byPath = new Map<string, TAbstractFile>();
@@ -190,7 +189,7 @@ class FakeObsidianVault {
     return this.root;
   }
 
-  /** Case-SENSITIVE, exactly like the real one. This is what invariant I11 is about. */
+  /** Case-sensitive, exactly like the real one: it misses a case-variant neighbour. */
   getAbstractFileByPath(path: string): TAbstractFile | null {
     this.calls.push({ op: 'getAbstractFileByPath', args: [path] });
     return this.byPath.get(path) ?? null;
@@ -223,7 +222,7 @@ class FakeObsidianVault {
 
   /**
    * The real one takes an ArrayBuffer and refuses an occupied path — but only
-   * case-SENSITIVELY, which is the whole reason the adapter checks first (I11).
+   * case-sensitively, which is why the adapter checks first.
    */
   async createBinary(path: string, data: ArrayBuffer): Promise<TFile> {
     this.calls.push({ op: 'createBinary', args: [path, new Uint8Array(data).slice()] });
@@ -256,7 +255,7 @@ class FakeObsidianVault {
     this.mtimes.delete(from);
     this.seed(to, file instanceof this.FolderClass ? 'd' : 'f');
     if (data !== undefined) this.bytes.set(to, data);
-    // A rename MOVES the file; it does not rewrite it, so the mtime is preserved.
+    // A rename moves the file; it does not rewrite it, so the mtime is preserved.
     if (mtime !== undefined) this.mtimes.set(to, mtime);
   }
 
@@ -291,8 +290,8 @@ class FakeObsidianVault {
         type: 'file' | 'folder'; size: number; mtime: number; ctime: number;
       } | null> {
         vault.calls.push({ op: 'adapter.stat', args: [path] });
-        // "I could not look" is an ERROR, never an absence (I2). The real adapter
-        // does exactly this for a permission failure or an unreadable volume.
+        // "I could not look" is an error, never an absence. The real adapter does
+        // exactly this for a permission failure or an unreadable volume.
         const boom = vault.statThrows;
         if (boom !== null) { vault.statThrows = null; throw boom; }
         const node = vault.byPath.get(path);
@@ -397,7 +396,7 @@ test('list() is share-filtered and blind to dot paths; exists and listDir are no
     { path: `${SHARE}/sub/deep.md`, kind: 'f' },
   ]);
 
-  // The two calls that DO see them, which spec test 39 turns on.
+  // The two calls that do see them.
   assert.equal(await h.port.exists(`${SHARE}/.hidden/secret.md`), true);
   assert.deepEqual(await h.port.listDir(SHARE), [
     `${SHARE}/.hidden`,
@@ -405,7 +404,7 @@ test('list() is share-filtered and blind to dot paths; exists and listDir are no
     `${SHARE}/sub`,
   ]);
 
-  // The share root is read fresh, so §4.1's mid-session move is followed.
+  // The share root is read fresh, so a share moved mid-session is followed.
   h.setShareRoot('Elsewhere');
   assert.deepEqual(h.port.list(), [
     { path: 'Elsewhere', kind: 'd' },
@@ -431,7 +430,7 @@ test('listDir rejects what it could not look at, and never answers "empty" (I2)'
   assert.deepEqual(await h.port.listDir(`${SHARE}/empty`), [], 'a genuinely empty one is empty');
 });
 
-// ---------------------------------------------------------------- I11
+// ---------------------------------------------------------------- case folding
 
 test('every resolution falls back to a folded scan when the case differs (I11)', async () => {
   const h = await makeHarness();
@@ -465,7 +464,7 @@ test('a path nothing holds resolves to nothing', async () => {
   await assert.rejects(() => h.port.read(SHARE), /not a file/);
 });
 
-// ---------------------------------------------------------------- I16
+// ---------------------------------------------------------------- renames
 
 test('rename goes through vault.rename, with the file it resolved (I16)', async () => {
   const h = await makeHarness();
@@ -490,7 +489,7 @@ test('a rename normalizes its destination, separators included (I18)', async () 
   assert.deepEqual(h.vault.callsTo('rename')[0].args, [`${SHARE}/a.md`, `${SHARE}/sub/a.md`]);
 });
 
-// ---------------------------------------------------------------- I1
+// ---------------------------------------------------------------- trash
 
 test('trashLocal routes to the vault-local trash, with the system flag FALSE (I1)', async () => {
   const h = await makeHarness();
@@ -518,7 +517,7 @@ test('a folder is trashed as a folder, and nothing else is touched', async () =>
   assert.deepEqual(h.vault.snapshot(), { [`${SHARE}/kept.md`]: 'kept' });
 });
 
-// ---------------------------------------------------------------- I7
+// ---------------------------------------------------------------- open leaves
 
 test('isOpenInLeaf walks every leaf, not the active one', async () => {
   const h = await makeHarness();
@@ -557,15 +556,15 @@ test('readBinary returns the file\'s exact bytes, through the folded lookup', as
   h.vault.seedBinary(`${SHARE}/Diagram.png`, PNG);
 
   assert.deepEqual(await h.port.readBinary(`${SHARE}/Diagram.png`), PNG);
-  // I11: Obsidian's own lookup is case-SENSITIVE, so the folded fallback is the
+  // Obsidian's own lookup is case-sensitive, so the folded fallback is the
   // adapter's own work here exactly as it is for `read`.
   assert.deepEqual(await h.port.readBinary(`${SHARE}/diagram.PNG`), PNG);
 });
 
 test('readBinary and read see the same bytes — one store, not two', async () => {
-  // The hazard spec §8.5 names: a fake with a parallel binary map lets `create`
-  // then `readBinary` fail while production succeeds. Bytes are the only truth on
-  // both sides, so a file written as text reads back as its UTF-8 encoding.
+  // A fake with a parallel binary map lets `create` then `readBinary` fail while
+  // production succeeds. Bytes are the only truth on both sides, so a file
+  // written as text reads back as its UTF-8 encoding.
   const h = await makeHarness();
   h.vault.seed(SHARE, 'd');
   await h.port.create(`${SHARE}/note.md`, 'héllo — ok');
@@ -683,7 +682,7 @@ test('stat resolves NULL for a definite not-found and REJECTS when it could not 
 
   assert.equal(await h.port.stat(`${SHARE}/gone.png`), null, '"it is not there" is an answer');
 
-  // "I could not look" is NOT an answer. Collapsing the two is how a permission
+  // "I could not look" is not an answer. Collapsing the two is how a permission
   // error, an unmounted volume or a locked file reads as "the user deleted it".
   h.vault.statThrows = new Error('EACCES: permission denied');
   await assert.rejects(h.port.stat(`${SHARE}/gone.png`), /EACCES/);

@@ -1,41 +1,36 @@
 // server/tools/sweep-blobs.mjs
-// The offline orphan-blob sweeper (spec §6.5). `--dry-run` by default.
+// The offline orphan-blob sweeper. `--dry-run` by default.
 //
-// THIS IS AN ADMIN TOOL, NOT A SERVER BEHAVIOUR, and the distinction is
-// structural rather than stylistic. `DocHub` is a doc-agnostic relay: it moves
-// Yjs updates and writes snapshots, and it never interprets what is inside them.
-// That boundary is what keeps end-to-end encryption possible and what stops a
-// server bug from becoming a data-model bug. Reading a snapshot file from disk in
-// a separate, opt-in script that the operator runs deliberately is not the relay
-// interpreting document schema at runtime, so the boundary stays intact — and
-// there is deliberately no DELETE route, no timer and no automatic collection
-// anywhere in the server that could reach this code.
+// This is an admin tool, not a server behaviour. `DocHub` is a doc-agnostic
+// relay: it moves Yjs updates and writes snapshots, and never interprets what is
+// inside them, which keeps end-to-end encryption possible and stops a server bug
+// from becoming a data-model bug. A separate, opt-in script that the operator runs
+// deliberately is not the relay interpreting document schema at runtime, and there
+// is no DELETE route, timer or automatic collection in the server that could
+// reach this code.
 //
-// EVERY INTERESTING LINE HERE IS A REFUSAL, because the sweeper decides what to
+// Every interesting line here is a refusal, because the sweeper decides what to
 // remove by reading one file, and every way that file can be wrong produces the
 // same wrong answer: "nothing references these bytes", about a workspace that
 // references all of them. An absent snapshot, a truncated one, one that decodes
 // to zero nodes, one written before the uploads beside it — each of them turns a
 // reclamation into an erasure.
 //
-// The failure behaviour, stated plainly, because a tool like this should not
-// pretend to be safer than it is:
+// How it can fail:
 //
-//  * A self-hoster who NEVER runs it accumulates dead bytes for ever. That is
-//    bounded by `MAX_TOTAL_STORAGE_GB`, which is non-zero by default, so the
-//    worst case is a store that refuses new uploads until somebody looks.
-//  * One who runs it with a SHORT TTL can remove a blob a long-absent peer still
-//    needs. The consequence is bounded by design: the fetch fails, I2 makes that
-//    a no-op, nothing is written and nothing is deleted on that peer, and the node
-//    shows up in its diagnostics as unavailable. A missing file, never a corrupt
-//    one, and never a delete.
-//  * One who runs it against a tree that was WRONG — restored from a backup, say —
-//    condemns live bytes, and the recovery mechanism this design chose is a human
-//    noticing. So the unlink pass asks the tree again before it removes anything
-//    and reports a hash that has come back to life instead of expiring it. The
-//    bytes still have to be moved back by hand: `.attic` is not on the store's
-//    read path, so a condemned object is already a 404 for every peer, and this
-//    tool putting objects back into the store is not a thing the design describes.
+//  * Never run, it lets dead bytes accumulate for ever, bounded by
+//    `MAX_TOTAL_STORAGE_GB` (non-zero by default): the worst case is a store that
+//    refuses new uploads until somebody looks.
+//  * Run with a short TTL, it can remove a blob a long-absent peer still needs.
+//    The fetch fails, and a failed fetch is never a delete: nothing is written or
+//    deleted on that peer, and the node shows up in its diagnostics as
+//    unavailable. A missing file, never a corrupt one.
+//  * Run against a wrong tree — restored from a backup, say — it condemns live
+//    bytes, and the recovery is a human noticing. So the unlink pass asks the tree
+//    again before it removes anything and reports a hash that has come back to
+//    life instead of expiring it. The bytes still have to be moved back by hand:
+//    `.attic` is not on the store's read path, so a condemned object is already a
+//    404 for every peer, and this tool never writes objects into the store.
 //
 // Usage:
 //   node server/tools/sweep-blobs.mjs                     # dry run, the default
@@ -61,13 +56,13 @@ const FAN_RE = /^[0-9a-f]{2}$/;
  *
  * Duplicated rather than imported because that module is TypeScript and this
  * script has to run under a bare `node` on a server that has never seen the
- * plugin's build. The duplication is made safe by REFUSING rather than guessing:
+ * plugin's build. The duplication is made safe by refusing rather than guessing:
  * a `b` field this regex does not match aborts the whole workspace, so a future
  * reference format cannot quietly become a mass deletion of everything using it.
  */
 const BLOB_REF_RE = /^([0-9a-f]{64}):([0-9]+):([0-9a-f]{64}|-)$/;
 
-/** How far the newest upload may run ahead of the tree snapshot (spec §6.5). */
+/** How far the newest file beside the tree snapshot may run ahead of it. */
 const STALENESS_SLACK_MS = 3_600_000;
 
 const DAY_MS = 86_400_000;
@@ -99,19 +94,18 @@ async function readdirOrEmpty(path) {
 }
 
 /**
- * Every hash the tree names, INCLUDING FROM TOMBSTONED NODES.
+ * Every hash the tree names, including from tombstoned nodes.
  *
  * That clause is load-bearing for three separate mechanisms and it is the one a
  * reasonable person would optimize away. A dead node's bytes are exactly what a
- * resurrect re-publishes (§3.8), what an undelete from the vault-local `.trash`
- * needs to land on, and what the `proven` probe asks the store about before any
- * peer removes its own local copy (§5.1). Treating a tombstone as permission to
- * discard the bytes makes all three silently impossible — and each of them fails
- * as "your file is gone", months later, with nothing to point at.
+ * resurrect re-publishes, what an undelete from the vault-local `.trash` needs to
+ * land on, and what the `proven` probe asks the store about before any peer
+ * removes its own local copy. Treating a tombstone as permission to discard the
+ * bytes makes all three silently impossible — and each of them fails as "your
+ * file is gone", months later, with nothing to point at.
  *
- * `parent` is NOT collected. It is causal metadata, not a retention promise, and
- * pinning every ancestor for ever is precisely the unbounded growth that made an
- * in-tree revision log the rejected design (§1.3).
+ * `parent` is not collected. It is causal metadata, not a retention promise, and
+ * pinning every ancestor for ever is unbounded growth.
  *
  * @returns {{ live: Set<string> } | { refused: string }}
  */
@@ -150,11 +144,11 @@ async function workspacesIn(dataDir) {
 /**
  * Every final object in a workspace's store: `<sha[0:2]>/<sha[2:4]>/<sha>`.
  *
- * Only files that sit at their OWN fanned-out address are objects. A correctly
+ * Only files that sit at their own fanned-out address are objects. A correctly
  * named file in the wrong bucket is unreachable through the store's `finalPath`,
  * so no client can ever fetch it — and `usage.json`, `incoming/` and `.attic/`
- * are not objects at all. The store's own quota accounting draws exactly the same
- * line, and drawing it differently here is how a sweeper starts "reclaiming" the
+ * are not objects at all. The store's own quota accounting draws the same line;
+ * drawing it differently here is how a sweeper starts "reclaiming" the
  * bookkeeping.
  */
 async function objectsIn(dataDir, ws) {
@@ -178,34 +172,32 @@ async function objectsIn(dataDir, ws) {
 }
 
 /**
- * The staleness guard (spec §6.5): the newest artefact beside the tree snapshot,
- * and WHICH ONE it was, because a refusal nobody can act on is a refusal people
- * learn to ignore.
+ * The staleness guard: the newest artefact beside the tree snapshot, and which
+ * one it was, because a refusal nobody can act on is a refusal people learn to
+ * ignore.
  *
- * A tree snapshot is written on a two-second debounce, so one that is an HOUR
+ * A tree snapshot is written on a two-second debounce, so one that is an hour
  * behind the newest thing beside it is not a snapshot of this workspace's current
- * state — it is one that was written before a burst of work, or by a process that
- * died, or onto a volume restored from a backup.
+ * state — it was written before a burst of work, or by a process that died, or
+ * onto a volume restored from a backup.
  *
- * The two arms of the walk are evidence about DIFFERENT things, and conflating
- * them is how the refusal message ends up saying something untrue:
+ * The two arms of the walk are evidence about different things, and the refusal
+ * message must not conflate them:
  *
- *  * A BLOB newer than the snapshot is direct evidence of a node the scan cannot
+ *  * A blob newer than the snapshot is direct evidence of a node the scan cannot
  *    see: `s` and `b` are written together only after the upload answers, so a
  *    fresh object with a stale tree means the tree write did not land.
- *  * A DOC SNAPSHOT (`n_*.bin`) is not that. Typing in a note mints no nodes, and
+ *  * A doc snapshot (`n_*.bin`) is not that. Typing in a note mints no nodes, and
  *    a `k:'b'` node never opens a note room at all. It is a coarse canary — this
- *    workspace kept working after the tree snapshot stopped moving — and it is the
- *    ONLY signal available in the case the blob arm structurally cannot see: a new
- *    node referencing bytes already in the store, where the upload dedupes, no
- *    file is written, and not one mtime moves.
+ *    workspace kept working after the tree snapshot stopped moving — and the only
+ *    signal in the case the blob arm cannot see: a new node referencing bytes
+ *    already in the store, where the upload dedupes, no file is written, and not
+ *    one mtime moves. So the message says which file tripped it and what rewrites
+ *    the tree, rather than implying the operator has lost data.
  *
- * So the arm stays, and the message says which file tripped it and what rewrites
- * the tree, rather than implying the operator has lost data.
- *
- * The hour of slack is not politeness: a snapshot and the upload that provoked it
- * are not written in the same instant, and a guard that refused on a second of
- * clock skew would refuse for ever, which is its own kind of broken.
+ * The hour of slack: a snapshot and the upload that provoked it are not written
+ * in the same instant, and a guard that refused on a second of clock skew would
+ * refuse for ever.
  *
  * @returns {Promise<{ mtimeMs: number, what: string|null }>}
  */
@@ -291,61 +283,55 @@ async function sweepWorkspace(dataDir, ws, { ttlMs, apply, now, doRename, doUtim
       report.attic.push(object.sha);
       continue;
     }
-    // ONE OBJECT'S BAD DAY IS NOT THE RUN'S. `rename` and `utimes` on this exact
-    // path are what Windows and CIFS reject transiently when a scanner or backup
-    // agent holds a handle, and an unhandled rejection here unwound out of `main`
-    // before a single line was printed — so an operator lost the record of every
-    // move the run had already made, in the workspaces it had already finished.
+    // One object's failure is not the run's. `rename` and `utimes` on this path
+    // are what Windows and CIFS reject transiently when a scanner or backup agent
+    // holds a handle; a rejection escaping here would unwind `main` before a line
+    // was printed, losing the record of every move the run had already made.
     try {
       await mkdir(atticDir, { recursive: true });
       const condemned = join(atticDir, object.sha);
-      // STAMP FIRST, THEN MOVE, and the order is the whole point. `rename`
-      // preserves mtime, so an attic entry that never got stamped arrives already
-      // older than the TTL and the loop below unlinks it on the very next run —
-      // two grace periods collapsed into none, silently. Stamping the object
-      // before it moves means there is no instant in which the bytes sit in
-      // `.attic` without the clock that says when they were condemned. The cost
-      // if the move then fails is that this orphan gets another full TTL in the
-      // store, which is the direction a tool like this should fail in.
+      // Stamp first, then move. `rename` preserves mtime, so an attic entry that
+      // was never stamped arrives already older than the TTL and the loop below
+      // unlinks it on the very next run — two grace periods collapsed into none,
+      // silently. Stamping before the move means the bytes never sit in `.attic`
+      // without the time they were condemned. If the move then fails, this orphan
+      // gets another full TTL in the store, which is the safe direction.
       const stamp = now() / 1000;
       await doUtimes(object.path, stamp, stamp);
       // A move, not a delete. The gap between the two is the only chance anybody
       // gets to notice that this tool was wrong — an operator reading the report,
       // or a peer that comes back and finds its attachment unavailable.
       //
-      // ⚠ `cleanup` MUST be a no-op. `renameWithRetry`'s default is `rm(from)`,
-      // which is right for `_finalize`, where the source is a half-written `.part`
-      // and an incomplete object is never the file to keep. Here the source is the
-      // object itself, so the default would make an exhausted retry delete the
-      // very blob this tool had only decided to move.
+      // `cleanup` must be a no-op. `renameWithRetry`'s default is `rm(from)`,
+      // which is right for `_finalize`, where the source is a half-written `.part`.
+      // Here the source is the object itself, so the default would make an
+      // exhausted retry delete the blob this tool had only decided to move.
       await renameWithRetry(object.path, condemned, { rename: doRename, cleanup: () => {} });
-      // Recorded only now: a report that claims a move that did not happen is
-      // worse than no report, because it is the thing an operator reads instead of
-      // looking at the disk.
+      // Recorded only after the move: a report is what an operator reads instead
+      // of looking at the disk, so it must not claim a move that did not happen.
       report.attic.push(object.sha);
     } catch (err) {
       report.failed.push({ sha: object.sha, stage: 'move', error: String(err?.message ?? err) });
     }
   }
 
-  // …and only bytes that have already served a full TTL in the attic are unlinked,
-  // which is a second TTL, deliberately.
+  // Only bytes that have already served a full TTL in the attic are unlinked: a
+  // second TTL, on purpose.
   for (const entry of await readdirOrEmpty(atticDir)) {
     if (!entry.isFile() || !SHA_RE.test(entry.name)) continue;
-    // ⚠ LOOK AGAIN BEFORE REMOVING. Ageing out of `.attic` is not a decision, it
-    // is the expiry of one — and the decision was made by a possibly-wrong earlier
-    // run. The case this exists for: an operator sweeps against a `_tree.bin`
-    // restored from a stale backup, hundreds of live blobs are condemned, they
-    // notice within the hour and put the right snapshot back — and then the cron
-    // keeps running. Every later run reads a tree that names those hashes and,
-    // without this test, removes them anyway when the second TTL expires. For an
+    // Look again before removing. Ageing out of `.attic` is not a decision, it is
+    // the expiry of one made by a possibly wrong earlier run. The case: an
+    // operator sweeps against a `_tree.bin` restored from a stale backup, live
+    // blobs are condemned, the right snapshot is put back — and the cron keeps
+    // running. Every later run reads a tree that names those hashes and, without
+    // this test, removes them anyway when the second TTL expires. For an
     // attachment no peer ever fetched, the store's copy was the only copy.
     //
-    // It is REPORTED, not restored. Renaming bytes back into the store would make
+    // It is reported, not restored. Renaming bytes back into the store would make
     // this tool the only thing outside `blobStore` that writes objects into it —
-    // able to clobber a re-uploaded duplicate and to desync `usage.json`. "An
-    // operator notices" is the recovery mechanism this design chose; the fix is to
-    // give them something to notice, on the first run rather than the ninetieth.
+    // able to clobber a re-uploaded duplicate and to desync `usage.json`. The
+    // recovery is an operator noticing, and this gives them something to notice
+    // on the first run rather than the ninetieth.
     if (parsed.live.has(entry.name)) {
       report.liveInAttic.push(entry.name);
       continue;
@@ -375,14 +361,14 @@ async function sweepWorkspace(dataDir, ws, { ttlMs, apply, now, doRename, doUtim
 /**
  * Sweep every workspace under `dataDir`.
  *
- * `apply` defaults to FALSE. An admin tool whose first run deletes things is a
+ * `apply` defaults to false. An admin tool whose first run deletes things is a
  * tool people run once, by accident, on the wrong directory.
  *
- * `rename` and `utimes` are seams, for the same reason `now` is one: the failure
- * they exist to prove — a rejecting filesystem call halfway through a move — is a
- * Windows/CIFS one that cannot be provoked from a temp directory. `rename` is
- * handed to `renameWithRetry`, so a test that injects a transient rejection
- * exercises the retry ladder and the cleanup path rather than short-circuiting it.
+ * `rename` and `utimes` are seams, like `now`: the failure they exist to prove —
+ * a rejecting filesystem call halfway through a move — is a Windows/CIFS one that
+ * cannot be provoked from a temp directory. `rename` is handed to
+ * `renameWithRetry`, so a test that injects a transient rejection exercises the
+ * retry ladder and the cleanup path rather than short-circuiting it.
  *
  * @param {{ dataDir: string, ttlDays?: number, apply?: boolean,
  *           workspace?: string|null, now?: () => number,
@@ -504,12 +490,12 @@ async function main(argv) {
   if (!args.apply && report.workspaces.some((w) => w.attic.length + w.unlinked.length > 0)) {
     console.log('\nRe-run with --apply to carry this out.');
   }
-  // A run that could not finish everything it set out to do still exits non-zero,
-  // the way the unhandled rejection used to — but now the report is printed first.
+  // A run that could not finish everything it set out to do exits non-zero, after
+  // the report is printed.
   return report.workspaces.some((w) => w.failed.length > 0) ? 1 : 0;
 }
 
-// Only when RUN, never when imported by a test.
+// Only when run, never when imported by a test.
 if (process.argv[1] !== undefined
     && import.meta.url === pathToFileURL(fileURLToPath(pathToFileURL(process.argv[1]).href)).href) {
   main(process.argv.slice(2)).then(

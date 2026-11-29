@@ -32,8 +32,8 @@ function shuffle<T>(items: T[], seed: number): T[] {
 
 // -------------------------------------------------------------- purity
 
-// Spec risk R12: this index is recomputed wholesale, never patched. That is
-// only safe if the computation is genuinely order-independent.
+// This index is recomputed wholesale, never patched, which is only safe if the
+// computation is order-independent.
 test('deriveTree is order-independent across 50 shuffles', () => {
   const entries: Entry[] = [
     [nid('a'), seeded('Notes', 'todo.md')],
@@ -48,10 +48,10 @@ test('deriveTree is order-independent across 50 shuffles', () => {
     [nid('j'), seeded('Deep/Nested/Path', 'leaf.md')],
     [nid('k'), seeded('Archive', 'escaped.md', { x: 1, xp: 'Elsewhere' })],
     [nid('l'), dir('Deep', 'Nested')],
-    // Two dead nodes at ONE path with different `xa`: deadByFoldRel must pick the
+    // Two dead nodes at one path with different `xa`: deadByFoldRel must pick the
     // most recent one whatever order the entries arrive in.
     [nid('m'), seeded('Notes', 'gone.md', { x: 1, xa: 12, xh: 'hh' })],
-    // Dead at the same path AND the same `xa` as `m`: the tie is broken by nodeId.
+    // Dead at the same path and the same `xa` as `m`: the tie is broken by nodeId.
     [nid('n'), seeded('Notes', 'GONE.md', { x: 1, xa: 12, xh: 'other' })],
   ];
 
@@ -63,10 +63,9 @@ test('deriveTree is order-independent across 50 shuffles', () => {
 
 // ------------------------------------------------- watcher-facing projections
 //
-// The vault watcher needs three lookups the reconciler never asked for (spec
-// §4.1 "Derived index"). They live on the same derivation on purpose: a parallel
-// index would be a second thing to keep in step with the first, and spec risk
-// R12 is precisely about two views of the tree drifting apart unnoticed.
+// The vault watcher needs three lookups the reconciler does not use. They live
+// on the same derivation on purpose: a parallel index would be a second view of
+// the tree that could drift from the first unnoticed.
 
 test('liveByFoldRel keys every live node on its STORED path, files and dirs alike', () => {
   const seededFile = nid('a');
@@ -79,8 +78,9 @@ test('liveByFoldRel keys every live node on its STORED path, files and dirs alik
   ]);
 
   assert.equal(t.liveByFoldRel.get(fold('Notes/todo.md')), seededFile);
-  // I6 governs MATERIALIZATION, not identity: an unpublished node exists in the
-  // tree, so a local create at its path must bind to it rather than fork it.
+  // "Unpublished is never materialized" governs materialization, not identity:
+  // an unpublished node exists in the tree, so a local create at its path must
+  // bind to it rather than fork it.
   assert.equal(t.liveByFoldRel.get(fold('Notes/draft.md')), unseededFile);
   assert.equal(t.liveByFoldRel.get(fold('Notes')), folder);
   assert.equal(t.liveByFoldRel.size, 3);
@@ -94,7 +94,7 @@ test('liveByFoldRel is keyed on the stored path, never on the collision suffix',
     [low, seeded('Notes', 'todo.md')],
   ]);
 
-  // Both nodes STORE `Notes/todo.md`; only the derived path carries the suffix.
+  // Both nodes store `Notes/todo.md`; only the derived path carries the suffix.
   assert.equal(t.liveByFoldRel.get(fold('Notes/todo.md')), low, 'lowest nodeId wins');
   assert.equal(t.liveByFoldRel.size, 1);
   assert.ok(!t.liveByFoldRel.has(fold('Notes/todo (2).md')));
@@ -153,8 +153,8 @@ test('a live node and a dead node at one path appear in their own map only', () 
   assert.ok(!t.derivedPath.has(gone));
 });
 
-// I10 again, for the new maps: an invalid node is skipped ENTIRELY. A watcher
-// that found one would bind a local file to a node that can never materialize.
+// An invalid node is skipped entirely in these maps too. A watcher that found
+// one would bind a local file to a node that can never materialize.
 test('an invalid node appears in none of the watcher-facing maps', () => {
   const badLive = nid('a');
   const badDead = nid('b');
@@ -190,8 +190,8 @@ test('deriveTree does not mutate its input and returns fresh collections', () =>
 
 // -------------------------------------------------------------- gates
 
-// Invariant I6: an unpublished node is never materializable, so it must not
-// even reserve the path it would eventually want.
+// An unpublished node is never materializable, so it must not even reserve the
+// path it would eventually want.
 test('an unseeded live file is pending only, and reserves no path', () => {
   const id = nid('a');
   const t = deriveTree([[id, file('Notes', 'draft.md')]]);
@@ -204,8 +204,8 @@ test('an unseeded live file is pending only, and reserves no path', () => {
   assert.deepEqual(t.invalid, []);
 });
 
-// Invariant I10: an invalid node is SKIPPED, never deleted, and must not leak
-// its path into any set the reconciler acts on.
+// An invalid node is skipped, never deleted, and must not leak its path into
+// any set the reconciler acts on.
 test('an invalid node lands in invalid and appears nowhere else', () => {
   const bad = nid('a');
   const good = nid('b');
@@ -250,8 +250,8 @@ test('a dead file contributes its fold to deadFold and not to files', () => {
   assert.deepEqual(t.invalid, []);
 });
 
-// Spec §2.2: a cascade tombstone only applies while the node is still under the
-// folder it was cascaded from. Rename/move beats delete.
+// A cascade tombstone only applies while the node is still under the folder it
+// was cascaded from. Rename/move beats delete.
 test('a file that escaped a folder-delete cascade is live and materialized', () => {
   const escaped = nid('a');
   const stillInside = nid('b');
@@ -279,8 +279,8 @@ test('ancestors are implied by a file path even with no directory node', () => {
   assert.equal(t.wantAtFold.size, 3);
 });
 
-// Spec §1.4: two live folder nodes at one path ARE one directory. Suffixing
-// them is what forked the folder in candidate 3.
+// Two live folder nodes at one path are one directory; suffixing them would fork
+// the folder.
 test('two live dir nodes at the same path yield one folder and no "(2)" directory', () => {
   const t = deriveTree([
     [nid('a'), dir('', 'Projects')],
@@ -388,12 +388,11 @@ test('DIR_SENTINEL can never be mistaken for a nodeId', () => {
   assert.ok(!NODE_ID_RE.test(DIR_SENTINEL));
 });
 
-// ── Regression found in review of this slice ─────────────────────────────────
+// ── a folder and a file at one folded path ──────────────────────────────────
 
 // A folder must outrank a file at the same folded path in wantAtFold. With an
 // explicit dir node suffixedVaultPath already separates them, so the ranking is
-// only reachable through an IMPLIED ancestor folder — which is why a mutation of
-// that line survived the original suite.
+// only reachable through an implied ancestor folder.
 test('an implied ancestor folder claims wantAtFold over a colliding file', () => {
   const out = deriveTree([
     [nid('file'), { k: 'f', d: '', n: 'Notes.md', g: 1, c: 0, s: 1 }],
@@ -403,25 +402,25 @@ test('an implied ancestor folder claims wantAtFold over a colliding file', () =>
   assert.ok(out.folders.has('Notes.md'));
   // and the folder, not the file, owns that folded path
   assert.equal(out.wantAtFold.get(fold('Notes.md')), DIR_SENTINEL);
-  // CF-4, resolved: the folder wins outright, so the colliding file is suffixed
-  // out of the way here rather than left for the reconciler to fail on forever.
-  // A folder is a container other nodes live inside; it cannot be suffixed without
-  // orphaning them, and a file can.
+  // The folder wins outright, so the colliding file is suffixed out of the way
+  // here rather than left for the reconciler to fail on forever. A folder is a
+  // container other nodes live inside; it cannot be suffixed without orphaning
+  // them, and a file can.
   assert.equal(out.files.get(nid('file')), 'Notes (2).md');
   assert.equal(out.derivedPath.get(nid('file')), 'Notes (2).md');
   assert.equal(out.wantAtFold.get(fold('Notes (2).md')), nid('file'));
   assert.equal(out.files.get(nid('child')), 'Notes.md/child.md');
-  // `files` and `wantAtFold` now agree about every path in `files`.
+  // `files` and `wantAtFold` agree about every path in `files`.
   for (const [id, path] of out.files) assert.equal(out.wantAtFold.get(fold(path)), id);
   // Whatever the resolver was told about implied folders stays inside it: only
-  // real nodes come back out, or the watcher's idempotence oracle (I8) would be
-  // asked about ids no tree contains.
+  // real nodes come back out, or the watcher's idempotence oracle would be asked
+  // about ids no tree contains.
   assert.deepEqual([...out.derivedPath.keys()].sort(), [nid('child'), nid('file')].sort());
 });
 
-// The same clash reached through an EXPLICIT dir node's ancestor. `folders` never
-// records that ancestor (CF-2), but `ensureDirs` still creates it on disk, so the
-// file has to be moved aside here too or it collides with a folder nobody derived.
+// The same clash reached through an explicit dir node's ancestor. `folders` never
+// records that ancestor, but `ensureDirs` still creates it on disk, so the file
+// has to be moved aside here too or it collides with a folder nobody derived.
 test('an ancestor of an explicit dir node also outranks a colliding file', () => {
   const out = deriveTree([
     [nid('file'), { k: 'f', d: '', n: 'Notes.md', g: 1, c: 0, s: 1 }],
@@ -431,8 +430,8 @@ test('an ancestor of an explicit dir node also outranks a colliding file', () =>
   assert.ok(out.folders.has('Notes.md/Sub'));
 });
 
-// The WHOLE ancestor chain is reserved, not just the deepest link. A mutation
-// that reserved only the immediate parent survived the rest of this section.
+// The whole ancestor chain is reserved, not just the deepest link. Reserving
+// only the immediate parent would pass every other case in this section.
 test('a shallow implied ancestor outranks a colliding file as well as a deep one', () => {
   const out = deriveTree([
     [nid('file'), { k: 'f', d: '', n: 'Notes.md', g: 1, c: 0, s: 1 }],
@@ -443,8 +442,8 @@ test('a shallow implied ancestor outranks a colliding file as well as a deep one
   assert.ok(out.folders.has('Notes.md/Sub'));
 });
 
-// A folder reservation is a fold comparison, like every other occupancy check
-// (I11) — otherwise the file materializes onto a case-variant of the folder and
+// A folder reservation is a fold comparison, like every other occupancy check;
+// otherwise the file materializes onto a case-variant of the folder and
 // `vault.create` truncates it on macOS and Windows.
 test('a folder outranks a colliding file case-insensitively', () => {
   const out = deriveTree([
@@ -454,9 +453,9 @@ test('a folder outranks a colliding file case-insensitively', () => {
   assert.equal(out.files.get(nid('file')), 'NOTES (2).md');
 });
 
-// I6 in the collision resolver: an unpublished node reserves nothing, so the
+// In the collision resolver too, an unpublished node reserves nothing, so the
 // folder its path would have needed does not exist yet and must not displace a
-// file that is genuinely materializable today.
+// file that is materializable today.
 test('an unseeded child implies no folder, so a colliding file keeps the plain path', () => {
   const out = deriveTree([
     [nid('file'), { k: 'f', d: '', n: 'Notes.md', g: 1, c: 0, s: 1 }],
@@ -477,16 +476,15 @@ test('a dead child implies no folder either', () => {
   assert.equal(out.files.get(nid('file')), 'Notes.md');
 });
 
-// ── P2 §2.4: attachment nodes in the derivation ──────────────────────────────
+// ── attachment nodes in the derivation ──────────────────────────────────────
 
 const SHA_1 = 'a'.repeat(64);
 const SHA_2 = 'b'.repeat(64);
 
-/** A published attachment node: `s` AND a parseable reference (§2.2 isPublished). */
+/** A published attachment node: `s` and a parseable reference (see `isPublished`). */
 const attachment = (d: string, n: string, extra: Partial<NodeFields> = {}): NodeFields =>
   ({ k: 'b', d, n, g: 1, c: 0, s: 1, b: `${SHA_1}:12:-`, ...extra });
 
-// Spec test A8 ⚠
 test('a published attachment is a first-class file in the derivation', () => {
   const id = nid('a');
   const t = deriveTree([[id, attachment('Notes/img', 'diagram.png')]]);
@@ -501,10 +499,9 @@ test('a published attachment is a first-class file in the derivation', () => {
   assert.deepEqual(t.blobs.get(id), { sha256: SHA_1, bytes: 12, parent: null });
 });
 
-// Spec test A8 ⚠, the other half: I6 says an unpublished node reserves NOTHING —
-// not its path and not the folders that path would have needed. Both `deriveTree`
-// gates have to agree about that, or an attachment nobody can materialize pushes a
-// note off the path it is entitled to (the CF-4 bug class).
+// An unpublished node reserves nothing: not its path and not the folders that
+// path would have needed. Both `deriveTree` gates have to agree about that, or an
+// attachment nobody can materialize pushes a note off the path it is entitled to.
 test('an unpublished attachment appears only in pending and reserves nothing', () => {
   const noRef = nid('a');       // `s` set, no reference at all
   const badRef = nid('b');      // `s` set, reference does not parse
@@ -521,8 +518,8 @@ test('an unpublished attachment appears only in pending and reserves nothing', (
   assert.deepEqual(t.pending, [noRef, badRef, noSeed].sort());
   assert.deepEqual([...t.files.keys()], [note]);
   assert.equal(t.blobs.size, 0);
-  // A reference that does not parse is NOT invalid: the node's path is fine, so it
-  // is diagnosed through `pending`, never materialized and never deleted (I10).
+  // A reference that does not parse is not invalid: the node's path is fine, so it
+  // is diagnosed through `pending`, never materialized and never deleted.
   assert.deepEqual(t.invalid, []);
 
   for (const path of ['Assets/one.png', 'Assets/two.png', 'Assets/three.png']) {
@@ -532,7 +529,7 @@ test('an unpublished attachment appears only in pending and reserves nothing', (
   assert.deepEqual([...t.folders], ['Notes']);
 });
 
-// The two gates must use ONE predicate. If `impliedDirPaths` treated an
+// The two gates must use one predicate. If `impliedDirPaths` treated an
 // unpublishable attachment as published while the main loop did not, the folder it
 // implies would be reserved for a directory that `folders` never contains — and
 // the note that wanted that name would be suffixed off it for ever.
@@ -552,7 +549,6 @@ test('an unpublished attachment does not push a note off its own path', () => {
   assert.deepEqual(t.pending, [ghost]);
 });
 
-// Spec test A9
 test('deadByFoldRel carries the kind, so a resurrect can refuse to cross kinds', () => {
   const deadBlob = nid('a');
   const deadNote = nid('b');
@@ -571,7 +567,7 @@ test('deadByFoldRel carries the kind, so a resurrect can refuse to cross kinds',
   assert.equal(t.blobs.size, 0, 'a dead attachment names no bytes to fetch');
 });
 
-// Spec test A9, the order-independence half — with blob nodes mixed in.
+// Order independence again, with blob nodes mixed in.
 test('deriveTree stays order-independent with attachments in the set', () => {
   const entries: Entry[] = [
     [nid('a'), attachment('Assets', 'diagram.png')],

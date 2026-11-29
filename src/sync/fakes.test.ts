@@ -1,8 +1,8 @@
 // src/sync/fakes.test.ts
-// The fakes are the substrate every Group B reconciler test runs on, so they get
-// tested themselves. A fake that is wrong in an interesting way — case-sensitive
-// where the real filesystem is not, silently overwriting where vault.create throws,
-// hard-dropping what vault.trash retains — does not fail loudly. It makes every
+// The fakes are the substrate every reconciler test runs on, so they get tested
+// themselves. A fake that is wrong in an interesting way (case-sensitive where the
+// real filesystem is not, silently overwriting where vault.create throws,
+// hard-dropping what vault.trash retains) does not fail loudly. It makes every
 // downstream test pass while the real thing corrupts the user's vault.
 
 import { test } from 'node:test';
@@ -26,9 +26,9 @@ import { nodeRequestUrl } from '../testing/request-url.mjs';
 // ---------------------------------------------------------------- case folding
 
 // macOS (APFS/HFS+) and Windows (NTFS) are case-insensitive. Obsidian's own
-// getAbstractFileByPath is a case-SENSITIVE map lookup, which is exactly the
-// mismatch invariant I11 exists to absorb: the index says the path is free,
-// the filesystem disagrees, and vault.create truncates the neighbour.
+// getAbstractFileByPath is a case-sensitive map lookup, a mismatch the engine
+// has to absorb: the index says the path is free, the filesystem disagrees, and
+// vault.create truncates the neighbour.
 test('case-insensitive vault resolves a case-variant path to the same entry', async () => {
   const v = new FakeVault();
   v.seed('notes/readme.md', 'f', 'original bytes');
@@ -61,8 +61,8 @@ test('case-sensitive vault keeps case-variant paths as two distinct files', asyn
   assert.equal(v.list().filter((e) => e.kind === 'f').length, 2);
 });
 
-// Spec test 25: this refusal is the whole reason a case-only rename has to be
-// routed out through ShadowLink Staging/ and back in.
+// This refusal is the whole reason a case-only rename has to be routed out
+// through ShadowLink Staging/ and back in.
 test('case-insensitive vault refuses a case-only rename', async () => {
   const v = new FakeVault();
   v.seed('notes.md', 'f', 'body');
@@ -93,8 +93,8 @@ test('createFolder on an existing folder throws and does not create parents', as
   v.seed('Shared', 'd');
 
   await assert.rejects(() => v.createFolder('Shared'), /exists/i);
-  // Spec CF-2 / §4.2: ensureDirs walks the segments itself because the vault API
-  // does not create intermediates.
+  // ensureDirs walks the segments itself because the vault API does not create
+  // intermediates.
   await assert.rejects(() => v.createFolder('Shared/a/b'), /parent/i);
   await v.createFolder('Shared/a');
   await v.createFolder('Shared/a/b');
@@ -154,9 +154,9 @@ test('a directory rename does not capture a sibling sharing the name prefix', as
   assert.equal(await v.read('Shared/Archive/a.md'), 'A');
 });
 
-// ---------------------------------------------------------------- trash (I1)
+// ---------------------------------------------------------------- trash
 
-// Invariant I1 is "no irreversible destruction, ever". A test can only prove that
+// The plugin never destroys anything irreversibly. A test can only prove that
 // positively if the fake retains what it removed.
 test('trashLocal removes from the live set but retains the bytes', async () => {
   const v = new FakeVault();
@@ -212,9 +212,9 @@ test('trashLocal on a missing path throws rather than silently succeeding', asyn
 
 // ---------------------------------------------------------------- visibility
 
-// Spec test 39: a tombstoned folder whose only remaining child is `.git` must not
-// be swept. That test is only meaningful if list() cannot see the dotfile and
-// listDir() can — which is the real split between getAllLoadedFiles() and adapter.list().
+// A tombstoned folder whose only remaining child is `.git` must not be swept, and
+// a test of that is only meaningful if list() cannot see the dotfile and listDir()
+// can, which is the real split between getAllLoadedFiles() and adapter.list().
 test('list hides dot paths that exists and listDir can still see', async () => {
   const v = new FakeVault();
   v.seed('Shared/Notes/a.md', 'f', 'A');
@@ -234,8 +234,8 @@ test('listDir returns direct children only, and throws for a path that is absent
   v.seed('Shared/Notes/a.md', 'f', 'A');
 
   assert.deepEqual(await v.listDir('Shared/Notes'), ['Shared/Notes/a.md', 'Shared/Notes/deep']);
-  // Invariant I2: absence of evidence is never a delete. An empty array for a
-  // directory that is not there would read to the folder sweep as "safe to remove".
+  // Absence of evidence is never a delete: an empty array for a directory that is
+  // not there would read to the folder sweep as "safe to remove".
   await assert.rejects(() => v.listDir('Shared/Missing'), /not found/i);
   await assert.rejects(() => v.listDir('Shared/Notes/a.md'), /not a folder/i);
 });
@@ -289,8 +289,9 @@ test('failNext queues one failure per call and does not leak to other ops', asyn
 
 // ---------------------------------------------------------------- call log
 
-// Group B asserts things like "create was never called with ''". End-state
-// assertions cannot see a transient empty stub that was written and then fixed.
+// Reconciler tests assert things like "create was never called with ''".
+// End-state assertions cannot see a transient empty stub that was written and
+// then fixed.
 test('the calls log records operations in order with their arguments', async () => {
   const v = new FakeVault();
   v.seed('Shared', 'd');
@@ -315,7 +316,7 @@ test('a throwing call is still recorded, and seed writes nothing to the log', as
   v.seed('Shared/a.md', 'f', 'A');
   assert.deepEqual(v.calls, [], 'seed is test setup, not a port call');
 
-  // The subject here is the call LOG, but the rejection is still pinned: an
+  // The subject here is the call log, but the rejection is still pinned: an
   // unmatched one would let this pass on a `create` that refused for some reason
   // other than the occupied path, and the log assertion below would look like
   // proof that the occupancy check ran.
@@ -336,8 +337,8 @@ test('insertIfEmpty seeds an empty doc and refuses a populated one', async () =>
   assert.equal(await docs.insertIfEmpty(empty.handle, 'hello'), true);
   assert.equal(docs.text('n_a'), 'hello');
 
-  // Invariant I5: exactly one client ever writes initial content. A second seed
-  // would concatenate two copies into every peer's note.
+  // Exactly one client ever writes initial content: a second seed would
+  // concatenate two copies into every peer's note.
   const again = await docs.openHeadless('n_a');
   assert.equal(again.text, 'hello');
   assert.equal(await docs.insertIfEmpty(again.handle, 'goodbye'), false);
@@ -352,8 +353,8 @@ test('openHeadless on an unsynced room reports synced false and still returns a 
   const opened = await docs.openHeadless('n_a');
   assert.equal(opened.synced, false);
   assert.equal(opened.handle.room, 'n_a');
-  // Invariant I4 is the CALLER's obligation to branch on `synced`. The fake must
-  // not quietly enforce it, or a caller that ignores the flag would pass its tests.
+  // Branching on `synced` is the caller's obligation. The fake must not quietly
+  // enforce it, or a caller that ignores the flag would pass its tests.
   docs.close(opened.handle);
   assert.equal(docs.openCount('n_a'), 0);
 });
@@ -395,13 +396,13 @@ test('FakeDocs.failNext fails exactly one openHeadless', async () => {
   assert.deepEqual(docs.calls.map((c) => c.op), ['openHeadless', 'openHeadless']);
 });
 
-// ── Regressions found in review of this slice ────────────────────────────────
+// ---------------------------------------------------------------- listDir and rename edge cases
 
-// listDir must enumerate from the RESOLVED literal path. Half-resolving (existence
+// listDir must enumerate from the resolved literal path. Half-resolving (existence
 // case-insensitively, children by the caller's casing) answers "exists and empty"
-// for a case variant — the invariant I2 trap. The reconciler's empty-folder sweep
-// walks tree-cased paths while the disk holds literal case, so this would trash a
-// folder that still holds files.
+// for a case variant, which turns absence of evidence into a delete: the
+// reconciler's empty-folder sweep walks tree-cased paths while the disk holds
+// literal case, so it would trash a folder that still holds files.
 test('listDir enumerates children for a case-variant request', async () => {
   const v = new FakeVault();
   v.seed('Shared/Archive', 'd');
@@ -418,7 +419,7 @@ test('listDir enumerates children for a case-variant request', async () => {
 test('listDir still throws for a genuinely missing folder', async () => {
   const v = new FakeVault();
   v.seed('Shared/Archive', 'd');
-  // MATCHED on "not found", which is the whole claim in the name. `listDir` has two
+  // Matched on "not found", which is the whole claim in the name. `listDir` has two
   // rejections and the reconciler's empty-folder sweep reads them differently; an
   // unmatched `rejects` here would be satisfied by the "not a folder" one, or by a
   // TypeError from a signature that no longer takes a path at all.
@@ -439,10 +440,10 @@ test('rename refuses to move a folder into its own subtree', async () => {
   assert.equal(await v.exists('Other/Notes/a.md'), true);
 });
 
-// ---------------------------------------------------------------- bytes (P2 §8.5)
+// ---------------------------------------------------------------- bytes
 
 // PNG magic plus a CRLF pair: a byte string no UTF-8 round trip survives, which is
-// exactly what makes it a proof that content is stored as BYTES.
+// what makes it a proof that content is stored as bytes.
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe]);
 
 test('content is one byte-backed store, with text encoded and decoded at the edge', async () => {
@@ -467,8 +468,8 @@ test('binary content survives byte-for-byte, and text views of it are lossy', as
 
   assert.deepEqual(await v.readBinary('Shared/diagram.png'), PNG);
   assert.deepEqual(v.binarySnapshot()['Shared/diagram.png'], PNG);
-  // `snapshot()` keeps returning strings so every existing assertion still reads
-  // the same; for a PNG that view is lossy, which is the honest answer.
+  // `snapshot()` returns strings; for a PNG that view is lossy, which is the
+  // honest answer.
   assert.notEqual(v.snapshot()['Shared/diagram.png'], undefined);
   assert.notDeepEqual(
     new TextEncoder().encode(v.snapshot()['Shared/diagram.png']),
@@ -509,9 +510,9 @@ test('readBinary rejects for an absent path and for a directory', async () => {
   await assert.rejects(() => v.readBinary('Shared'), /not a file/i);
 });
 
-// Invariant I2: `stat` resolving null means "definitely not there". "I could not
-// look" has to be a rejection, or the two collapse into one value and an
-// unreadable file reads as a deleted one.
+// `stat` resolving null means "definitely not there". "I could not look" has to
+// be a rejection, or the two collapse into one value and an unreadable file reads
+// as a deleted one.
 test('stat reports kind, size and a monotonic mtime, and null only for a real absence', async () => {
   const v = new FakeVault();
   v.seed('Shared', 'd');
@@ -538,7 +539,7 @@ test('stat reports kind, size and a monotonic mtime, and null only for a real ab
   await assert.rejects(() => v.stat('Shared/renamed.png'), (e) => e === boom);
 });
 
-// I1 proven positively for a binary: the bytes are retained, not a lossy string.
+// Retention proven for a binary: the bytes are retained, not a lossy string.
 test('trashLocal retains an attachment byte-for-byte', async () => {
   const v = new FakeVault();
   v.seedBinary('Shared/diagram.png', PNG);
@@ -628,8 +629,8 @@ test('get returns the bytes, and null for every failure there is', async () => {
   assert.equal(await blobs.get(sha, PNG.length, controller.signal), null, 'aborted');
 });
 
-// ⚠ The whole point of verifying before returning: bad bytes must never reach the
-// caller, because the caller's next move is to write them at the user's path.
+// The point of verifying before returning: bad bytes must never reach the caller,
+// because the caller's next move is to write them at the user's path.
 test('corrupt bytes are caught by digest, not by length, and get returns null', async () => {
   const blobs = new FakeBlobs();
   const sha = await blobs.seed(PNG);
@@ -638,7 +639,7 @@ test('corrupt bytes are caught by digest, not by length, and get returns null', 
   assert.equal(blobs.stored(sha)!.length, PNG.length, 'the damage is invisible to a size check');
   assert.equal(await blobs.get(sha, PNG.length), null);
   assert.match(String((blobs.lastError as Error).message), /digest mismatch/);
-  // The store still claims to hold it — which is why `has` is not proof of bytes.
+  // The store still claims to hold it, which is why `has` is not proof of bytes.
   assert.deepEqual(await blobs.has(sha), { present: true, bytes: PNG.length });
 });
 
@@ -652,9 +653,9 @@ test('setAbsent models a blob the server no longer holds', async () => {
   assert.equal(await blobs.get(sha, PNG.length), null);
 });
 
-// I2. `has` answering false for a network failure would turn "I could not ask"
-// into "the bytes are gone", which at delete time is the difference between a
-// rescue and a removal.
+// `has` answering false for a network failure would turn "I could not ask" into
+// "the bytes are gone", which at delete time is the difference between a rescue
+// and a removal.
 test('a transport failure throws from has, put and limits rather than answering', async () => {
   const blobs = new FakeBlobs();
   const sha = await blobs.seed(PNG);
@@ -673,10 +674,10 @@ test('a transport failure throws from has, put and limits rather than answering'
   assert.deepEqual(await blobs.has(sha), { present: true, bytes: PNG.length });
 });
 
-// ⚠ `get` is the one that does NOT join that list, and the difference is the
-// whole contract. `ObsidianBlobPort.get` catches everything and answers null —
-// its header says so — and the reconciler is written against exactly that: it
-// branches on the null and then on `lastError`, never on a catch. A fake that
+// `get` is the one that does not join that list, and the difference is the whole
+// contract. `ObsidianBlobPort.get` catches everything and answers null, and the
+// reconciler is written against exactly that: it branches on the null and then
+// on `lastError`, never on a catch. A fake that
 // threw from `get` would let a test drive a failure shape production cannot
 // produce, and pass on a code path the real port never reaches.
 test('an injected get failure answers null, the one way the real port can fail', async () => {
@@ -692,12 +693,11 @@ test('an injected get failure answers null, the one way the real port can fail',
   assert.deepEqual(await blobs.get(sha, PNG.length), PNG);
 });
 
-// ⚠ Nothing exercises this today: the publish settle check refuses a 0-byte file
-// upstream, so no caller ever offers one. That is precisely the condition under
-// which a fake drifts from the port it stands in for — the divergence is real,
-// and nothing trips over it to say so. `ObsidianBlobPort.put` turns a zero-length
-// object away before any request, because `bytes a-b/total` has no spelling for
-// one and the routes therefore cannot express it.
+// No caller offers a zero-length object (the publish settle check refuses a
+// 0-byte file upstream), which is exactly when a fake drifts from its port with
+// nothing tripping over the divergence. `ObsidianBlobPort.put` turns a
+// zero-length object away before any request, because `bytes a-b/total` has no
+// spelling for one and the routes therefore cannot express it.
 test('put refuses a zero-length object, exactly as the real port does', async () => {
   const blobs = new FakeBlobs();
   const empty = new Uint8Array(0);
@@ -720,8 +720,8 @@ test('put refuses a zero-length object, exactly as the real port does', async ()
 // The typed errors are the port's contract rather than decoration: `Reconciler`
 // reads `lastError instanceof BlobUnavailable` to tell "the store does not hold
 // these bytes" from "the network did not answer", and reports only the first to
-// the user. A fake that answered plain Errors would make that check — and every
-// future sibling of it — untestable through the fakes.
+// the user. A fake that answered plain Errors would make that check, and every
+// future sibling of it, untestable through the fakes.
 test('every refusal carries the type the real port would carry', async () => {
   const blobs = new FakeBlobs();
   const sha = await hashOfBytes(PNG);
@@ -758,8 +758,8 @@ test('the same bytes stored twice are one object', async () => {
 });
 
 // A fake that has drifted from the port it stands in for is worse than no fake:
-// the engine is written against `BlobPort`, and every Group B test proves the
-// engine against THIS. If the two ever disagree about a method's name or its
+// the engine is written against `BlobPort`, and every reconciler test proves the
+// engine against this fake. If the two ever disagree about a method's name or its
 // arity, the suite goes on passing while the real port is never exercised.
 test('FakeBlobs and ObsidianBlobPort present the same surface', async () => {
   const { ObsidianBlobPort } = await import('./ObsidianBlobPort.ts');
@@ -796,12 +796,11 @@ test('a BlobPort binding accepts either implementation', async () => {
 
 // ---------------------------------------------------------------- the editor
 
-// `FakeEditorBinding` is the fake this failure was hiding behind. Its
-// predecessor recorded `mount(notePath, text)` and returned true, so no test
-// could distinguish "the editor is showing the shared document" from "a dispatch
-// was issued at an editor showing something else entirely". The tests below are
-// about the fake itself: that it really does keep a document, that the document
-// really can diverge from the `Y.Text`, and that a divergence really does hurt.
+// `FakeEditorBinding` keeps a real document, so a test can distinguish "the
+// editor is showing the shared document" from "a dispatch was issued at an editor
+// showing something else entirely". The tests below are about the fake itself:
+// that it really does keep a document, that the document really can diverge from
+// the `Y.Text`, and that a divergence really does hurt.
 
 class TestAwareness implements SessionAwareness {
   readonly fields = new Map<string, unknown>();
@@ -818,11 +817,10 @@ function ytext(content: string): Y.Text {
 }
 
 /**
- * `bufferOf` + `apply` on the `take-shared` arm, which is what the single
- * `mount` these tests used to call always did. Spelled out here rather than
+ * `bufferOf` + `apply` on the `take-shared` arm. Spelled out here rather than
  * hidden behind a convenience method on the fake, because the arm chosen is the
- * whole of what the session decides and a fake that picked one for you would be
- * back to modelling a port as an outcome.
+ * whole of what the session decides, and a fake that picked one for you would be
+ * modelling a port as an outcome.
  */
 function bind(
   editor: FakeEditorBinding,
@@ -857,12 +855,12 @@ test('a mount makes the editor equal the Y.Text it binds', () => {
 });
 
 test('a remote delta into a DIVERGED editor raises the production RangeError', () => {
-  // This is the fake earning its place. `YSyncPluginValue._observer` translates a
-  // Y.Text delta into CodeMirror changes at Y.Text offsets and checks nothing
-  // about the editor's length; the observer in the fake is that translation,
-  // verbatim, over a real `EditorState`. Force the divergence back open after
-  // the mount — which is the state a mount that never equalised anything leaves
-  // behind — and the error the user's console was full of appears headlessly:
+  // `YSyncPluginValue._observer` translates a Y.Text delta into CodeMirror
+  // changes at Y.Text offsets and checks nothing about the editor's length; the
+  // observer in the fake is that translation, verbatim, over a real
+  // `EditorState`. Force the divergence back open after the mount (the state a
+  // mount that never equalised anything leaves behind) and production's error
+  // appears headlessly:
   //
   //   RangeError: Invalid change range 15 to 16 (in doc of length 0)
   const editor = new FakeEditorBinding();
@@ -928,7 +926,7 @@ test('a mount for a path with no leaf, or a missing one, is refused', () => {
   assert.equal(editor.mounts.length, 0);
 });
 
-// I7. The plugin may not write an open note's bytes, and `VaultPort` has no
+// The plugin may not write an open note's bytes, and `VaultPort` has no
 // `modify` — so in production Obsidian's save of the dirty buffer is the only
 // route by which that file changes, and it happens when Obsidian gets round to
 // it. `save()` is that route, and it is explicit so a test has to say when the
@@ -964,15 +962,13 @@ test('FakeEditorBinding and CodeMirrorBinding present the same surface', async (
 
 // ================================================ FakeMux — the cost model
 
-// ⚠ WHY THESE EXIST AT ALL. Every failure the P3 spec's §4 measured against a
-// real server process is a COST failure: a socket terminated at a buffer bound,
-// a room past a per-socket cap whose frames are dropped with no reply, a client
-// that asks for a whole vault at once and dies on every reconnect while a paced
-// one completes in 875 ms. Until slice 4 this fake had no buffer, no cap and no
-// per-room counters, so the one thing the client half must guarantee — that it
-// paces itself, because nothing on the server does — had no failure any unit
-// test could produce. An unpaced client and a paced one were the same
-// observation, which is the shape of every defect this project has paid for.
+// The mux's failures against a real server are cost failures: a socket
+// terminated at a buffer bound, a room past a per-socket cap whose frames are
+// dropped with no reply, a client that asks for a whole vault at once and dies on
+// every reconnect while a paced one completes. Nothing on the server paces the
+// client, so the client must pace itself, and a unit test can only fail on that
+// against a fake with a buffer, a cap and per-room counters. Without them an
+// unpaced client and a paced one are the same observation.
 
 /** A SyncStep1 from an empty document: "send me everything you have". */
 function askForEverything(): Uint8Array {
@@ -993,7 +989,7 @@ function burstRoom(i: number): string {
 
 test('the per-room counters are taken at the CLIENT\'S edge of the wire', () => {
   // The rule, stated once and pinned here: `framesFrom` / `leavesFor` /
-  // `step1sFrom` are what the client WROTE, and `framesTo` / `step2sTo` are what
+  // `step1sFrom` are what the client wrote, and `framesTo` / `step2sTo` are what
   // reached its `onmessage`. That is the same place `rooms.mjs` reads a real
   // socket, so a claim written against this fake and the same claim written
   // against the real server are the same sentence.
@@ -1017,9 +1013,9 @@ test('the per-room counters are taken at the CLIENT\'S edge of the wire', () => 
 });
 
 test('a CUT room still counts what the client wrote, and counts nothing as arriving', () => {
-  // ⚠ The asymmetry is the point. "The client asked" and "the client was
-  // answered" are different facts, and a partition is precisely where they come
-  // apart; a counter that folded them together could not see a cut at all.
+  // The asymmetry is the point. "The client asked" and "the client was answered"
+  // are different facts, and a partition is precisely where they come apart; a
+  // counter that folded them together could not see a cut at all.
   const mux = new FakeMux();
   const socket = mux.openSocket('ws://host/_mux');
   mux.seed('n_000000', 'history');
@@ -1051,10 +1047,10 @@ test('a DUPLICATED frame counts twice, because the client received it twice', ()
 });
 
 test('a leave is counted whether or not the server was holding the room', () => {
-  // ⚠ A leave for a room the socket does not hold is dropped BEFORE the lazy
-  // open — that ordering is the endpoint's one security-relevant property and it
-  // is unchanged. What is counted is that the CLIENT wrote one, because "a leave
-  // that was never owed" is exactly the mistake the number exists to see.
+  // A leave for a room the socket does not hold is dropped before the lazy open;
+  // that ordering is the endpoint's one security-relevant property. What is
+  // counted is that the client wrote one, because "a leave that was never owed" is
+  // exactly the mistake the number exists to see.
   const mux = new FakeMux();
   const socket = mux.openSocket('ws://host/_mux');
   const empty = new Uint8Array(0);
@@ -1071,8 +1067,8 @@ test('a leave is counted whether or not the server was holding the room', () => 
 });
 
 test('openCount is cumulative across sockets, so a reconnect cannot hide in it', () => {
-  // ⚠ THE STRONGER READING, DELIBERATELY. The claim this counter exists for is
-  // "the room stayed open on the server across N hydrate/evict cycles" — the
+  // The stronger reading, deliberately. The claim this counter exists for is
+  // "the room stayed open on the server across N hydrate/evict cycles": the
   // switchover never rebuilt the subscription. A per-socket count answers that
   // for whichever socket the test happened to look at and would walk past a
   // reconnect that reopened everything. This one reads 2, and a test that also
@@ -1092,10 +1088,9 @@ test('openCount is cumulative across sockets, so a reconnect cannot hide in it',
 });
 
 test('deferred delivery holds the server\'s writes until the microtask, or until drain()', async () => {
-  // §4's correction, modelled: the server writes every full-state answer BEFORE
-  // any peer can drain one, so the peak is the burst and not the link. A mode
-  // that delivered synchronously would have no burst to measure and would report
-  // every client as well behaved.
+  // The server writes every full-state answer before any peer can drain one, so
+  // the peak is the burst and not the link. A mode that delivered synchronously
+  // would have no burst to measure and would report every client as well behaved.
   const mux = new FakeMux({ deliveryMode: 'deferred' });
   const socket = mux.openSocket('ws://host/_mux');
   const seen: unknown[] = [];
@@ -1120,10 +1115,9 @@ test('deferred delivery holds the server\'s writes until the microtask, or until
 });
 
 test('a RELEASED frame meets the buffer like any other write', () => {
-  // ⚠ A release is the server writing again, so it queues like anything else.
-  // A release that reached past the outbox would be a way for a test to move
-  // bytes the bound never saw — a fake that cannot express the failure it exists
-  // for, which is how four of the five fakes in this repo hid a defect.
+  // A release is the server writing again, so it queues like anything else. A
+  // release that reached past the outbox would be a way for a test to move bytes
+  // the bound never saw: a fake that cannot express the failure it exists for.
   const mux = new FakeMux({ deliveryMode: 'deferred' });
   const socket = mux.openSocket('ws://host/_mux');
   const seen: unknown[] = [];
@@ -1148,12 +1142,10 @@ test('a RELEASED frame meets the buffer like any other write', () => {
 });
 
 test('the bound is taken BEFORE the write: the queue is never seen above it, and crossing it is a 1006', () => {
-  // ⚠ THE ORDER IS THE WHOLE MECHANISM. The first version of the real bound read
-  // `bufferedAmount` AFTER the send, so it terminated on the first observation
-  // above the bound rather than before crossing it — a true bound of "128 MiB
-  // plus one message", where one message is a whole room's state and nothing in
-  // the codebase caps a document. Measured then at 3.56x the bound; measured
-  // after the reorder at 0.70x, with the frame never reaching the wire.
+  // The order is the whole mechanism. A bound that read `bufferedAmount` after
+  // the send would terminate on the first observation above the bound rather than
+  // before crossing it: a true bound of "the bound plus one message", where one
+  // message is a whole room's state and nothing in the codebase caps a document.
   const sizing = new FakeMux({ deliveryMode: 'deferred' });
   const sizingSocket = sizing.openSocket('ws://host/_mux');
   sizing.seed(burstRoom(0), 'x'.repeat(64));
@@ -1178,8 +1170,8 @@ test('the bound is taken BEFORE the write: the queue is never seen above it, and
   assert.equal(closeCode, 1006, `the socket closed with ${String(closeCode)}, not 1006`);
   assert.ok(wrote < 8, 'every room was written despite the bound');
   assert.equal(mux.queuedBytes(), 0, 'the terminated socket kept its queue');
-  // ⚠ BOTH SIDES OF THE GAUGE, because `<=` alone is satisfied by a gauge that
-  // never moves — and a peak that reads zero forever would pass every bound
+  // Both sides of the gauge, because `<=` alone is satisfied by a gauge that
+  // never moves, and a peak that reads zero forever would pass every bound
   // assertion in this file while measuring nothing at all.
   assert.ok(mux.stats.peakQueuedBytes > 0, 'the peak gauge never moved');
   assert.ok(
@@ -1190,7 +1182,7 @@ test('the bound is taken BEFORE the write: the queue is never seen above it, and
 });
 
 test('a socket past maxRooms drops the new room\'s first frame, counts it, and heals on a leave', () => {
-  // The shipped shape: no reply, no error, no close — so from the client's side a
+  // The server's shape: no reply, no error, no close, so from the client's side a
   // capped room and a slow one are the same silence, and the count is the only
   // place the refusal exists at all. It heals, because the honest failure is
   // "refused, and may open later" rather than "dead forever": a client waiting on
@@ -1218,14 +1210,12 @@ test('a socket past maxRooms drops the new room\'s first frame, counts it, and h
 });
 
 test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', async () => {
-  // ⚠ THIS IS THE CONTROL THE WHOLE COST MODEL EXISTS FOR, and if the fake cannot
-  // produce both halves of it then it cannot test the wave and this instrument is
-  // not done. It is §4's measurement in miniature: the same vault that dies
-  // unpaced (133.56 MiB terminated at the bound, 3 of 2,000 rooms delivered)
-  // completes in waves of 200 at a peak of 0.99x of ONE WAVE — 0.099x of the
-  // vault. Nothing on the server enforces the pacing, which is precisely why the
-  // client must, and why "the client paced itself" has to be a thing a unit test
-  // can fail on.
+  // This is the control the whole cost model exists for: if the fake cannot
+  // produce both halves of it, it cannot test the wave. The same vault that dies
+  // unpaced completes in waves of 200 at a peak of about one wave, a tenth of the
+  // vault. Nothing on the server enforces the pacing, which is why the client
+  // must, and why "the client paced itself" has to be a thing a unit test can
+  // fail on.
   const ROOMS = 2_000;
   const WAVE = 200;
   const BODY = 'x'.repeat(64);
@@ -1238,7 +1228,7 @@ test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', asyn
   sizingSocket.send(encodeMuxFrame(burstRoom(0), ASK));
   const perRoom = sizing.queuedBytes();
 
-  // One wave plus a little headroom — and, stated as the premise it is, far below
+  // One wave plus a little headroom, and, stated as the premise it is, far below
   // what the whole vault costs at once. The headroom is not decoration: a room's
   // encoded size varies by a few bytes with the varuint width of its document's
   // random clientID, so `perRoom` is an average taken from one sample and every
@@ -1289,10 +1279,9 @@ test('an UNPACED 2,000-room burst dies at the bound and a PACED one lives', asyn
   assert.equal(cut, false, 'the paced client died too — the bound is not about pacing');
   assert.equal(paced.stats.overflows, 0);
   assert.equal(pacedSocket.readyState, 1);
-  // ⚠ TWO-SIDED, because `<=` alone is satisfied by a gauge that never moves —
-  // and a peak stuck at zero would pass every bound assertion in this file while
-  // measuring nothing. One wave accumulates between drains and nothing more, so
-  // the peak is one wave to within the clientID variance, and 0.1x of the vault.
+  // Two-sided, because `<=` alone is satisfied by a gauge that never moves. One
+  // wave accumulates between drains and nothing more, so the peak is one wave to
+  // within the clientID variance, and 0.1x of the vault.
   assert.ok(paced.stats.peakQueuedBytes >= perRoom * (WAVE - 4),
     `peak ${paced.stats.peakQueuedBytes} is BELOW one wave (about ${perRoom * WAVE}) — `
     + 'the gauge is not measuring what is actually in flight');

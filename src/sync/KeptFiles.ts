@@ -1,35 +1,30 @@
 // src/sync/KeptFiles.ts
-// The way back out of `declinedPaths` / `declinedNodes` (spec §5.4, §4.5 step 8,
-// and the escape hatch risk R6 names).
+// The way back out of `declinedPaths` / `declinedNodes`.
 //
-// Both arrays were append-only. `Bootstrap` writes a folded path into
-// `declinedPaths` when the user unchecks "share my local files"; `Deletions`
-// writes a node id AND a folded path when a remote delete is rescued or kept. And
-// from then on three separate places refuse the file for ever: `VaultWatcher.onCreate`
-// returns at the declined path, the reconciler's publish step skips it, and
-// `Deletions.collectDeletable` skips the node. Nothing removed an entry, so one
-// unchecked box on the mandatory first-sync dialog permanently unshared every
-// local file — while the dialog said "You can share them later".
+// `Bootstrap` writes a folded path into `declinedPaths` when the user unchecks
+// "share my local files"; `Deletions` writes a node id and a folded path when a
+// remote delete is rescued or kept. Three places then refuse the file:
+// `VaultWatcher.onCreate` returns at the declined path, the reconciler's publish
+// step skips it, and `Deletions.collectDeletable` skips the node. Without this
+// module an entry is never removed, and the first-sync dialog's "You can share
+// them later" would be false.
 //
-// This module is that "later". It is deliberately headless and deliberately
-// small: listing is a pure function of (device state, tree, disk), and sharing is
-// four steps whose ORDER is the entire safety argument.
+// Listing is a pure function of (device state, tree, disk), and sharing is four
+// steps whose order is the safety argument.
 //
-//  1. CLEAR the selected entries from both arrays.
-//  2. UNBIND every cleared node that is DEAD in the tree. This is the step that is
-//     easy to miss and expensive to get wrong. `declinedNodes` is what stops
-//     `collectDeletable` from touching a kept copy of a file some peer deleted;
-//     clearing it while `state.materialized[id]` still points at the file would
-//     turn "share this again" into "delete it after all" on the very next pass.
-//     Unbound, the same node reads as untracked, which invariants I2 and I12
-//     already define as never deletable.
-//  3. PERSIST before anything acts, so a crash between the decision and the
+//  1. Clear the selected entries from both arrays.
+//  2. Unbind every cleared node that is dead in the tree. `declinedNodes` is what
+//     stops `collectDeletable` from touching a kept copy of a file some peer
+//     deleted; clearing it while `state.materialized[id]` still points at the file
+//     would turn "share this again" into "delete it after all" on the next pass.
+//     Unbound, the same node reads as untracked, and an untracked file is never
+//     deletable.
+//  3. Persist before anything acts, so a crash between the decision and the
 //     upload cannot leave the file declined-but-published or the reverse.
-//  4. ADOPT each file that is still on disk through the watcher's `onCreate` —
-//     the same hand-off the reconciler's step 6 uses. Doing it here rather than
-//     leaving it to the scheduled pass is not an optimization: a file sitting at a
-//     DEAD node's path is excluded from step 6 by invariant I13, so the pass alone
-//     would clear the decline and then publish nothing at all.
+//  4. Adopt each file that is still on disk through the watcher's `onCreate`,
+//     the same hand-off the reconciler's step 6 uses. The scheduled pass cannot
+//     do it: step 6 excludes a file sitting at a dead node's path, so the pass
+//     alone would clear the decline and then publish nothing.
 //
 // No `obsidian` import, no node builtins.
 
@@ -61,11 +56,12 @@ export interface KeptFilesDeps {
   entries: () => Array<[string, NodeFields]>;
   /** Only `list()` is used: the share-filtered in-memory index. */
   vault: Pick<VaultPort, 'list'>;
-  /** Read fresh — §4.1 can move the shared folder mid-session. */
+  /** Read fresh: the shared folder can move mid-session. */
   shareRoot: () => string;
   /**
-   * `VaultWatcher.onCreate`. Mints (or, inside §5.6's window, resurrects) a node
-   * for a file already on disk and records this device as its owner.
+   * `VaultWatcher.onCreate`. Mints (or, inside the short window after a delete,
+   * resurrects) a node for a file already on disk and records this device as its
+   * owner.
    */
   adopt: (path: string) => Promise<void>;
   /** Drain the publish queue, so the answer is acted on now rather than in 30 s. */
@@ -79,7 +75,7 @@ export interface ShareResult {
   cleared: number;
   /** Files handed to the watcher for a fresh node. */
   shared: number;
-  /** Paths whose adoption threw. Reported, never silently dropped (I15). */
+  /** Paths whose adoption threw. Reported, never silently dropped. */
   failed: string[];
 }
 
@@ -100,7 +96,7 @@ export class KeptFiles {
    * Everything this device is currently refusing to share, newest facts first.
    *
    * Pure: it reads state, tree and the vault index and writes nothing. A path and
-   * the node that used to live there are ONE entry — `Deletions` records both
+   * the node that used to live there are one entry: `Deletions` records both
    * halves of the same decision, and offering them separately would let a user
    * clear one and be quietly refused by the other.
    */
@@ -129,7 +125,7 @@ export class KeptFiles {
     for (const id of data.declinedNodes) {
       const f = nodes.get(id) ?? null;
       // Two ways to find the fold key this decline was filed under: where the file
-      // actually sat (a collision suffix means that is NOT the node's stored path),
+      // actually sat (a collision suffix means that is not the node's stored path),
       // and failing that the node's own `d`/`n`.
       const bound = data.materialized[id];
       const stored = f === null || root === '' ? null : `${root}/${relPath(f)}`;
@@ -183,7 +179,7 @@ export class KeptFiles {
     data.declinedNodes = data.declinedNodes.filter((id) => !clearNodes.has(id));
     result.cleared = clearPaths.size + clearNodes.size;
 
-    // Step 2, and the reason this module is not three lines. See the header.
+    // Step 2; see the header.
     const nodes = new Map(this.deps.entries());
     for (const id of clearNodes) {
       const f = nodes.get(id) ?? null;
@@ -203,7 +199,7 @@ export class KeptFiles {
         await this.deps.adopt(path);
         result.shared += 1;
       } catch {
-        // I15: one unshareable file must not abandon the rest of the selection.
+        // One unshareable file must not abandon the rest of the selection.
         result.failed.push(path);
       }
     }

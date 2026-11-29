@@ -1,14 +1,13 @@
 // server/test/harness/suite.mjs
-// Spec §10 Group C — headless end-to-end, real server, real Yjs clients.
+// Headless end-to-end: real server, real Yjs clients.
 //
 // Every case below boots nothing of its own: one server process serves the whole
 // run, and each case gets its own workspace id, which is what isolates its `_tree`
 // and `n_*` snapshots from every other case's.
 //
-// P2's blob transport (spec §11 Group C1-C7, C10) rides the same run, registered
-// from `blobs.mjs`: it needs the same real server process on the same real port,
-// and C10 needs both halves of it at once — a saturated blob store and a relay
-// that still answers.
+// The blob transport cases ride the same run, registered from `blobs.mjs`: they
+// need the same real server process on the same real port, and C10 needs both
+// halves at once, a saturated blob store and a relay that still answers.
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -32,7 +31,7 @@ const PORT = Number(process.env.SL_E2E_PORT ?? 4171);
 const DEAD_PORT = Number(process.env.SL_E2E_DEAD_PORT ?? 4197);
 /** The blob cases that need their own server configuration take these. */
 const BLOB_PORT = Number(process.env.SL_E2E_BLOB_PORT ?? 4181);
-/** A server from BEFORE the mux existed, for the P3 slice-2 fallback case (80c). */
+/** A server from before the mux existed, for the fallback case (80c). */
 const LEGACY_PORT = Number(process.env.SL_E2E_LEGACY_PORT ?? 4191);
 
 let server = null;
@@ -63,7 +62,7 @@ function scenario(name, fn) {
   });
 }
 
-/** Every LIVE node whose STORED path is `rel`, sorted by nodeId. */
+/** Every live node whose stored path is `rel`, sorted by nodeId. */
 function nodesAt(client, rel) {
   return client.tree.entries()
     .filter(([, f]) => isLive(f) && fold(relPath(f)) === fold(rel))
@@ -75,22 +74,18 @@ function liveFileNodes(client) {
   return client.tree.entries().filter(([, f]) => isLive(f) && f.k === 'f');
 }
 
-/** Share-relative folder paths the TREE wants, which is the converged structure. */
+/** Share-relative folder paths the tree wants, which is the converged structure. */
 function desiredFolders(client) {
   return [...deriveTree(client.tree.entries()).folders].sort();
 }
 
 /**
  * Assert the two clients converged: identical files with identical bytes, an
- * identical DESIRED folder structure, and an identical folder structure ON DISK.
+ * identical desired folder structure, and an identical folder structure on disk.
  *
- * The last of those used to carry an allowance for "an extra directory that
- * holds nothing", because reconcile step 5 swept a folder only when its NODE was
- * dead: a directory emptied by a remote RENAME has a live node that simply moved,
- * so the old path survived as an empty folder on every peer that did not perform
- * the rename. Step 5 now also removes an empty directory the tree does not
- * claim, so there is nothing left to tolerate — the two vaults must look the
- * same, folders included, and this assertion is what keeps them that way.
+ * No allowance for an extra empty directory: one emptied by a remote rename has
+ * a live node that moved, and the reconciler removes an empty directory the tree
+ * does not claim, so the two vaults must look the same, folders included.
  */
 function assertSameLayout(a, b, label) {
   const la = a.layout();
@@ -177,7 +172,7 @@ scenario('61 structural round trip — B materializes the folder and the note, n
   assert.ok(layout.folders.includes('Shared/Notes'), 'B did not create the folder');
   assert.equal(layout.files['Shared/Notes/hello.md'], 'hello from client A');
 
-  // I6: the file is written once, with its content. A zero-byte file on the
+  // The file is written once, with its content. A zero-byte file on the
   // canonical path is worse than no file, because it looks correct.
   const creates = b.vault.callsTo('create');
   for (const call of creates) {
@@ -227,7 +222,7 @@ scenario('62 rename preserves the content doc — same room, same Y.Text history
   assert.deepEqual(Buffer.from(a.contentStateBytes(nodeId)), stateBefore, 'the content doc changed');
   assert.equal(a.contentText(nodeId), TEXT);
 
-  // B RENAMED its local file rather than re-downloading it.
+  // B renamed its local file rather than re-downloading it.
   const bMutations = mutationsSince(b, bCallsBefore);
   const renames = bMutations.filter((c) => c.op === 'rename');
   assert.ok(
@@ -310,9 +305,9 @@ scenario('64 the assigned hard case — folder rename vs child rename, partition
     const files = Object.keys(client.layout().files).sort();
     assert.deepEqual(files, expected, `${client.name} did not converge to Y/renamed.md + 10 siblings`);
     assert.equal(client.layout().files['Shared/Y/renamed.md'], 'the note');
-    // Nothing may be left behind in the directory the rename emptied — not a
-    // stranded file, and since step 5 also removes an empty directory the tree
-    // no longer claims, not the directory either.
+    // Nothing may be left in the directory the rename emptied: no stranded file,
+    // and not the directory either, since the reconciler removes an empty
+    // directory the tree no longer claims.
     assert.deepEqual(
       files.filter((p) => p.startsWith('Shared/X/')), [],
       `${client.name} stranded files under the old folder name`,
@@ -401,7 +396,7 @@ scenario('66 concurrent same-name file create — one suffix, neither doc empty'
   assert.equal(ids.length, 2, `expected two colliding nodes, got ${ids.length}`);
   assert.deepEqual(nodesAt(b, 'Notes/Untitled.md'), ids, 'the clients disagree about the node set');
 
-  // The LOWEST nodeId keeps the plain name, on both clients (spec §4.4).
+  // The lowest nodeId keeps the plain name, on both clients.
   const [plain, suffixed] = ids;
   for (const client of [a, b]) {
     assert.equal(client.pathOf(plain), 'Notes/Untitled.md', `${client.name} moved the plain name`);
@@ -463,7 +458,7 @@ scenario('67 concurrent same-name folder create — one folder, both notes, no f
   const { converged } = await settleAll([a, b]);
   assert.ok(converged, 'clients did not converge');
 
-  // Two live dir nodes at one path ARE one directory (spec §1.4).
+  // Two live dir nodes at one path are one directory.
   assert.equal(nodesAt(a, 'Projects').length, 2, 'expected two folder nodes in the tree');
   for (const client of [a, b]) {
     const { files, folders } = client.layout();
@@ -501,7 +496,7 @@ scenario('68 delete vs move-out — keep.md survives on both, neither rescued no
   b.partition();
   await a.userDelete('Archive');                             // 30 notes + the folder
   await a.settle();
-  await b.userRename('Archive/keep.md', 'Active/keep.md');   // moved OUT of the cascade
+  await b.userRename('Archive/keep.md', 'Active/keep.md');   // moved out of the cascade
   await b.settle();
 
   await a.reconnect();
@@ -754,9 +749,9 @@ scenario('73b an unsynced content provider writes no stub, and the doc holds one
   const nodeId = a.nodeAt('note.md');
   assert.ok(nodeId);
 
-  // B's CONTENT provider points at a port nothing is listening on. Its tree
-  // syncs, so it learns the node exists and wants it on disk — and must still
-  // write absolutely nothing (I4/I6).
+  // B's content provider points at a port nothing is listening on. Its tree
+  // syncs, so it learns the node exists and wants it on disk, and must still
+  // write nothing.
   const b = make('B', { docSyncTimeoutMs: 300 });
   b.docs.urlFor = (room) => deadServer.url(room, workspace);
 
@@ -799,9 +794,9 @@ scenario('75 double founder merges rather than duplicating', async ({ make }) =>
     b.vault.seed(rel, 'f', `shared body ${i}`);
   }
 
-  // B first-joins while it cannot reach the workspace at all. Invariant I3: a
-  // client that never synced must not read an empty tree as "nothing has ever
-  // been shared" and publish its whole vault.
+  // B first-joins while it cannot reach the workspace at all. A client that
+  // never synced must not read an empty tree as "nothing has ever been shared"
+  // and publish its whole vault.
   b.partition();
   const bFirst = await b.start();
   assert.equal(bFirst.outcome, 'readonly');
@@ -834,10 +829,10 @@ scenario('75 double founder merges rather than duplicating', async ({ make }) =>
 });
 
 scenario('75b two clients first-joining the SAME empty workspace at once still merge', async ({ make }) => {
-  // The variant the founder claim (§4.5 step 5) exists for: both clients
-  // genuinely sync an empty tree and bootstrap concurrently. Real timings —
-  // FOUNDER_GRACE_MS then FOUNDER_SETTLE_MS — because the claim is the only
-  // thing narrowing the window in which both could publish.
+  // The variant the founder claim exists for: both clients sync an empty tree
+  // and bootstrap concurrently. Real timings (FOUNDER_GRACE_MS then
+  // FOUNDER_SETTLE_MS), because the claim is the only thing narrowing the window
+  // in which both could publish.
   const COUNT = 20;
   const realSleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const a = make('A', { sleepFn: realSleep });
@@ -913,24 +908,24 @@ scenario('78 the server accepts _tree and n_<22 chars> and rejects a docId with 
   );
 });
 
-// ============================================================ 79 (P3 slice 1)
+// ============================================================ 79
 
 // Everything else about the mux is unit-tested in `server/test/mux.test.js`
-// against an in-process server. What only THIS suite can say is that the SHIPPED
-// `server/index.js` routes it — that the six lines of wiring in the real process
-// are the ones under test, not a faithful-looking copy of them in a harness.
+// against an in-process server. What only this suite can say is that the shipped
+// `server/index.js` routes it: the wiring in the real process is what is under
+// test, not a copy of it in a harness.
 
 scenario('79a the shipped server routes _mux, and a hostile frame reaches no other room', async ({ workspace }) => {
   const other = `${workspace}x`;
   const rooms = ['_tree', 'n_AbCdEfGhIjKlMnOpQrStUv', 'n_ZyXwVuTsRqPoNmLkJiHgFe'];
   const mux = new MuxClient(server.url('_mux', workspace));
 
-  // ⚠ These are the names that MATTER, and the reason is the filesystem rather
-  // than the relay. A docName is `${workspaceId}/${room}` and DocHub turns it
-  // straight into `<data>/yjs/<docName>.bin`, so a room name carrying `../` does
-  // not reach another room in memory — it reaches another room's FILE, which the
-  // next restart loads. That is a cross-workspace write with a delay on it, and
-  // it is exactly what the per-frame charset check exists to refuse.
+  // These names matter because of the filesystem, not the relay. A docName is
+  // `${workspaceId}/${room}` and DocHub turns it straight into
+  // `<data>/yjs/<docName>.bin`, so a room name carrying `../` does not reach
+  // another room in memory: it reaches another room's file, which the next
+  // restart loads. That is a delayed cross-workspace write, and the per-frame
+  // charset check exists to refuse it.
   const escapes = [
     { room: `../${other}/n_secret`, at: join(other, 'n_secret.bin') },
     { room: '../escaped', at: 'escaped.bin' },
@@ -941,7 +936,7 @@ scenario('79a the shipped server routes _mux, and a hostile frame reaches no oth
     await mux.connect();
     await mux.syncAll(rooms);
 
-    // Hostile frames interleaved with legitimate ones, on the SAME socket. Each
+    // Hostile frames interleaved with legitimate ones, on the same socket. Each
     // is refused per frame, and none of them may take the socket down.
     for (const { room } of escapes) {
       mux.sendFrame(room, syncPayload(SYNC.SYNC_UPDATE, updateFor('written where it should not be')));
@@ -951,8 +946,8 @@ scenario('79a the shipped server routes _mux, and a hostile frame reaches no oth
 
     for (const [i, room] of rooms.entries()) mux.pushUpdate(room, updateFor(`mux body ${i}`));
 
-    // Every legitimate room really is on the server, in THIS workspace, with
-    // these bytes — read back over a connection the mux client does not own.
+    // Every legitimate room is on the server, in this workspace, with these
+    // bytes, read back over a connection the mux client does not own.
     for (const [i, room] of rooms.entries()) {
       assert.equal(
         await readRoom(workspace, room), `mux body ${i}`,
@@ -963,7 +958,7 @@ scenario('79a the shipped server routes _mux, and a hostile frame reaches no oth
 
     // Drop the socket. DocHub flushes a room when its last peer leaves, so once
     // the legitimate snapshots are on disk, every room this socket ever opened
-    // has had its chance to write — and the escapes must have written NOTHING.
+    // has had its chance to write, and the escapes must have written nothing.
     mux.close();
     const flushed = await until(
       () => rooms.every((r) => existsSync(join(server.snapshotDir, workspace, `${r}.bin`))),
@@ -983,10 +978,8 @@ scenario('79a the shipped server routes _mux, and a hostile frame reaches no oth
 });
 
 scenario('79b a mux client and a legacy per-room client converge on one room', async ({ workspace }) => {
-  // Spec §"Assumptions only a real vault can confirm", item 10: the mixed-fleet
-  // claim was inferred rather than measured end to end, and slice 1 was told to
-  // add exactly this. Two connection SHAPES onto one `Y.Doc`, over the shipped
-  // process, with a room name a real node would have.
+  // A mixed fleet, measured end to end: two connection shapes onto one `Y.Doc`,
+  // over the shipped process, with a room name a real node would have.
   const room = 'n_AbCdEfGhIjKlMnOpQrStUv';
   const doc = new Y.Doc();
   const legacy = new DocLink(server.url(room, workspace), doc);
@@ -1027,8 +1020,6 @@ scenario('79b a mux client and a legacy per-room client converge on one room', a
   }
 });
 
-// ============================================================ main
-
 // ============================================================ C8
 
 /** Deterministic pseudo-binary content: a PNG signature and then noise. */
@@ -1051,10 +1042,10 @@ function shaOf(bytes) {
   return createHash('sha256').update(Buffer.from(bytes)).digest('hex');
 }
 
-// ⚠ C8, and the whole reason the P2 design was chosen: two REAL engines, one
-// REAL server, and an attachment that both of them replace while they cannot see
-// each other. `b` is one LWW register, so the workspace converges on one of the
-// two versions — and the other one must still be there, as a file, on every peer.
+// Two real engines, one real server, and an attachment that both of them replace
+// while they cannot see each other. `b` is one LWW register, so the workspace
+// converges on one of the two versions, and the other must still be there, as a
+// file, on every peer.
 scenario('C8 two engines replace one attachment while partitioned and nobody loses bytes', async ({ make }) => {
   const ann = make('Ann');
   const bob = make('Bob');
@@ -1100,7 +1091,7 @@ scenario('C8 two engines replace one attachment while partitioned and nobody los
   const winnerHex = winner.startsWith(shaOf(annVersion)) ? hex(annVersion) : hex(bobVersion);
   const loserHex = winnerHex === hex(annVersion) ? hex(bobVersion) : hex(annVersion);
 
-  // Two files, on BOTH peers, with identical names and identical bytes.
+  // Two files, on both peers, with identical names and identical bytes.
   const annFiles = ann.binaryLayout();
   const bobFiles = bob.binaryLayout();
   assert.deepEqual(
@@ -1117,8 +1108,8 @@ scenario('C8 two engines replace one attachment while partitioned and nobody los
   // Identical tree state, ids included: the fork is a real node both peers see.
   assert.equal(ann.treeState(), bob.treeState(), 'the peers disagree about the tree');
 
-  // ⚠ ZERO BYTES UPLOADED after the merge. Publishing the conflicted copy is a
-  // HEAD hit plus a tree write, because the bytes are already in the store.
+  // No bytes uploaded after the merge: publishing the conflicted copy is a HEAD
+  // hit plus a tree write, because the bytes are already in the store.
   assert.deepEqual(
     [...ann.blobPatches, ...bob.blobPatches], [],
     'the conflicted copy was re-uploaded instead of being recognised by hash',
@@ -1132,6 +1123,8 @@ scenario('C8 two engines replace one attachment while partitioned and nobody los
   assert.equal(ann.treeState(), before.tree, 'the tree kept changing after convergence');
 });
 
+// ============================================================ main
+
 async function main() {
   for (const arg of process.argv.slice(2)) {
     if (arg.startsWith('--only=')) setFilter(arg.slice('--only='.length));
@@ -1140,12 +1133,12 @@ async function main() {
   // Registered here rather than at module scope so the cases close over the
   // server this run actually started, and so `--only=` filters them like the rest.
   registerBlobCases(() => server, BLOB_PORT);
-  // P3 slice 2. Its own process, because one of its cases needs a server from
-  // BEFORE the mux route existed and a flag would prove nothing.
+  // Its own process, because one of its cases needs a server from before the
+  // mux route existed, and a flag would prove nothing.
   const muxTree = registerMuxTreeCases(() => server, LEGACY_PORT);
-  // P3 slice 3. Its own pre-P3 process too, for the same reason: an old server
-  // ACCEPTS the mux upgrade, so "an old server keeps its note sync" can only be
-  // asked of that server's own bytes.
+  // Its own old-server process too: an old server accepts the mux upgrade, so
+  // "an old server keeps its note sync" can only be asked of that server's own
+  // bytes.
   const rooms = registerRoomCases(() => server, LEGACY_PORT + 40);
   registerLimitCases(LEGACY_PORT + 50);
 
@@ -1176,7 +1169,7 @@ async function main() {
   return failed > 0 ? 1 : 0;
 }
 
-// Deliberately NOT `await main()`. A top-level await that is still pending when
+// Deliberately not `await main()`. A top-level await that is still pending when
 // `process.exit` runs makes Node rewrite a clean exit code into 13, so the whole
 // run is scheduled off a callback and the module itself evaluates to completion.
 main().then(

@@ -1,7 +1,6 @@
 // src/sync/Deletions.test.ts
 //
-// Spec §10 Group B, tests 32-38 (deletion safety) plus 39-44, the extra cases the
-// invariants demand that the spec's list does not name.
+// Deletion safety.
 //
 // Every test here drives `Deletions.apply()` against a hand-built DeletionContext
 // that is assembled exactly the way `Reconciler.describeDesiredState` assembles
@@ -12,7 +11,7 @@
 // reconcile pass would repair before step 4 ever saw them.
 //
 // The load-bearing property under all of it: nothing is trashed unless its bytes
-// are PROVEN to be in the shared document. Everything else is rescued.
+// are proven to be in the shared document. Everything else is rescued.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -79,7 +78,7 @@ function png(seed: number, length = 24): Uint8Array {
   return out;
 }
 
-/** Tombstone a node exactly as §5.3 does: x = g, plus the display-only fields. */
+/** Tombstone a node: x = g, plus the display-only fields. */
 function dead(f: NodeFields, by = 'Ann'): NodeFields {
   return { ...f, x: f.g, xa: NOW - 60_000, xb: by };
 }
@@ -127,25 +126,25 @@ function wrapVault(inner: FakeVault, overrides: Partial<VaultPort>): VaultPort {
 
 interface HarnessOptions {
   /**
-   * How the injected bulk dialog answers. Omitted means NO callback is wired at
-   * all — which must itself read as 'keep' (test 42).
+   * How the injected bulk dialog answers. Omitted means no callback is wired at
+   * all, which must itself read as 'keep'.
    */
   answer?: BulkChoice | 'reject' | 'defer';
   /**
-   * Wire a dialog that RESOLVES with a value outside `BulkChoice` — §5.3's third
-   * "means keep" case. `BulkChoice` is a narrowed union, so this state is
-   * unreachable without a cast and exists only at runtime: a modal torn down
-   * mid-answer resolves `undefined`, and a hand-rolled dialog can resolve any
-   * string it likes.
+   * Wire a dialog that resolves with a value outside `BulkChoice`: the third
+   * answer that means keep, after a missing and a rejected dialog. `BulkChoice`
+   * is a narrowed union, so this state is unreachable without a cast and exists
+   * only at runtime: a modal torn down mid-answer resolves `undefined`, and a
+   * hand-rolled dialog can resolve any string it likes.
    *
-   * Presence of the KEY wires the callback, not its value, so `undefined` is a
+   * Presence of the key wires the callback, not its value, so `undefined` is a
    * testable answer here rather than a synonym for "no dialog at all".
    */
   answerUnrecognized?: unknown;
   openNodeId?: () => string | null;
   /** Replace the port handed to both the DeletionContext and the Deletions deps. */
   vaultPort?: (inner: FakeVault) => VaultPort;
-  /** §7.4's per-device whole-file allocation cap. Omitted means `DESKTOP_MEMORY_CAP`. */
+  /** The per-device whole-file allocation cap. Omitted means `DESKTOP_MEMORY_CAP`. */
   memoryCapBytes?: () => number;
 }
 
@@ -163,7 +162,7 @@ interface Harness {
   confirms: BulkSummary[];
   /** nodeIds `closeSession` was called for. */
   closed: string[];
-  /** Vault ops already performed when `closeSession` was called (I7 ordering). */
+  /** Vault ops already performed when `closeSession` ran: none may touch the file. */
   closeSawOps: VaultOp[];
   clock: { at: number };
   deletions: Deletions;
@@ -195,7 +194,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ? undefined
     : async (summary: BulkSummary): Promise<BulkChoice> => {
       confirms.push(summary);
-      // The cast IS the test: no legal `BulkChoice` produces this value, and the
+      // The cast is the test: no legal `BulkChoice` produces this value, and the
       // runtime must still refuse to read it as consent.
       if (unrecognized) return options.answerUnrecognized as BulkChoice;
       if (options.answer === 'reject') throw new Error('the user closed the window');
@@ -271,7 +270,7 @@ function makeCtx(h: Harness, cause: ReconcileCause, over: Partial<DeletionContex
     deadFold,
     wantAtFold,
     have,
-    // The pass's own derivation, exactly as the reconciler hands it over: LIVE
+    // The pass's own derivation, exactly as the reconciler hands it over: live
     // published `'b'` nodes only.
     blobRefs: derived.blobs,
     disk,
@@ -317,7 +316,7 @@ async function place(
 }
 
 /**
- * `place` for an attachment: seed the BYTES, bind, and record the base the way a
+ * `place` for an attachment: seed the bytes, bind, and record the base the way a
  * converged pass would — the hash, the length and the mtime `stat` reports.
  *
  * `hash`, `len` and `mtime` are overridable one at a time on purpose: the
@@ -337,7 +336,7 @@ async function placeBinary(
   const st = await h.vault.stat(path);
   const sha256 = opts.hash ?? await hashOfBytes(bytes);
   const len = opts.len ?? bytes.length;
-  // `null` records a base with NO mtime — a hash this device confirmed without
+  // `null` records a base with no mtime — a hash this device confirmed without
   // ever confirming when, which the oracle must refuse just as firmly.
   h.state.data.contentHash[id] = opts.mtime === null
     ? { sha256, len }
@@ -355,10 +354,10 @@ function rescuedInto(vault: FakeVault): string[] {
   return Object.keys(vault.snapshot()).filter((p) => p.startsWith(`${RECOVERED}/`)).sort();
 }
 
-// ---------------------------------------------------------------- 32: node identity
+// ---------------------------------------------------------------- node identity
 
 test('32: a tombstone whose path is held by another node is never applied (I12)', async () => {
-  // Case one: the path is bound on disk to a DIFFERENT node whose tree path has
+  // Case one: the path is bound on disk to a different node whose tree path has
   // moved elsewhere. `wantAtFold` cannot see this — only the live binding can.
   const h = makeHarness();
   const goner = nid('A');
@@ -379,7 +378,7 @@ test('32: a tombstone whose path is held by another node is never applied (I12)'
   assert.equal(ctx.removedThisPass.size, 0);
   assert.deepEqual(ctx.failures, []);
 
-  // Case two: a LIVE node's derived path is the dead node's recorded path.
+  // Case two: a live node's derived path is the dead node's recorded path.
   const g = makeHarness();
   const ghost = nid('A');
   const fresh = nid('B');
@@ -396,7 +395,7 @@ test('32: a tombstone whose path is held by another node is never applied (I12)'
   assert.equal(g.vault.snapshot()['Shared/p.md'], 'brand new');
 });
 
-// ---------------------------------------------------------------- 33: rescue on ignorance
+// ---------------------------------------------------------------- rescue on ignorance
 
 test('33: unproven content is rescued, never trashed — no s, no hash, wrong hash', async () => {
   const cases: Array<{ label: string; node: NodeFields; hash?: string | false }> = [
@@ -430,7 +429,7 @@ test('33: unproven content is rescued, never trashed — no s, no hash, wrong ha
     assert.equal(await h.vault.read(dest), 'the local bytes', `${label}: bytes survived`);
     assert.equal(h.vault.snapshot()['Shared/a.md'], undefined, `${label}: gone from the share`);
 
-    // The destination is OUTSIDE the share, so it must leave the share-scoped
+    // The destination is outside the share, so it must leave the share-scoped
     // index rather than be relocated inside it — otherwise step 6 would offer the
     // rescued copy back to the publisher as untracked markdown.
     assert.equal(ctx.disk.hasFold('Shared/a.md'), false, `${label}: dropped from the index`);
@@ -445,7 +444,7 @@ test('33: unproven content is rescued, never trashed — no s, no hash, wrong ha
   }
 });
 
-// ---------------------------------------------------------------- 34: trash on proof
+// ---------------------------------------------------------------- trash on proof
 
 test('34: proven content goes to the vault-local trash and is retained there (I1)', async () => {
   const h = makeHarness();
@@ -465,7 +464,7 @@ test('34: proven content goes to the vault-local trash and is retained there (I1
   assert.equal(trashed.length, 1, 'exactly one removal');
   assert.deepEqual(trashed[0].args, ['Shared/a.md']);
 
-  // I1, asserted positively: the bytes are still retrievable from `.trash`.
+  // Nothing destroyed, asserted positively: the bytes are still in `.trash`.
   const retained = h.vault.trashedFor('Shared/a.md');
   assert.equal(retained.length, 1);
   assert.equal(retained[0].data, 'body');
@@ -492,7 +491,7 @@ test('34b: a dead FOLDER node is left to the reconciler’s own sweep', async ()
   assert.equal(mutations(h.vault), 0);
 });
 
-// ---------------------------------------------------------------- 35-36: the editor
+// ---------------------------------------------------------------- the editor
 
 test('35: an open file is rescued, and the session is unbound before it moves (I7)', async () => {
   const id = nid('A');
@@ -568,7 +567,7 @@ test('36: a note opened between the verdict and the act is still rescued (TOCTOU
   assert.equal(rescuedInto(h.vault).length, 1);
 });
 
-// ---------------------------------------------------------------- 37: the circuit breaker
+// ---------------------------------------------------------------- the circuit breaker
 
 test('37: a bulk batch applies nothing and asks once', async () => {
   const h = makeHarness({ answer: 'keep' });
@@ -641,7 +640,7 @@ test('37c: one deletion on a full window trips the breaker; a stale window does 
   assert.equal(full.confirms[0].count, 1);
   assert.equal(mutations(full.vault), 0);
 
-  // CF-5: pruning uses the INJECTED clock, so entries older than the window are
+  // Pruning uses the injected clock, so entries older than the window are
   // gone and the same single deletion goes through without a prompt.
   const stale = makeHarness({ answer: 'keep' });
   stale.vault.seed(SHARE, 'd');
@@ -658,7 +657,7 @@ test('37c: one deletion on a full window trips the breaker; a stale window does 
   assert.equal(stale.state.data.deleteBudget.length, 1, 'and the stale entries were pruned');
 });
 
-// ---------------------------------------------------------------- 38: durable decline
+// ---------------------------------------------------------------- durable decline
 
 test('38: "keep my copies" is persisted and never re-prompts', async () => {
   const h = makeHarness({ answer: 'keep' });
@@ -696,7 +695,7 @@ test('38: "keep my copies" is persisted and never re-prompts', async () => {
   assert.equal(Object.keys(h.vault.snapshot()).length, 12, 'every local copy is still there');
 });
 
-// ---------------------------------------------------------------- 39-40: replay and absence
+// ---------------------------------------------------------------- replay and absence
 
 test('39: replaying the same tombstone does nothing further', async () => {
   const h = makeHarness();
@@ -738,7 +737,7 @@ test('40: a tombstone whose file is not on disk is a no-op, never an error (I2)'
   assert.deepEqual(h.state.data.declinedNodes, []);
 });
 
-// ---------------------------------------------------------------- 41-42: the breaker's defaults
+// ---------------------------------------------------------------- the breaker's defaults
 
 test('41: a bootstrap batch always confirms, however small', async () => {
   const h = makeHarness({ answer: 'keep' });
@@ -791,10 +790,10 @@ test('42: a missing or rejected dialog means keep — never a silent apply', asy
 });
 
 test('42b: a dialog that resolves an UNRECOGNIZED value means keep too (§5.3)', async () => {
-  // §5.3 names three answers that all mean keep — missing, rejected and
-  // unrecognized — and test 42 drives only the first two. The third cannot be
-  // reached through `BulkChoice`, which is exactly why it needs saying out loud:
-  // only the literal 'apply' may apply. A modal torn down mid-answer resolves
+  // Three answers all mean keep — missing, rejected and unrecognized — and the
+  // test above drives only the first two. The third cannot be reached through
+  // `BulkChoice`, which is exactly why it needs saying out loud: only the literal
+  // 'apply' may apply. A modal torn down mid-answer resolves
   // `undefined`, and a guard reading "anything that is not 'keep' applies" would
   // turn that torn-down modal into a twelve-file delete with nothing failing.
   const cases: Array<{ label: string; value: unknown }> = [
@@ -835,7 +834,7 @@ test('42b: a dialog that resolves an UNRECOGNIZED value means keep too (§5.3)',
   }
 });
 
-// ---------------------------------------------------------------- 43: containment
+// ---------------------------------------------------------------- containment
 
 test('43: one failing item does not abort the batch (I15)', async () => {
   const h = makeHarness();
@@ -864,7 +863,7 @@ test('43: one failing item does not abort the batch (I15)', async () => {
   assert.equal(h.vault.callsTo('trashLocal').length, 0, 'and nothing was trashed on the way');
 });
 
-// --------------------------------- 43a-43c: the existence check behind every rescue
+// --------------------------------- the existence check behind every rescue
 
 /**
  * A vault whose `exists` throws for exactly the paths in `unreadable`, and
@@ -885,8 +884,8 @@ function blindTo(inner: FakeVault, ...unreadable: string[]): VaultPort {
 }
 
 test('43a: a rescue whose destination is taken is renamed beside it, never onto it', async () => {
-  // The positive control for 43b, and the reason that test matters. `uniquify` is
-  // the ONLY thing standing between a second rescue and the first one, because
+  // The positive control for the next test, and the reason it matters. `uniquify`
+  // is the only thing standing between a second rescue and the first one, because
   // `ObsidianVaultPort.rename` — unlike its create/createBinary/createFolder
   // siblings — performs no occupancy check of its own.
   const h = makeHarness();
@@ -907,16 +906,16 @@ test('43a: a rescue whose destination is taken is renamed beside it, never onto 
 });
 
 test('43b: an unreadable existence answer is never read as a free rescue destination (I2)', async () => {
-  // The destination already holds an EARLIER rescue, and `exists` cannot answer
+  // The destination already holds an earlier rescue, and `exists` cannot answer
   // for it. An `exists` that swallowed its error and reported "free" would not
   // merely misname the new file: it would hand `rename` a destination that is
   // occupied, inside the single folder whose whole purpose is that nothing in it
   // is ever lost.
   //
-  // `FakeVault.rename` DOES refuse an occupied destination, so here the damage
+  // `FakeVault.rename` does refuse an occupied destination, so here the damage
   // would surface as a thrown rename rather than as the silent overwrite the real
   // adapter performs. That is why this test asserts the rename was never
-  // ATTEMPTED — the one claim that is true on both vaults.
+  // attempted: the one claim that is true on both vaults.
   const id = nid('A');
   const node = dead(file('', 'a.md'));
   const dest = `${RECOVERED}/${rescueName('Shared/a.md', node, NOW)}`;
@@ -935,7 +934,7 @@ test('43b: an unreadable existence answer is never read as a free rescue destina
   assert.equal(h.vault.snapshot()[dest], 'an earlier rescue', 'the earlier rescue is intact');
 
   // Containment, not a crash: the item is a contained failure, so the next pass
-  // retries it once the adapter can answer again (I15, I17).
+  // retries it once the adapter can answer again.
   assert.equal(ctx.failures.length, 1, 'exactly one contained failure');
   assert.equal(ctx.failures[0].key, `delete:${id}`);
   assert.match(String((ctx.failures[0].err as Error).message), /EIO/, 'and for the right reason');
@@ -978,7 +977,7 @@ test('43c: nor is it read as a missing recovery folder (I2)', async () => {
   assert.equal(ctx.removedThisPass.size, 0);
 });
 
-// ------------------------------------------------------- B14-B15: proving a binary
+// ------------------------------------------------------- proving a binary
 
 test('B14: an attachment the store still holds is trashed, and the trash keeps its bytes', async () => {
   const h = makeHarness();
@@ -999,13 +998,14 @@ test('B14: an attachment the store still holds is trashed, and the trash keeps i
   assert.equal(trashed.length, 1, 'exactly one removal');
   assert.deepEqual(trashed[0].args, ['Shared/shot.png']);
 
-  // B32, and I1 asserted positively: a UTF-8 round trip would not give these back.
+  // Nothing destroyed, asserted positively, in bytes a UTF-8 round trip would
+  // not give back.
   const retained = h.vault.trashedFor('Shared/shot.png');
   assert.equal(retained.length, 1);
   assert.deepEqual(retained[0].bytes, bytes, 'the exact bytes are retrievable from .trash');
 
   // The live probe is what made this a trash rather than a rescue, and it asked
-  // about the TREE's digest.
+  // about the tree's digest.
   const asked = h.blobs.callsTo('has');
   assert.equal(asked.length, 1, 'one HEAD, never a cached answer');
   assert.deepEqual(asked[0].args, [await hashOfBytes(bytes)]);
@@ -1027,7 +1027,7 @@ test('B14: a HEAD that throws removes nothing at all and records one failure (I2
   const ctx = h.ctx();
   await h.deletions.apply(ctx);
 
-  // A transport failure is CONTAINED, not answered: nothing is trashed and
+  // A transport failure is contained, not answered: nothing is trashed and
   // nothing is rescued either, because "I could not ask" is evidence of nothing.
   assert.equal(mutations(h.vault), 0, 'no rescue and no removal');
   assert.deepEqual(h.vault.binarySnapshot()['Shared/shot.png'], bytes);
@@ -1072,7 +1072,7 @@ test('B14: bytes that are some other version are rescued without asking the stor
   h.nodes.set(id, dead(blob('', 'shot.png', { s: 1, b: await blobRef(theirs) })));
   h.vault.seed(SHARE, 'd');
   // Our disk holds a different version, and the base agrees with the disk — a
-  // device-local memory of our OWN bytes is not evidence about the workspace's.
+  // device-local memory of our own bytes is not evidence about the workspace's.
   await placeBinary(h, id, 'Shared/shot.png', ours);
   await h.blobs.seed(theirs);
   await h.blobs.seed(ours);
@@ -1145,7 +1145,7 @@ test('B14/B24: a file too big to prove is rescued rather than guessed at', async
   assert.equal(big.vault.callsTo('readBinary').length, 0, 'and never read into memory');
   assert.deepEqual(big.blobs.calls, [], 'no verdict was reached, so nothing was asked');
 
-  // Case two: under the prove cap but over what THIS device may hold at once.
+  // Case two: under the prove cap but over what this device may hold at once.
   const phone = makeHarness({ memoryCapBytes: () => 8 });
   phone.nodes.set(id, dead(blob('', 'video.webm', { s: 1, b: await blobRef(bytes) })));
   phone.vault.seed(SHARE, 'd');
@@ -1222,7 +1222,7 @@ test('A14: a rescued attachment keeps its own extension, and the fallback is nev
     'deck.excalidraw (deleted by Ann 2023-11-14).excalidraw',
   );
 
-  // `validateRel` guarantees a `'b'` node HAS an extension, so this is
+  // `validateRel` guarantees a `'b'` node has an extension, so this is
   // unreachable today — which is exactly why it is asserted. A hardcoded `.md`
   // on a rescued PNG would be silently wrong the day it stops being unreachable.
   assert.equal(
@@ -1237,9 +1237,9 @@ test('A14: a rescued attachment keeps its own extension, and the fallback is nev
 });
 
 test('the pass\'s own blob store decides, not the one the module was built with', async () => {
-  // §5.2: step 4 decides against the same collaborators the rest of the pass
-  // used. The deps hold a store that has never heard of these bytes; the context
-  // holds the pass's, which has them.
+  // Step 4 decides against the same collaborators the rest of the pass used.
+  // The deps hold a store that has never heard of these bytes; the context holds
+  // the pass's, which has them.
   const h = makeHarness();
   const id = nid('A');
   const bytes = png(11);
@@ -1276,10 +1276,10 @@ test('a dead node the same derivation also reports as live is rescued, never tra
   assert.deepEqual(h.blobs.calls, [], 'and no verdict was even attempted');
 });
 
-// ------------------------------------------------------- B16: the byte trip condition
+// ------------------------------------------------------- the byte trip condition
 
 /**
- * Seed one attachment whose TREE reference claims `claimBytes`, with real bytes
+ * Seed one attachment whose tree reference claims `claimBytes`, with real bytes
  * on disk that are nothing like that big.
  *
  * That is not a contrived state: `ref.bytes` is what the workspace says the file
@@ -1325,7 +1325,7 @@ test('B16: two attachments over the byte alert trip the breaker and report their
 test('B16: the byte alert is a ceiling, not a floor — a small batch still applies silently', async () => {
   const h = makeHarness({ answer: 'keep' });
   h.vault.seed(SHARE, 'd');
-  // Exactly AT the alert, which must not trip: the gate is `>`, and a breaker
+  // Exactly at the alert, which must not trip: the gate is `>`, and a breaker
   // that fires on the ordinary case is a breaker users learn to click through.
   await placeClaimed(h, nid('A'), 'a.png', REMOTE_DELETE_BYTES_ALERT);
   h.nodes.set(nid('B'), dead(file('', 'b.md', { s: 1 })));
@@ -1367,12 +1367,11 @@ test('B14: a note is still decided by the markdown rule and never touches the st
   assert.equal(h.vault.callsTo('readBinary').length, 0, 'and is read as text');
 });
 
-// ---------------------------------------------------------------- 44: the banned calls
+// ---------------------------------------------------------------- the banned calls
 
 test('44: the irreversible vault calls appear nowhere in Deletions.ts (I1)', () => {
-  // Assembled from fragments on purpose: the definition of done requires these
-  // two strings to appear NOWHERE under src/, and a test that spelled them out
-  // would itself break that grep.
+  // Assembled from fragments on purpose: these two strings must appear nowhere
+  // under src/, and a test that spelled them out would itself break that grep.
   const banned = [`vault.${'delete'}(`, `${'trash'}(file, true)`];
   const source = readFileSync(new URL('./Deletions.ts', import.meta.url), 'utf8');
 

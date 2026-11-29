@@ -1,58 +1,54 @@
 // src/sync/banned-calls.test.ts
-// The lint guard for invariant I1 and invariant I16 (spec §5.2, §10 "definition
-// of done").
+// The lint guard for two rules: nothing the plugin does may destroy a user's file
+// irreversibly, and no peer may rewrite backlinks a rename already rewrote.
 //
-// Three calls must never appear in shipped source. Not "should not" — must not,
-// because each of them is unrecoverable in a way no later pass can undo:
+// Three calls must never appear in shipped source, because each of them is
+// unrecoverable in a way no later pass can undo:
 //
-//  * The hard vault delete removes the user's file with nothing left behind. P1's
-//    entire deletion story (§5.3) is "rescue on ignorance, vault-local trash on
-//    proof"; a single hard delete makes that story false for one code path, and
-//    nobody finds out until somebody's note is gone.
-//  * The same trash call with the system flag set to TRUE routes to the OS recycle
-//    bin — which does not exist on mobile at all, so the fallback there is
-//    platform-dependent and the file is not restorable from inside Obsidian.
-//    §5.2 chose the vault-local trash precisely because Settings → Files →
-//    Deleted files can restore it on every platform.
+//  * The hard vault delete removes the user's file with nothing left behind.
+//    Deletion is "rescue on ignorance, vault-local trash on proof"; a single hard
+//    delete makes that false for one code path, and nobody finds out until
+//    somebody's note is gone.
+//  * The same trash call with the system flag set to true routes to the OS recycle
+//    bin, which does not exist on mobile at all, so the fallback there is
+//    platform-dependent and the file is not restorable from inside Obsidian. The
+//    vault-local trash is used because Settings → Files → Deleted files can
+//    restore it on every platform.
 //  * The file manager's rename rewrites backlinks. Obsidian already did that on
 //    the machine where the human renamed, and that rewrite travels to every peer
-//    as ordinary text edits — so a peer that rewrote as well would insert the same
-//    logical edit a second time into one shared `Y.Text` (I16). This is the bug
-//    Relay still has open.
+//    as ordinary text edits, so a peer that rewrote as well would insert the same
+//    logical edit a second time into one shared `Y.Text`. This is the bug Relay
+//    still has open.
 //
-// The needles are ASSEMBLED FROM FRAGMENTS and never spelled out in prose here
-// either. A guard that spelled them would itself contain the strings it exists to
-// forbid, and the next person to widen the scan to include test files would find
-// the guard reporting itself. Test files are excluded from the scan for the same
-// reason and because they are not shipped.
+// The needles are assembled from fragments, so this file does not contain the
+// strings it forbids and would not report itself if the scan were widened to test
+// files. Test files are excluded from the scan anyway, because they are not
+// shipped.
 //
-// A LITERAL NEEDLE IS NOT ENOUGH, which is why the second half of this file
-// exists. `vault.delete(` misses `self.v.delete(f)` — the same call through an
-// alias — and it never looked at `DataAdapter` at all, though `ObsidianStatePort`
-// holds one and the adapter's own removal calls are every bit as unrecoverable as
-// the vault's. So removal is guarded twice over:
+// A literal needle is not enough: it misses the same call through an alias (the
+// vault held as `self.v`), and it does not cover `DataAdapter`, though
+// `ObsidianStatePort` holds one and the adapter's own removal calls are as
+// unrecoverable as the vault's. So removal is guarded twice over:
 //
-//  * NO destructive call may be written on a receiver that looks like a vault or
+//  * no destructive call may be written on a receiver that looks like a vault or
 //    an adapter, whatever it is named along the way;
-//  * EVERY destructive call in shipped source must name a receiver on the
-//    allowlist below, which holds nothing but in-memory bookkeeping — Maps, Sets
+//  * every destructive call in shipped source must name a receiver on the
+//    allowlist below, which holds nothing but in-memory bookkeeping: Maps, Sets
 //    and the `DiskIndex` mirror. Default-deny is the point: a new one has to be
-//    justified here, in a file whose whole subject is why these calls are
-//    dangerous, rather than merely not resembling anything anybody thought to ban.
+//    justified here, rather than merely not resembling anything anybody thought
+//    to ban.
 //
-// The two are backed by a third test that refuses a call this guard cannot
-// attribute to a receiver at all, so "write it across two lines" is not a way
-// through.
+// A third test refuses a call this guard cannot attribute to a receiver at all,
+// so writing it across two lines is not a way through.
 //
-// One deliberate asymmetry: the CALL is banned everywhere, while the NAME is
-// allowed in exactly one file — `VaultPort.ts`, whose contract is where the rule
+// One deliberate asymmetry: the call is banned everywhere, while the name is
+// allowed in exactly one file, `VaultPort.ts`, whose contract is where the rule
 // is written down. A guard that forbade the word outright would forbid
-// documenting the rule, which is how a ban stops being understood and starts
-// being worked around.
+// documenting the rule.
 //
-// The last test here is the other half of the same rule: `obsidian` may only be
-// imported by the plugin entry point, the UI, and the three adapters. Everything
-// else stays headless, which is what makes Group A and Group B testable at all.
+// The headlessness tests hold a related line: `obsidian` may only be imported by
+// the plugin entry point, the UI, and the three adapters. Everything else stays
+// headless, which is what lets the engine's tests run under plain `node --test`.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,7 +112,7 @@ function importSpecifiers(source: string): string[] {
 
 const SOURCES = shippedSources();
 
-// ---------------------------------------------------------------- I1
+// ---------------------------------------------------------------- irreversible removal
 
 test('the hard vault delete appears nowhere in shipped source (I1)', () => {
   const needle = `vault.${'delete'}(`;
@@ -130,8 +126,8 @@ test('the hard vault delete appears nowhere in shipped source (I1)', () => {
 });
 
 test('the system-trash flag is never passed to the trash call (I1)', () => {
-  // The literal spelled out by the spec, plus a pattern that also catches it
-  // written with any other receiver or argument name.
+  // The literal form, plus a pattern that also catches it written with any other
+  // receiver or argument name.
   const literal = `${'trash'}(file, ${'true'})`;
   const pattern = new RegExp(
     `\\.${'trash'}\\s*\\(\\s*[^,()]+,\\s*${'true'}\\s*\\)`,
@@ -189,29 +185,26 @@ test('removal is spelled trashLocal, and the adapter provides it', () => {
 });
 
 test('the adapter-level binary write and removal appear nowhere in shipped source (I1)', () => {
-  // WIDENED IN P2-e. Binary writes exist now, so the adapter's own file calls are
-  // reachable in a way they were not while every write went through
-  // `vault.create`. Each is unrecoverable in the same way the vault's hard delete
-  // is:
+  // Binary writes make the adapter's own file calls reachable, and each is
+  // unrecoverable in the same way the vault's hard delete is:
   //
-  //  * the adapter's binary WRITE overwrites whatever is at the path, with no
+  //  * the adapter's binary write overwrites whatever is at the path, with no
   //    folded occupancy check and nothing retained. `VaultPort.createBinary`
-  //    refuses an occupied path for precisely that reason, and the replace
-  //    primitive stages the previous bytes out BEFORE the new ones exist (I1);
-  //  * the adapter's REMOVE deletes with nothing left behind — not even the
+  //    refuses an occupied path for that reason, and the replace primitive
+  //    stages the previous bytes out before the new ones exist;
+  //  * the adapter's remove deletes with nothing left behind, not even the
   //    vault-local `.trash` that Settings → Files → Deleted files restores from
   //    on every platform.
   //
   // The second is also caught by the receiver scan below, which bans these calls
   // on anything adapter-shaped. It is spelled out here as well because a literal
-  // needle and a receiver rule fail in different directions, and this pair is now
-  // one refactor away from being written by accident.
+  // needle and a receiver rule fail in different directions, and this pair is one
+  // refactor away from being written by accident.
   //
-  // ONE EXEMPTION, and it is about WHAT is written rather than how: the state
-  // port writes the plugin's OWN two files, inside the plugin's own data
-  // directory, and an atomic overwrite is precisely what they need (§2.5, §2.6).
-  // Nothing it can address is the user's content — which the assertions below
-  // check rather than assume.
+  // One exemption, about what is written rather than how: the state port writes
+  // the plugin's own two files, inside the plugin's own data directory, and an
+  // atomic overwrite is what they need. Nothing it can address is the user's
+  // content, which the assertions below check rather than assume.
   const banned = [`adapter.${'writeBinary'}(`, `adapter.${'remove'}(`];
   const ownFilesOnly = 'src/sync/ObsidianStatePort.ts';
   for (const file of SOURCES) {
@@ -241,16 +234,16 @@ test('the adapter-level binary write and removal appear nowhere in shipped sourc
 });
 
 test('the adapter-level system trash appears in NO shipped file (I1)', () => {
-  // Same ban as above, no longer limited to the one file that happens to hold a
-  // `Vault`: `ObsidianStatePort` holds a `DataAdapter`, and the plugin entry point
-  // can reach both.
+  // Same ban as above, over every file rather than the one that holds a `Vault`:
+  // `ObsidianStatePort` holds a `DataAdapter`, and the plugin entry point can
+  // reach both.
   const needle = `${'trashSystem'}(`;
   for (const file of SOURCES) {
     assert.equal(read(file).includes(needle), false, `${relative(file)} must not call ${needle}`);
   }
 });
 
-// ---------------------------------------------------------------- I1, widened
+// ---------------------------------------------------------------- removal, by receiver
 
 /**
  * A destructive call written as `<receiver>.<op>(`, with the receiver captured as
@@ -304,15 +297,14 @@ const IN_MEMORY: Record<string, string[]> = {
   // transport is swapped for the legacy one; `connectedHandlers` is the plugin's
   // reconnect subscription, which follows that swap.
   'src/sync/LegacyTreeTransport.ts': ['this.connectedHandlers', 'this.swapWaiters'],
-  // P3 slice 2, and none of these can name a file. `this.rooms` is the link's
-  // room -> handler Map; the two handler Sets are observers.
+  // None of these can name a file. `this.rooms` is the link's room -> handler
+  // Map; the handler Sets are observers.
   'src/sync/MuxLink.ts': [
     'this.rooms', 'this.statusHandlers', 'this.unsupportedHandlers',
-    // The observer set for "this route has produced nothing, again". A Set of
-    // callbacks, like the two beside it.
+    // The observer set for "this route has produced nothing, again".
     'this.unreachableHandlers',
-    // And the one-shot observer set for "this route delivered a frame", cleared
-    // when it fires. Also callbacks; also nothing that can name a file.
+    // The one-shot observer set for "this route delivered a frame", cleared when
+    // it fires.
     'this.servedHandlers',
     // Rooms refused on this socket, room -> frame size for the bar, and their observers.
     'this.refused', 'this.tooLarge', 'this.tooLargeHandlers',
@@ -323,14 +315,14 @@ const IN_MEMORY: Record<string, string[]> = {
     'ackStatus', 'this.statusHandlers', 'this.syncHandlers',
     'this.closeListeners', 'this.messageListeners',
   ],
-  // P3 slice 3. `this.entries` is the registry's room -> entry Map and
-  // `this.live` is one port's handle -> lease Map; `this.syncHandlers` is a room
-  // entry's observer Set, cleared on teardown. None of the three can name a file.
+  // `this.entries` is the registry's room -> entry Map and `this.live` is one
+  // port's handle -> lease Map; `this.syncHandlers` is a room entry's observer
+  // Set, cleared on teardown. None of the three can name a file.
   'src/sync/RoomRegistry.ts': ['this.entries', 'this.live', 'this.syncHandlers'],
-  // P3 slice 4. `this.rooms` is the roster's room -> LiveRoom Map, and the delete
-  // is a room whose last borrower let go: the LiveRoom that comes off it gives its
-  // subscription back on the way out. A room NAME is `n_<nodeId>` and names no
-  // file — the tree is what maps a node to a path, and this file cannot see it.
+  // `this.rooms` is the roster's room -> LiveRoom Map, and the delete is a room
+  // whose last borrower let go: the LiveRoom that comes off it gives its
+  // subscription back on the way out. A room name is `n_<nodeId>` and names no
+  // file: the tree is what maps a node to a path, and this file cannot see it.
   'src/sync/RoomRoster.ts': ['this.rooms'],
   'src/sync/ProviderAck.ts': ['this.listeners'],
   // `parkedStat` is an in-memory Map of what a parked entry's file looked like,
@@ -345,20 +337,19 @@ const IN_MEMORY: Record<string, string[]> = {
   ],
   'src/sync/Tickets.ts': ['this.store'],
   'src/sync/VaultWatcher.ts': ['this.decisionPending'],
-  // `text` is the content `Y.Text` — a CRDT in memory, not a file. The one
+  // `text` is the content `Y.Text`, a CRDT in memory, not a file. The one
   // `text.delete` is the line-ending repair, which removes a `\r` from the
   // shared document; no disk write can follow from it that Obsidian's own save
   // of the buffer would not have made anyway.
   'src/sync/WorkspaceSession.ts': ['this.waiters', 'text'],
-  // `bound.text` is the bound content `Y.Text` — a CRDT in memory. The delete is
+  // `bound.text` is the bound content `Y.Text`, a CRDT in memory. The delete is
   // the fake's editor -> `Y.Text` direction: a `cut` in a bound leaf, which
   // `YSyncPluginValue.update` performs on exactly the same object in production.
-  // `cutRooms` and `heldRooms` are `FakeMux`'s per-room partition sets — the one
-  // capability the P3 spec demands of this fake by name (§7).
+  // `cutRooms` and `heldRooms` are `FakeMux`'s per-room partition sets.
   // `updateHandlers` and `rooms` are `FakeMuxSocket`'s room -> `Y.Doc` listener map
   // and its set of live rooms, and a delete from either is one virtual connection
-  // ending — which is what the mux's LEAVE has to be able to express in a fake if
-  // "the fan-out stopped" is to be a thing a test can see rather than assume.
+  // ending, which is how the fake expresses the mux's leave so a test can see the
+  // fan-out stop.
   'src/sync/fakes.ts': [
     'this.open', 'this.entries', 'this.byFold', 'this.liveHandles', 'this.objects', 'bound.text',
     'this.cutRooms', 'this.heldRooms', 'this.updateHandlers', 'this.rooms',
@@ -431,7 +422,7 @@ test('the allowlist itself names only files the scan actually reads', () => {
   }
 });
 
-// ---------------------------------------------------------------- I16
+// ---------------------------------------------------------------- the backlink-rewriting rename
 
 test('the backlink-rewriting rename is never CALLED in shipped source (I16)', () => {
   const call = `.${'renameFile'}(`;
@@ -446,7 +437,7 @@ test('the backlink-rewriting rename is never CALLED in shipped source (I16)', ()
 
 test('the backlink-rewriting rename is NAMED only where it is forbidden', () => {
   // `VaultPort.ts` is the contract that bans it, so it is the one place the name
-  // may appear — in prose, explaining why. Anywhere else, a mention is either a
+  // may appear, in prose explaining why. Anywhere else, a mention is either a
   // call or a step towards one.
   const needle = `${'fileManager'}.${'renameFile'}`;
   const documented = 'src/sync/VaultPort.ts';
@@ -490,17 +481,17 @@ test('only the entry point, the UI and the three adapters import obsidian', () =
 });
 
 test('nothing outside the UI imports the UI — the other direction of the same rule', () => {
-  // ⚠ The hole the test above leaves open. That guard asks "does THIS file import
-  // `obsidian`?" and exempts all of `src/ui/`, so it is satisfied by an engine
-  // module that imports `obsidian` at one remove: the day a helper moves into
+  // The hole the test above leaves open: it asks whether this file imports
+  // `obsidian` and exempts all of `src/ui/`, so it is satisfied by an engine
+  // module that imports `obsidian` at one remove. The day a helper moves into
   // `src/ui/` and the reconciler imports it, the reconciler pulls `obsidian` into
-  // the module graph and BOTH guards still pass.
+  // the module graph and both guards still pass.
   //
-  // What breaks then is not subtle but it is badly attributed. Group A and Group B
-  // run under plain `node --test` with no Obsidian in the process, so the failure
-  // arrives as a module-load crash in whichever suite happens to import the engine
-  // first — a stack trace pointing at a file nobody touched. The dependency only
-  // ever goes one way: the UI may import the engine, and `main.ts` wires the two.
+  // The failure is then badly attributed. The engine's tests run under plain
+  // `node --test` with no Obsidian in the process, so it arrives as a module-load
+  // crash in whichever suite happens to import the engine first, with a stack
+  // trace pointing at a file nobody touched. The dependency only goes one way: the
+  // UI may import the engine, and `main.ts` wires the two.
   const allowed = (rel: string): boolean => rel === 'main.ts' || rel.startsWith('src/ui/');
   let crossings = 0;
 
@@ -543,32 +534,23 @@ test('the scan actually reaches the modules it is guarding', () => {
   assert.ok(SOURCES.length >= 20, `expected the whole plugin, scanned ${SOURCES.length} files`);
 });
 
-// ---------------------------------------------------------------- the cold tier (P3 slice 4)
+// ---------------------------------------------------------------- the cold tier
 
 /**
- * The files that hold a room this client has NOT hydrated, and what none of them
- * may reach.
+ * The files that hold a room this client has not hydrated, and what none of them
+ * may reach. Two rules stand behind the list.
  *
- * Two invariants stand behind the list and neither of them is about tidiness.
- *
- * I27 — exactly one announcer per shared `Awareness` — is the one slice 4 puts
- * most at risk, because subscribe-all multiplies the holders of every room. A cold
- * room carries NO `Awareness` at all, and the cheapest way to keep that true is
- * that these files cannot NAME the protocol: `setLocalStateField` succeeds
+ * Exactly one announcer per shared `Awareness`. Subscribing to every room
+ * multiplies the holders of each one, which puts this rule most at risk. A cold
+ * room carries no `Awareness` at all, and the cheapest way to keep that true is
+ * that these files cannot name the protocol: `setLocalStateField` succeeds
  * silently against a null state, so a second announcer is a defect with no error,
- * no wire traffic and every local assertion still passing. That is exactly how it
- * shipped once.
+ * no wire traffic and every local assertion still passing.
  *
- * "Zero disk writes" is the other. Anything parked in `state.data` reaches
- * `flushIfChanged` on the next pass, so a diagnostic that helpfully recorded
- * something would turn a read-only slice into a writing one. These files cannot
- * see `DeviceState` and cannot see a port, so there is nothing for them to write
- * through.
- *
- * ⚠ TWO OF THE THREE ARE NOT WRITTEN YET. The rule is stated over the whole set
- * now, so it is in place before the code it constrains rather than after, and the
- * count assertion below is what stops it becoming vacuous if a file is renamed out
- * from under it.
+ * Zero disk writes. Anything parked in `state.data` reaches `flushIfChanged` on
+ * the next pass, so a diagnostic that helpfully recorded something would turn the
+ * read-only cold tier into a writing one. These files cannot see `DeviceState` and
+ * cannot see a port, so there is nothing for them to write through.
  */
 const COLD_TIER = [
   'src/sync/RoomLedger.ts',

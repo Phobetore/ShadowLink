@@ -1,50 +1,33 @@
 // src/sync/wiring.test.ts
 // The handful of things `main.ts` must get right that a type cannot express.
 //
-// This file used to be three times as long, because every platform number the
-// engine reads was an OPTIONAL constructor argument standing in front of a
-// `?? DESKTOP_CONSTANT` fallback. Forgetting one was then invisible in exactly
-// the way that matters: production quietly took the desktop value, every test
-// stayed green, and a phone got a 100 MB memory cap it cannot honour. The only
-// guard available was to read `main.ts` as text and check the argument was
-// spelled somewhere inside each `new X({ … })`.
+// What the compiler already holds is not tested here. `memoryCapBytes`,
+// `rehashBudgetBytes`, `autofetchMaxBytes` and `sessionBudgetBytes` are required
+// on every deps interface that declares them, with no fallback, so omitting one is
+// a compile error. `Deletions` reaches the blob store through the required
+// `DeletionContext.blobs`, which the reconciler fills from its own required
+// `blobs`; `PublishQueue` and `Reconciler` declare `blobs` required outright. And
+// no deps interface declares a server ceiling under a name like `maxFileBytes`: an
+// unknown property on a fresh object literal is an excess-property error, which
+// TypeScript still reports when the literal also contains a spread.
 //
-// `memoryCapBytes`, `rehashBudgetBytes`, `autofetchMaxBytes` and
-// `sessionBudgetBytes` are now REQUIRED on every deps interface that declares
-// them, with no fallback behind them, so omitting one is a compile error. Every
-// assertion that only checked an argument was PRESENT is therefore gone, and so
-// are two others:
-//
-//  * `Deletions` being handed `blobs`. Its headline claim — that a deletion pass
-//    without the store rescues every attachment for ever — was simply untrue:
-//    `isProvenBlob` reads `ctx.blobs ?? deps.blobs`, `DeletionContext.blobs` is
-//    required, and the reconciler fills it from its own required `blobs`. The
-//    compiler already guaranteed it. `PublishQueue` and `Reconciler` declare
-//    `blobs` required outright.
-//  * the ban on handing a collaborator a server ceiling under a name like
-//    `maxFileBytes`. None of these deps interfaces declares such a property, and
-//    an unknown property on a fresh object literal is an excess-property error —
-//    which TypeScript still reports when the literal also contains a spread.
-//
-// What survives is the part types cannot reach, and it is all about VALUES,
-// CALLS and REGISTRATIONS rather than about arguments existing:
+// What is tested is what types cannot reach, values, calls and registrations:
 //
 //  * `memoryCapBytes: () => (await blobs.limits()).maxFileBytes` type-checks
-//    perfectly and is the §7.4 bug wearing a new hat — the memory cap is a fact
-//    about the DEVICE and must not move when the network does.
+//    perfectly and is wrong: the memory cap is a fact about the device and must
+//    not move when the network does.
 //  * a platform helper that stopped branching on `Platform.isMobile` hands a
 //    phone the desktop ceiling, and is still a `() => number`.
 //  * a command that is never registered is a feature nobody can find.
-//  * an ORDER inside one method: approve, persist, then run a pass.
-//  * a method that must be REACHED from `start()`; defining it is not calling it.
+//  * an order inside one method: approve, persist, then run a pass.
+//  * a method that must be reached from `start()`; defining it is not calling it.
 //
 // All of those read `main.ts` as text, so the reader is the first thing in this
-// file and the most carefully tested thing in it. The one it replaces counted
-// braces with no idea what a string was, and a stray `}` in a string ended a
-// block early while a stray `{` ran it PAST its own end into the next block —
-// where, since every constructor passes the same argument names, a deleted
-// argument would still have asserted green. A guard that fails closed is noisy.
-// A guard that fails open is worse than no guard at all.
+// file and the most carefully tested thing in it. A brace counter with no idea
+// what a string is ends a block early at a stray `}` and runs it past its own end
+// at a stray `{`, into the next block, where, since every constructor passes the
+// same argument names, a deleted argument would still assert green. A guard that
+// fails closed is noisy. A guard that fails open is worse than no guard at all.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,18 +44,18 @@ const MAIN = readFileSync(fileURLToPath(new URL('../../main.ts', import.meta.url
 
 interface Views {
   /**
-   * Comments blanked, string and template CONTENTS intact.
+   * Comments blanked, string and template contents intact.
    *
    * Searched by every assertion that looks for a literal, so a sentence in a
-   * comment can never be what satisfies it — the prose in this file mentions
-   * most of the identifiers it guards.
+   * comment can never be what satisfies it: the prose in this file mentions most
+   * of the identifiers it guards.
    */
   code: string;
   /**
-   * Comments blanked AND the contents of strings, template text and regexes
+   * Comments blanked and the contents of strings, template text and regexes
    * blanked with them, so brace balancing sees nothing but code.
    *
-   * A template SUBSTITUTION is code and stays code, braces and all.
+   * A template substitution is code and stays code, braces and all.
    */
   skeleton: string;
 }
@@ -184,7 +167,7 @@ function readable(src: string): Views {
  * The block `anchor` opens — from the anchor to the `}` that closes its first
  * `{` — with the source's own strings and comments still in it.
  *
- * The anchor is required to be UNIQUE, because `indexOf` silently preferring the
+ * The anchor is required to be unique, because `indexOf` silently preferring the
  * first of two matches is how a guard ends up asserting about the wrong method:
  * `downloadAttachments` is declared twice in `main.ts`, once on the runtime and
  * once on the plugin that forwards to it.
@@ -194,13 +177,11 @@ function blockOf(src: string, anchor: string, missing: string): string {
   const start = code.indexOf(anchor);
   assert.notEqual(start, -1, missing);
   assert.equal(code.indexOf(anchor, start + 1), -1, `"${anchor.trim()}" is not unique in main.ts`);
-  // THE FAIL-OPEN SHAPE, REFUSED RATHER THAN TRUSTED. A `{` inside the anchor —
-  // an object-literal return type, a destructured parameter — means the first
-  // brace after `start` belongs to that and its match ends the "block" before
-  // the body has begun, so every assertion about the body passes by looking at
-  // nothing. `bodyOf` is the reader for those. Fixing the one anchor somebody
-  // noticed left the SHAPE accepted, and a guard that fails open is worse than
-  // no guard at all.
+  // The fail-open shape, refused rather than trusted. A `{` inside the anchor (an
+  // object-literal return type, a destructured parameter) means the first brace
+  // after `start` belongs to that and its match ends the "block" before the body
+  // has begun, so every assertion about the body passes by looking at nothing.
+  // `bodyOf` is the reader for those.
   const inner = anchor.indexOf('{');
   assert.ok(
     inner === -1 || inner === anchor.length - 1,
@@ -231,14 +212,13 @@ function fixtureBlock(src: string, anchor: string): string {
 }
 
 /**
- * The block whose opening brace is the LAST character of `anchor`.
+ * The block whose opening brace is the last character of `anchor`.
  *
  * `blockOf` starts at the first `{` after the anchor, which is right whenever
- * that brace opens the body — and wrong for a signature whose RETURN TYPE is an
- * object literal, because there the first brace belongs to the type and its
- * match ends the "block" before the method has begun. A guard reading an empty
- * body would then assert green about a method it never looked at, which is
- * exactly the failure this file's reader exists to rule out.
+ * that brace opens the body, and wrong for a signature whose return type is an
+ * object literal: there the first brace belongs to the type and its match ends
+ * the "block" before the method has begun, and a guard reading that empty body
+ * would assert green about a method it never looked at.
  */
 function bodyOf(src: string, anchor: string, missing: string): string {
   const { code, skeleton } = readable(src);
@@ -266,7 +246,7 @@ function body(anchor: string, missing: string): string {
 // ============================================================ the reader's own tests
 
 // Every assertion below rests on this, so it is checked against a source built
-// to break the previous reader in both directions at once.
+// to break a string-blind brace counter in both directions at once.
 const FIXTURE = `
 function withBraces() {
   const closing = '}';                    // a brace that ended the block early
@@ -298,16 +278,14 @@ test('the source reader is not fooled by a brace in a string, a comment or a reg
 
 test('a signature whose return type carries braces is read to the end of its BODY', () => {
   // `blockOf` starts at the first `{` after the anchor. For `status(): { text:
-  // string; tooltip: string } {` that brace is the TYPE's, and its match ends
-  // the "block" before the method has begun — so every assertion about the body
-  // would pass by looking at nothing at all. That is the fail-open shape this
-  // whole reader exists to rule out.
+  // string; tooltip: string } {` that brace is the type's, and its match ends
+  // the "block" before the method has begun, so every assertion about the body
+  // would pass by looking at nothing at all.
   const src = '\nfunction shaped(): { a: string; b: string } {\n  return { a: BODY, b: \'x\' };\n}\n';
   const anchor = '\nfunction shaped(): { a: string; b: string } {';
 
-  // And the SHAPE is refused, not merely handled where somebody remembered to.
-  // Fixing the one anchor that had it left every future one free to reintroduce
-  // it silently, which is the same fail-open one layer up.
+  // And the shape is refused, not merely handled where somebody remembered to,
+  // so a future anchor cannot reintroduce it silently.
   assert.throws(
     () => fixtureBlock(src, anchor),
     /use bodyOf, not blockOf/,
@@ -343,18 +321,18 @@ test('a comment can never be what satisfies a search', () => {
   assert.ok(code.includes('kept'), 'but string contents are not');
 });
 
-// ============================================================ §7.4 / §7.2: the values
+// ============================================================ the values
 
-// The four numbers are required arguments now, so this is no longer about
-// whether they are passed. It is about WHAT is passed: `main.ts` is the only file
-// that holds both the platform test and the ports, so it is the only place the
-// device's memory cap and the SERVER's per-file ceiling could be joined. Four of
-// the five collaborators must never see a server limit at all — a reconciler, a
-// deletion pass, a watcher or a bootstrap classifier that knew `MAX_FILE_SIZE_MB`
-// would refuse to hash, bind, prove, resurrect or download bytes the store serves
-// happily, since `GET /blob/<ws>/<sha>` enforces no size limit and only the PATCH
-// ingress does. `PublishQueue` is the exception on purpose, and it reaches the
-// server ceiling through `blobs.limits()` rather than through this argument.
+// The four numbers are required arguments, so what is checked is the value
+// passed. `main.ts` is the only file that holds both the platform test and the
+// ports, so it is the only place the device's memory cap and the server's
+// per-file ceiling could be joined. Four of the five collaborators must never see
+// a server limit at all: a reconciler, a deletion pass, a watcher or a bootstrap
+// classifier that knew `MAX_FILE_SIZE_MB` would refuse to hash, bind, prove,
+// resurrect or download bytes the store serves happily, since
+// `GET /blob/<ws>/<sha>` enforces no size limit and only the PATCH ingress does.
+// `PublishQueue` is the exception on purpose, and it reaches the server ceiling
+// through `blobs.limits()` rather than through this argument.
 const PLATFORM_ARGUMENTS: ReadonlyArray<readonly [string, string]> = [
   ['memoryCapBytes', 'blobMemoryCap'],
   ['rehashBudgetBytes', 'blobRehashBudget'],
@@ -377,9 +355,9 @@ test('every platform number main.ts passes is the platform helper itself (§7.4)
   }
 });
 
-// §7.4, the other half. The helpers are where the platform test lives, and one
-// that stopped branching is still a `() => number` — so the compiler is content
-// and a phone gets the desktop ceiling.
+// The other half: the helpers are where the platform test lives, and one that
+// stopped branching is still a `() => number`, so the compiler is content and a
+// phone gets the desktop ceiling.
 test('every platform number is chosen by a mobile test, in main.ts (§7.4)', () => {
   for (const [, helper] of PLATFORM_ARGUMENTS) {
     assert.ok(
@@ -391,11 +369,11 @@ test('every platform number is chosen by a mobile test, in main.ts (§7.4)', () 
   }
 });
 
-// §7.5. The one argument in this family the compiler still cannot reach:
-// `sessionSpentBytes` is optional and defaults to zero, which is RIGHT on a first
-// join and wrong the moment the classifier is asked a second time in one session.
-// Its value is the other module's own tally or the two disagree about a pass that
-// has already spent part of the budget.
+// The one argument in this family the compiler cannot reach: `sessionSpentBytes`
+// is optional and defaults to zero, which is right on a first join and wrong the
+// moment the classifier is asked a second time in one session. Its value is the
+// other module's own tally, or the two disagree about a pass that has already
+// spent part of the budget.
 test("the first-sync classifier reads the reconciler's own spend (§7.5)", () => {
   assert.ok(
     CODE.includes('sessionSpentBytes: () => this.reconciler.fetchedThisSession'),
@@ -404,7 +382,7 @@ test("the first-sync classifier reads the reconciler's own spend (§7.5)", () =>
   );
 });
 
-// ============================================================ §7.3: reachability
+// ============================================================ reachability
 
 // Three commands and a markdown post-processor, all of them reachable only
 // through Obsidian's own registries. A command that is never registered is a
@@ -426,10 +404,10 @@ test('the three download commands and the embed post-processor are registered (�
   );
 });
 
-// ============================================================ §4: the lever
+// ============================================================ the lever
 
-// The compatibility connection is the ONE remedy for a route that accepts the
-// multiplexed upgrade and carries nothing on it — a state the client can measure
+// The compatibility connection is the one remedy for a route that accepts the
+// multiplexed upgrade and carries nothing on it, a state the client can measure
 // and must not diagnose. A lever nobody can find is the same as no lever, and the
 // status bar's own sentence sends the user looking for it, so both doors have to
 // exist and both have to be reachable with no runtime at all.
@@ -447,10 +425,9 @@ test('the compatibility connection has a command as well as a setting (§4)', ()
   );
 });
 
-// ⚠ THE MUX IS NOT DIALLED AT ALL when the user has said their deployment does
-// not carry it. Constructing the bridge and letting it measure would put the
-// client back in the business of second-guessing a decision the person who owns
-// the deployment has already made.
+// The mux is not dialled at all when the user has said their deployment does not
+// carry it. Constructing the bridge and letting it measure would second-guess a
+// decision the person who owns the deployment has already made.
 test('the compatibility setting picks the transport, ahead of any measurement (§4)', () => {
   const ctor = block(
     '\n  constructor(private readonly plugin: ShadowLinkPlugin, deviceId: string) {',
@@ -480,13 +457,11 @@ test('the compatibility setting picks the transport, ahead of any measurement (�
   );
 });
 
-// ⚠ THE STATE THE LEVER ANSWERS IS COMPUTED FROM CURRENT FACTS, NEVER READ BACK
-// FROM A RECORD. `this.mux.routeUnserved` used to be asked here — a conclusion the
-// bridge had written onto the link earlier, which five rounds tried and failed to
-// give a complete set of retractions, because every one of them needed the link to
-// still be talking and a path that goes dark says nothing. Measured on the previous
-// branch: earned at 45,170 ms, path black-holed and RST at 45,188 ms, still on the
-// bar at 105,236 ms with `dialsRefused` 0.
+// The state the lever answers is computed from current facts, never read back
+// from a record. A conclusion written onto the link earlier needs a retraction for
+// every way it can become false, every retraction needs the link to still be
+// talking, and a path that goes dark says nothing, so the conclusion stays on the
+// bar after its evidence is gone.
 test('the status bar computes the route\'s sentence from live facts (§4)', () => {
   const status = body(
     '\n  status(): { text: string; tooltip: string } {',
@@ -516,14 +491,13 @@ test('the status bar computes the route\'s sentence from live facts (§4)', () =
   );
 });
 
-// ⚠ AND WHAT IT SAYS ABOUT THE LEVER MUST BE ABOUT THE TRANSPORT, NOT THE SETTING.
+// And what it says about the lever must be about the transport, not the setting.
 // The transport is chosen once, in the runtime constructor, so the setting is an
-// intention from the moment it is touched until the plugin reloads — which is
-// exactly the window in which somebody throws it. Measured against a real deaf
-// proxy: thrown ON at 40,146 ms with no reload, the tooltip told the user both to
-// turn the setting on and that it was already in force while `MuxLink` was still
-// the transport; turned OFF at 20,138 ms, the only sentence disclosing that
-// unopened notes were going stale vanished while the mux had opened zero sockets.
+// intention from the moment it is touched until the plugin reloads, which is
+// exactly the window in which somebody throws it. A bar reading the setting would
+// say the compatibility connection is in force while `MuxLink` is still the
+// transport, or drop the sentence disclosing that unopened notes are going stale
+// while the mux has opened no socket.
 test('the bar is told which connection was BUILT, not only which one is set (§4)', () => {
   const status = body(
     '\n  status(): { text: string; tooltip: string } {',
@@ -553,10 +527,9 @@ test('the bar is told which connection was BUILT, not only which one is set (§4
   );
 });
 
-// §7.3. Every one of those four paths must go through the SAME mechanism —
-// approve, persist, then run a pass — because the pass owns every rule about what
-// may be written where. A command that fetched bytes itself would be a second
-// writer with none of them.
+// Every download path must go through the same mechanism (approve, persist, then
+// run a pass), because the pass owns every rule about what may be written where.
+// A command that fetched bytes itself would be a second writer with none of them.
 test('downloading an attachment approves it, persists that, and then runs a pass (§7.3)', () => {
   const body = block(
     '\n  async downloadAttachments(ids: readonly string[]): Promise<void> {',
@@ -579,12 +552,12 @@ test('downloading an attachment approves it, persists that, and then runs a pass
   );
 });
 
-// §7.5. The check is one line and the string is one paragraph, and without both
-// this feature does not work on a default Obsidian install: the vault-global
-// "Default location for new attachments" points at the vault root, so the first
-// image dragged into a shared note lands outside the share and every peer sees a
-// broken embed. Nothing in the sync engine can fix that — the file genuinely is
-// not in the shared folder — so being told is the entire remedy.
+// Without this check and its warning, shared attachments do not work on a default
+// Obsidian install: the vault-global "Default location for new attachments"
+// points at the vault root, so the first image dragged into a shared note lands
+// outside the share and every peer sees a broken embed. Nothing in the sync
+// engine can fix that (the file genuinely is not in the shared folder), so being
+// told is the entire remedy.
 test('the attachment-folder warning is actually reachable on start (§7.5)', () => {
   assert.ok(
     block('\n  async start(): Promise<void> {', 'main.ts no longer defines start()')
@@ -598,7 +571,7 @@ test('the attachment-folder warning is actually reachable on start (§7.5)', () 
   );
   assert.ok(warn.includes('attachmentsLandInsideShare('), 'it must run the location check');
   assert.ok(warn.includes('warnAttachmentFolder('), 'and show the warning when that fails');
-  // Dismissible, and the dismissal has to survive a restart — otherwise it is not
+  // Dismissible, and the dismissal has to survive a restart; otherwise it is not
   // a dismissal, it is a delay.
   assert.ok(
     warn.includes('attachmentFolderWarningDismissed = true') && warn.includes('saveSettings()'),
@@ -606,17 +579,17 @@ test('the attachment-folder warning is actually reachable on start (§7.5)', () 
   );
 });
 
-// §6.2. THE ONLY PERIODIC DRAIN IN THE PLUGIN, and it has to ask two questions.
+// The only periodic drain in the plugin, and it has to ask two questions.
 //
-// `VaultWatcher.onModify` returns early for a note by design (I7), so nothing
-// but this interval ever re-offers one. `pendingCount()` deliberately EXCLUDES
-// the entries the queue parked — an empty note, a `.md` file that is not text —
-// because no upload is owed for them and no waiting changes that; the last round
-// narrowed that number without widening this interval, and an empty note that
-// can never publish again is not a status-bar bug.
+// `VaultWatcher.onModify` returns early for a note by design (a note's content is
+// the CRDT's, not the file's), so nothing but this interval ever re-offers one.
+// `pendingCount()` deliberately excludes the entries the queue parked (an empty
+// note, a `.md` file that is not text), because no upload is owed for them and no
+// waiting changes that. If this interval asked only that count, a parked note
+// could never publish again.
 //
 // Both halves are pinned here because this is a two-line method somebody will
-// try to simplify back into one.
+// try to simplify into one.
 test('the retry interval asks about parked entries as well as pending ones (§6.2)', () => {
   const timer = block(
     '\n    this.retryTimer = setInterval(',
@@ -644,7 +617,7 @@ test('the retry interval asks about parked entries as well as pending ones (§6.
 
 test('the status bar reads the count that excludes parked entries (§6.2)', () => {
   // `body`, not `block`: this signature's return type is an object literal, so
-  // the first brace after the anchor is the TYPE's and its match would end the
+  // the first brace after the anchor is the type's and its match would end the
   // block before the method started.
   const status = body(
     '\n  status(): { text: string; tooltip: string } {',
@@ -659,12 +632,12 @@ test('the status bar reads the count that excludes parked entries (§6.2)', () =
     'and a parked entry still reaches the tooltip: a bare "synced" beside a note that '
     + 'is not being shared is false in the direction that stops the user looking',
   );
-  // THE WORDING IS NOT HERE ANY MORE, and this half is what makes the assertions
-  // above worth having. A text-reading guard can check that a method mentions a
-  // call; it cannot check a sentence, and these sentences — the plural forms,
-  // the branch between the two parked reasons — went unverified for as long as
-  // they lived in a file that imports `obsidian`. They are in
-  // `src/ui/format.ts` now, and `src/ui/format.test.ts` reads them for real.
+  // The wording must not be built here, and this half is what makes the
+  // assertions above worth having. A text-reading guard can check that a method
+  // mentions a call; it cannot check a sentence, and no suite can run a file that
+  // imports `obsidian`. The sentences (the plural forms, the branch between the
+  // two parked reasons) are in `src/ui/format.ts`, and `src/ui/format.test.ts`
+  // reads them for real.
   assert.ok(
     status.includes('statusLine({'),
     'main.ts must state the bar rather than compose it',
@@ -753,11 +726,10 @@ test('the publish queue reads whether the tree link is up from the link itself',
   assert.ok(queue.includes('online: () => this.treeLink.connected,'));
 });
 
-// §6.2's other handoff. `publishOne` defers on a node the session holds open,
-// and both ends of that deferral have to be told when it lifts: the session
-// publishes a note it holds (so the entry must be closed), and a note that
-// CLOSES stops being deferred (so a pass is owed now rather than up to 30
-// seconds from now).
+// `publishOne` defers on a node the session holds open, and both ends of that
+// deferral have to be told when it lifts: the session publishes a note it holds
+// (so the entry must be closed), and a note that closes stops being deferred (so
+// a pass is owed now rather than up to 30 seconds from now).
 test('both ends of the I7 publish deferral are wired to the session (§6.2)', () => {
   const session = block(
     '\n    this.session = new WorkspaceSession({',
@@ -773,14 +745,13 @@ test('both ends of the I7 publish deferral are wired to the session (§6.2)', ()
   );
 });
 
-// ⚠ P3 SLICE 3, AND THIS IS THE ONE THING IN THE WIRING THAT FAILS SILENTLY. From
-// this slice the vault's one link carries every live note's room as well as
-// `_tree`, and a link the server condemns makes `connect()` a permanent no-op for
-// ALL of them. The bridge moves the tree either way — that is slice 2's, and it
-// has its own structural cases — so a client on a pre-P3 server would look
-// perfectly healthy in the status bar, keep its whole structural sync, and never
-// publish another note. Nothing type-checks this: `onUnsupported` is optional, and
-// a registry with no switch is a registry that compiles.
+// The one thing in the wiring that fails silently. The vault's one link carries
+// every live note's room as well as `_tree`, and a link the server condemns makes
+// `connect()` a permanent no-op for all of them. The bridge moves the tree either
+// way, so a client on a server without the multiplexed route would look perfectly
+// healthy in the status bar, keep its whole structural sync, and never publish
+// another note. Nothing type-checks this: `onUnsupported` is optional, and a
+// registry with no switch is a registry that compiles.
 test('an unsupported link moves the note rooms too, not just the tree (P3 §4)', () => {
   const ctor = block(
     '\n  constructor(private readonly plugin: ShadowLinkPlugin, deviceId: string) {',
@@ -798,7 +769,7 @@ test('an unsupported link moves the note rooms too, not just the tree (P3 §4)',
     + 'route such a server has',
   );
 
-  // And the two halves must take the SAME answer from the lever, or the user
+  // And the two halves must take the same answer from the lever, or the user
   // turns the compatibility connection on and gets it for the tree alone.
   assert.ok(
     /this\.rooms = new RoomRegistry\(\s*this\.compatibilityChosen/.test(ctor),
@@ -807,8 +778,8 @@ test('an unsupported link moves the note rooms too, not just the tree (P3 §4)',
   );
 });
 
-// The registry is the ONE owner of a room's document, so the plugin must tear it
-// down. `RegistryDocPort.destroy()` only gives that port's own handles back — a
+// The registry is the one owner of a room's document, so the plugin must tear it
+// down. `RegistryDocPort.destroy()` only gives that port's own handles back; a
 // session still holding one would keep a socket subscription and a `Y.Doc` alive
 // past the runtime that built them.
 test('dispose tears the room registry down, and before the link (P3 §1.1)', () => {

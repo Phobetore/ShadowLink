@@ -1,28 +1,26 @@
 // src/sync/ProviderAck.test.ts
 //
-// The acknowledgement both flush paths now share, exercised without a network.
+// The acknowledgement both flush paths share, exercised without a network.
 //
 // The real round trip is covered against the real server in
-// `ObsidianDocPort.test.ts`; what cannot be provoked there on demand is what this
-// file is for — the three ways a flush can be handed a reply that is not an answer
-// to its own question:
+// `ObsidianDocPort.test.ts`; this file is for what cannot be provoked there on
+// demand — the three ways a flush can be handed a reply that is not an answer to
+// its own question:
 //
 //  * y-websocket's own connect-time SyncStep1 is answered within ~1 RTT of the
-//    socket opening. A flush entering that window must not accept THAT reply
+//    socket opening. A flush entering that window must not accept that reply
 //    (test 1);
 //  * a reply owed to an earlier, timed-out flush arrives late (test 5);
 //  * the socket is replaced mid-flush, and the new connection's frames say
 //    nothing about what the old one carried (test 2).
 //
 // Each of the three would report a publish as confirmed when it was not, and a
-// node whose `s` is set is never offered for publication again by anybody (I17).
+// node whose `s` is set is never offered for publication again by anybody.
 //
-// AND A FOURTH, WHICH IS WHAT THE SEED CASES AT THE BOTTOM ARE FOR. All three
-// above are about a reply this ack asked for. The fourth is a reply it never asked
-// for at all: another writer's SyncStep1 is on the same wire, and its answer is
-// counted against a target that was raised for a different question. That failure
-// was inexpressible until now, because `unanswered` is private and no case could
-// seed it — so `step2sToConfirm` below turns the seed into a NUMBER a test can
+// A fourth is what the seed cases at the bottom are for: a reply this ack never
+// asked for at all. Another writer's SyncStep1 is on the same wire, and its answer
+// is counted against a target raised for a different question. `unanswered` is
+// private, so `step2sToConfirm` below turns the seed into a number a test can
 // assert, and every seed case is written in it.
 
 import { test } from 'node:test';
@@ -46,7 +44,7 @@ function step2Frame(): Uint8Array {
   return encoding.toUint8Array(enc);
 }
 
-/** An UPDATE frame: traffic on the same socket that is not an acknowledgement. */
+/** An update frame: traffic on the same socket that is not an acknowledgement. */
 function updateFrame(): Uint8Array {
   const doc = new Y.Doc();
   doc.getText('content').insert(0, 'hello');
@@ -144,7 +142,7 @@ test('the reply to the provider’s own SyncStep1 does not confirm a flush', asy
   assert.equal(socket.step1Count, 1, 'the flush asked its own question');
 
   // y-websocket sent a SyncStep1 when this socket opened; this is the server
-  // answering THAT one, roughly one round trip into the connection.
+  // answering that one, roughly one round trip into the connection.
   socket.deliver(step2Frame());
   await tick();
   assert.equal(state.done, false, 'that reply belongs to the provider, not to the flush');
@@ -294,10 +292,10 @@ class RefusingSocket extends FakeSocket {
 }
 
 test('a question that could not be SENT is not counted as outstanding', async () => {
-  // ⚠ A real `WebSocket.send` returns nothing, but a link that shares a socket
-  // can refuse a frame it never wrote. Counting that refusal as a question raises
-  // every later flush's target by one, for ever — which is the same permanent
-  // stall as a lost answer, arrived at without the network being involved at all.
+  // A real `WebSocket.send` returns nothing, but a link that shares a socket can
+  // refuse a frame it never wrote. Counting that refusal as a question raises
+  // every later flush's target by one, for ever: the same permanent stall as a
+  // lost answer, without the network being involved at all.
   const socket = new RefusingSocket();
   const provider = new FakeProvider(socket);
   const doc = new Y.Doc();
@@ -321,11 +319,10 @@ test('a question that could not be SENT is not counted as outstanding', async ()
 });
 
 test('an answer delivered INSIDE send is still counted against its own question', async () => {
-  // ⚠ A trap this file fell into once and this test holds shut. A peer can reply
-  // synchronously — every in-memory relay does, and so does anything that loops
-  // the write straight back — so the question has to be counted BEFORE the write,
-  // not after it. Counted after, the synchronous reply decrements a zero and the
-  // question stays outstanding for ever: exactly the ratchet being fixed.
+  // A peer can reply synchronously — every in-memory relay does, and so does
+  // anything that loops the write straight back — so the question has to be
+  // counted before the write, not after it. Counted after, the synchronous reply
+  // decrements a zero and the question stays outstanding for ever.
   const socket = new (class extends FakeSocket {
     override send(data: Uint8Array): void {
       super.send(data);
@@ -352,9 +349,8 @@ test('an answer delivered INSIDE send is still counted against its own question'
 test('a flush that asked on a LIVE socket and got nothing reports a stall, once', async () => {
   // The count is positional, so a question whose frame is dropped after it leaves
   // this process can never be retired: `unanswered` stays up and every later
-  // flush asks for one more answer than the socket will ever produce. Measured
-  // over a per-room partition: six consecutive flushes on a healed, converged,
-  // connected room all returned false. The counters cannot be cleared in place —
+  // flush asks for one more answer than the socket will ever produce, even on a
+  // healed, converged, connected room. The counters cannot be cleared in place —
   // a late reply would then confirm a flush whose bytes the server never saw — so
   // the ack says so and the owner gets a new socket.
   const socket = new FakeSocket();
@@ -381,15 +377,12 @@ test('a flush that asked on a LIVE socket and got nothing reports a stall, once'
 });
 
 test('a stall the owner DECLINED does not consume the one report', async () => {
-  // ⚠ MEASURED, and it is what left the [false × N] ratchet half-fixed. The gate
-  // is one report per socket, and its argument — a server dropping frames for
-  // many rooms must not become a reconnect loop — is about reconnects that
-  // HAPPEN. `MuxRoom` declines for a room that was never synced; the report was
-  // burned anyway, so a room whose frames were lost before its first answer could
-  // never ask for the repair again. Driving the real link over a frame gate: cut
-  // before the handshake, healed, converged, connected, synced, a neighbour on
-  // the same socket flushing true — and twelve flushes returning false with zero
-  // recycles.
+  // The gate is one report per socket, and its argument — a server dropping
+  // frames for many rooms must not become a reconnect loop — is about reconnects
+  // that happen. `MuxRoom` declines for a room that was never synced; if the
+  // decline spent the report, a room whose frames were lost before its first
+  // answer could never ask for the repair again, and every flush on it would
+  // return false while a neighbour on the same socket flushes true.
   const socket = new FakeSocket();
   const provider = new FakeProvider(socket);
   const doc = new Y.Doc();
@@ -404,7 +397,7 @@ test('a stall the owner DECLINED does not consume the one report', async () => {
     assert.equal(await ack.flush(60), false);
     assert.equal(offers, 2, 'a declined report consumed the one the socket had');
 
-    // The owner can now act, on the SAME socket, and that is what spends it.
+    // The owner can now act, on the same socket, and that is what spends it.
     willAct = true;
     assert.equal(await ack.flush(60), false);
     assert.equal(offers, 3);
@@ -456,11 +449,11 @@ test('an owner that returns NOTHING is an owner that acted — the old two-arg s
 // ---------------------------------------------------------------- the seed
 
 /**
- * A provider that COUNTS — the shape a room riding somebody else's subscription
+ * A provider that counts — the shape a room riding somebody else's subscription
  * has, where the wire may already be carrying questions this ack never asked.
  *
- * `FakeProvider` above deliberately keeps declaring nothing, so every case written
- * against it goes on pinning the default.
+ * `FakeProvider` above deliberately declares nothing, so every case written
+ * against it pins the default.
  */
 class CountingProvider extends FakeProvider {
   /** What this carrier claims is on the wire, read afresh at every attach. */
@@ -476,7 +469,7 @@ class CountingProvider extends FakeProvider {
 }
 
 /**
- * How many SyncStep2 frames this ack needs before ONE flush confirms — which is
+ * How many SyncStep2 frames this ack needs before one flush confirms — which is
  * the seed plus one, and is the only way from outside to read a private counter.
  *
  * Returns -1 for a flush that never confirmed, so "eight replies and still nothing"
@@ -497,8 +490,8 @@ async function step2sToConfirm(ack: ProviderAck, socket: FakeSocket): Promise<nu
 
 test('a provider that declares no count is seeded with ONE, exactly as it always was', async () => {
   // The default, asserted as a number rather than inferred from a case about
-  // something else. `outstanding` is optional, and adding it must not have moved
-  // what every `WebsocketProvider` caller sees.
+  // something else. `outstanding` is optional, and a provider without it — every
+  // `WebsocketProvider` — keeps this seed.
   const socket = new FakeSocket();
   const provider = new FakeProvider(socket);
   assert.equal(
@@ -515,12 +508,12 @@ test('a provider that declares no count is seeded with ONE, exactly as it always
 });
 
 test('a carrier reporting TWO questions in flight is believed, and two replies are not an answer', async () => {
-  // ⚠ THE I17 SEAM, as a number. Two SyncStep1s are on this wire and the ack asked
-  // neither of them: the owner's own handshake, and a timed-out flush's question
-  // that will still be answered. Seeded with one, the FIRST of those replies would
-  // retire this flush's target — and that reply was generated by a server which had
-  // not yet read the bytes this flush exists to prove. The publish is then recorded
-  // as confirmed, `s` is set, and no path ever offers that node again.
+  // Two SyncStep1s are on this wire and the ack asked neither of them: the owner's
+  // own handshake, and a timed-out flush's question that will still be answered.
+  // Seeded with one, the first of those replies would retire this flush's target —
+  // and that reply was generated by a server which had not yet read the bytes this
+  // flush exists to prove. The publish is then recorded as confirmed, `s` is set,
+  // and no path ever offers that node again.
   const socket = new FakeSocket();
   const provider = new CountingProvider(socket);
   provider.reported = 2;
@@ -534,9 +527,9 @@ test('a carrier reporting TWO questions in flight is believed, and two replies a
 });
 
 test('the seed is re-read at EVERY attach, so a count that changed is the count used', async () => {
-  // ⚠ WHY THIS IS A NUMBER AND NOT A FLAG. A `{ has asked, has not asked }` bit is
-  // enough for the first attach and wrong for the second: a room re-hydrated while
-  // a timed-out flush's SyncStep1 is still in flight has TWO questions outstanding,
+  // Why a number and not a flag: a `{ has asked, has not asked }` bit is enough
+  // for the first attach and wrong for the second. A room re-hydrated while a
+  // timed-out flush's SyncStep1 is still in flight has two questions outstanding,
   // and a bit cannot say two. The count is therefore read again on every socket
   // change, and the case moves it between the two.
   const first = new FakeSocket();
@@ -560,10 +553,10 @@ test('the seed is re-read at EVERY attach, so a count that changed is the count 
 });
 
 test('every way of failing to count reads as ONE, which is the safe end of the scale', async () => {
-  // A seed too HIGH costs a flush one more round trip, which the next attempt gets.
-  // A seed too LOW confirms a flush with somebody else's reply, and I17 calls that
-  // permanent content loss rather than a retry. So a carrier that throws or answers
-  // with something that is not a whole non-negative count gets the default.
+  // A seed too high costs a flush one more round trip, which the next attempt gets.
+  // A seed too low confirms a flush with somebody else's reply, which is permanent
+  // content loss rather than a retry. So a carrier that throws or answers with
+  // something that is not a whole non-negative count gets the default.
   const answers: Array<[string, (p: CountingProvider) => void]> = [
     ['a carrier that throws', (p) => { p.throwOnRead = true; }],
     ['NaN', (p) => { p.reported = Number.NaN; }],

@@ -1,15 +1,16 @@
 // src/sync/VaultWatcher.test.ts
 //
-// Spec §10 Group B, tests 44-60.
+// Everything here drives the handlers with plain paths, the shape an Obsidian
+// event adapter such as `vault.on('create', f => watcher.onCreate(f.path, kindOf(f)))`
+// hands them. No Obsidian objects, no real timers: the coalesced batches are
+// flushed by hand.
 //
-// Everything here drives the handlers with PLAIN PATHS, exactly as P1c will after
-// it adapts `vault.on('create', f => watcher.onCreate(f.path, kindOf(f)))`. No
-// Obsidian objects, no real timers: the coalesced batches are flushed by hand.
-//
-// The load-bearing test is 44. It replays every mutation a real reconciler pass
-// performed back through the handlers with the ticket book empty, and demands
-// ZERO tree writes. Tickets are an optimization (I9); idempotence (I8) is the
-// mechanism, and 44 is what proves the mechanism is actually there.
+// The load-bearing test is '44: replaying every reconciler mutation …'. It replays
+// every mutation a real reconciler pass performed back through the handlers with
+// the ticket book empty, and demands zero tree writes. Tickets are an
+// optimization; idempotence (a handler writes nothing when the tree already
+// describes what the event claims) is the mechanism, and that test proves the
+// mechanism is actually there.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,7 +55,7 @@ interface Harness {
   state: DeviceState;
   tickets: Tickets;
   watcher: VaultWatcher;
-  /** Transactions the tree observed, local and remote alike (I9). */
+  /** Transactions the tree observed, local and remote alike. */
   counts: { txns: number };
   notices: string[];
   readOnly: string[];
@@ -150,14 +151,14 @@ function fieldsOf(
     .sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
-/** The whole tree as comparable plain data — what tests 49 and 50 compare. */
+/** The whole tree as comparable plain data. */
 function layout(tree: TreeDoc): Array<[string, NodeFields]> {
   return tree.entries().sort((a, b) => (a[0] < b[0] ? -1 : 1));
 }
 
-// ---------------------------------------------------------------- I14 / share root
+// ---------------------------------------------------------------- share root
 
-// 51. The shared folder is never a node: renaming it moves the MOUNT, and writes
+// The shared folder is never a node: renaming it moves the mount, and writes
 // nothing at all into the tree.
 test('51: renaming the share root follows it and writes nothing', async () => {
   const h = makeHarness();
@@ -174,8 +175,8 @@ test('51: renaming the share root follows it and writes nothing', async () => {
   assert.equal(relPath(h.tree.get(id)!), 'Notes/todo.md', 'the layout is unchanged');
 });
 
-// 52. A vanished share root is a wrong mount, never evidence that the user
-// deleted every note in it (I2).
+// A vanished share root is a wrong mount, never evidence that the user
+// deleted every note in it.
 test('52: deleting the share root enters read-only and writes no tombstone', async () => {
   const h = makeHarness();
   const id = mint(h.tree, { k: 'f', d: '', n: 'todo.md', s: 1 });
@@ -189,7 +190,7 @@ test('52: deleting the share root enters read-only and writes no tombstone', asy
   assert.equal(h.tree.get(id)!.x, undefined, 'zero tombstones');
 });
 
-// 53. An ANCESTOR of the share moved. The stored root is rewritten segment-wise;
+// An ancestor of the share moved. The stored root is rewritten segment-wise;
 // nothing about the tree changed, because the tree is share-relative.
 test('53: renaming an ancestor of the share rewrites the stored root only', async () => {
   let root = 'Work/Team';
@@ -220,8 +221,9 @@ test('deleting an ancestor of the share enters read-only', async () => {
   assert.equal(h.counts.txns, 0);
 });
 
-// I14 is checked BEFORE the phase gate, so a share-root move during bootstrap is
-// followed rather than replayed later against a mount that no longer exists.
+// The share-root guard runs before the phase gate, so a share-root move during
+// bootstrap is followed rather than replayed later against a mount that no longer
+// exists.
 test('the share-root guard runs before the phase gate', async () => {
   const h = makeHarness();
   h.setPhase('boot');
@@ -232,7 +234,7 @@ test('the share-root guard runs before the phase gate', async () => {
   assert.equal(h.watcher.pendingEventCount, 0, 'not queued — handled');
 });
 
-// ---------------------------------------------------------------- I9 / phase gate
+// ---------------------------------------------------------------- phase gate
 
 test('events arriving before ready are queued and replayed, never dropped (I9)', async () => {
   const h = makeHarness();
@@ -303,7 +305,7 @@ test('a local folder create mints a dir node and enqueues no publish', async () 
   assert.deepEqual(h.state.data.owned, {});
 });
 
-// The shared folder itself is not a node (I14), and neither is anything outside it.
+// The shared folder itself is not a node, and neither is anything outside it.
 test('creates outside the share, and of the share root itself, are ignored', async () => {
   const h = makeHarness();
   await h.watcher.onCreate('Elsewhere/todo.md', 'f');
@@ -314,15 +316,14 @@ test('creates outside the share, and of the share root itself, are ignored', asy
 
 test('an unsyncable local path is never adopted', async () => {
   const h = makeHarness();
-  // `image.png` used to belong in this list: before attachments existed, every
-  // non-markdown file was unsyncable. It now mints a 'b' node, covered by
-  // 'an attachment dropped into the share mints a b node …'. What is left here
-  // is unsyncable for reasons that have nothing to do with kind.
-  await h.watcher.onCreate(`${SHARE}/.hidden/note.md`, 'f');  // dot segment (§7)
-  await h.watcher.onCreate(`${SHARE}/.DS_Store`, 'f');        // leading-dot name (§7)
-  await h.watcher.onCreate(`${SHARE}/setup.exe`, 'f');        // refused extension (§2.3)
-  await h.watcher.onCreate(`${SHARE}/payload.dll`, 'f');      // refused extension (§2.3)
-  await h.watcher.onCreate(`${SHARE}/noextension`, 'f');      // a 'b' node needs one (§2.3)
+  // A non-markdown file such as `image.png` is an attachment, not unsyncable
+  // ('an attachment dropped into the share mints a b node …'). Everything here is
+  // unsyncable for reasons that have nothing to do with kind.
+  await h.watcher.onCreate(`${SHARE}/.hidden/note.md`, 'f');  // dot segment
+  await h.watcher.onCreate(`${SHARE}/.DS_Store`, 'f');        // leading-dot name
+  await h.watcher.onCreate(`${SHARE}/setup.exe`, 'f');        // refused extension
+  await h.watcher.onCreate(`${SHARE}/payload.dll`, 'f');      // refused extension
+  await h.watcher.onCreate(`${SHARE}/noextension`, 'f');      // a 'b' node needs an extension
   assert.equal(h.tree.size(), 0);
 });
 
@@ -335,13 +336,14 @@ test('a ticket swallows exactly the echo of our own create', async () => {
   await h.watcher.onCreate(`${SHARE}/todo.md`, 'f');
   assert.equal(h.tree.size(), 0, 'the echo is suppressed');
 
-  // Single-shot: a SECOND create at the same path is a real user action.
+  // Single-shot: a second create at the same path is a real user action.
   await h.watcher.onCreate(`${SHARE}/todo.md`, 'f');
   assert.equal(h.tree.size(), 1, 'a ticket never mutes twice');
 });
 
-// I13. `declinedPaths` holds fold(VAULT path) — the same key Deletions writes
-// when it rescues a file or when the user keeps their copies.
+// A path the user declined is never re-shared. `declinedPaths` holds fold(vault
+// path), the same key Deletions writes when it rescues a file or when the user
+// keeps their copies.
 test('a create at a declined path is never re-shared (I13)', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -354,7 +356,7 @@ test('a create at a declined path is never re-shared (I13)', async () => {
   assert.deepEqual(h.published, []);
 });
 
-// §3.2. Publication has already refused this exact path as too large and
+// Publication has already refused this exact path as too large and
 // tombstoned the node it minted for it. A create event fires again for every
 // rename, every restore from the trash and every restart's replay, so without
 // this gate the same file is re-minted, re-refused and re-retracted for ever —
@@ -376,7 +378,7 @@ test('B23: a create at a path publication refused as too large mints nothing', a
   );
 });
 
-// The record is about a FILE AT A SIZE, not about the path: a different, smaller
+// The record is about a file at a size, not about the path: a different, smaller
 // attachment dropped at a path whose record has been healed is ordinary work.
 test('a create at a path whose oversized record is gone mints a node again', async () => {
   const h = makeHarness();
@@ -389,8 +391,8 @@ test('a create at a path whose oversized record is gone mints a node again', asy
   assert.equal(h.tree.entries()[0][1].k, 'b');
 });
 
-// I8 through the FOLDER set: `Notes` is implied by `Notes/todo.md`, so the tree
-// already describes a folder there and a folder node would be pure duplication.
+// Idempotence through the folder set: `Notes` is implied by `Notes/todo.md`, so
+// the tree already describes a folder there and a folder node would be pure duplication.
 // This is what makes `ensureDirs`' echo harmless once its ticket has expired.
 test('a create for a folder the tree already implies mints nothing', async () => {
   const h = makeHarness();
@@ -418,19 +420,19 @@ test('a create at a live node\'s COLLISION-SUFFIXED path binds instead of forkin
   assert.equal(h.state.data.materialized[high], `${SHARE}/todo (2).md`);
 });
 
-// ---------------------------------------------------------------- 48 / onRename
+// ---------------------------------------------------------------- onRename
 
-// 48. The reason the index is recomputed for LOCAL transactions too: without it
-// the rename cannot see the node the create just minted, and forks it.
+// Why the index is recomputed for local transactions too: without it the rename
+// cannot see the node the create just minted, and forks it.
 test('48: create-then-rename with no reconcile in between does not fork the node', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
   h.vault.seed(`${SHARE}/Untitled.md`, 'f', '');
 
   await h.watcher.onCreate(`${SHARE}/Untitled.md`, 'f');
-  // Obsidian moves the file and THEN fires the event, so the old path is gone by
-  // the time the handler runs — and the fixture now says so, because §3.6's guard
-  // reads a rename whose OLD path is occupied again as the fork sequence
+  // Obsidian moves the file and then fires the event, so the old path is gone by
+  // the time the handler runs, and the fixture must do the same: the rename guard
+  // reads a rename whose old path is occupied again as the fork sequence
   // (`rename A -> B`, then `create A`) rather than as a rename of that node.
   await h.vault.rename(`${SHARE}/Untitled.md`, `${SHARE}/Roadmap.md`);
   await h.watcher.onRename(`${SHARE}/Roadmap.md`, `${SHARE}/Untitled.md`, 'f');
@@ -470,11 +472,11 @@ test('a rename whose destination the tree already describes writes nothing (I8)'
   assert.equal(h.state.data.materialized[id], `${SHARE}/Archive/todo.md`, 'rebound only');
 });
 
-// Found by mutation probe: with the I8 early-return removed the suite stayed
-// green, because in the simple cases the recomputed patch is empty anyway. It is
-// NOT empty for a collision-suffixed node — there the handler would write the
-// derived suffix back into `n` and rename the node for the whole workspace, which
-// is precisely the write-back §1.4 forbids.
+// Only a collision-suffixed node makes the idempotence early-return observable:
+// in the simple cases the recomputed patch is empty anyway. Here it is not, and
+// without the early return the handler would write the derived suffix back into
+// `n` and rename the node for the whole workspace. A derived path is never
+// written back into the tree.
 test('the echo of a move never writes a collision suffix back into the node', async () => {
   const h = makeHarness();
   const a = mint(h.tree, { k: 'f', d: 'Archive', n: 'todo.md', s: 1 });
@@ -499,7 +501,7 @@ test('the echo of a move never writes a collision suffix back into the node', as
   assert.equal(h.state.data.materialized[high], `${SHARE}/Archive/todo (2).md`);
 });
 
-// Found by mutation probe: a binding can outlive the node it names — a declined
+// A binding can outlive the node it names: a declined
 // or failed deletion leaves the file on disk and the binding in place. Editing a
 // tombstone's `d`/`n` would drag a dead node around the tree behind the user's back.
 test('a rename never edits a node that is already dead (§5.7 mints a new one)', async () => {
@@ -552,7 +554,7 @@ test('a rename entirely outside the share is ignored', async () => {
   assert.equal(h.watcher.pendingDecision.size, 0);
 });
 
-// ---------------------------------------------------------------- 49 / 50
+// ---------------------------------------------------------------- folder renames
 
 /** A folder node plus `count` file nodes under it, all seeded. */
 function seedFolder(h: Harness, rel: string, count: number): { folder: string; children: string[] } {
@@ -567,7 +569,7 @@ function seedFolder(h: Harness, rel: string, count: number): { folder: string; c
   return { folder, children };
 }
 
-// 49. Obsidian MAY fan a folder rename out into one event per descendant. Each
+// Obsidian may fan a folder rename out into one event per descendant. Each
 // of those hits the idempotence check and writes nothing.
 test('49: a folder rename plus 400 descendant events is one transaction and 400 no-ops', async () => {
   const h = makeHarness();
@@ -587,16 +589,16 @@ test('49: a folder rename plus 400 descendant events is one transaction and 400 
   assert.equal(h.tree.size(), sizeBefore, 'no node was minted or lost');
   assert.equal(h.tree.get(folder)!.n, 'Renamed');
   for (const id of children) assert.equal(h.tree.get(id)!.d, 'Renamed');
-  // Every descendant's FILE moved too, so its local binding has to move with it.
-  // Found by mutation probe: without this the next reconcile sees 400 bindings
-  // pointing at paths that no longer exist and re-derives them all from scratch.
+  // Every descendant's file moved too, so its local binding has to move with it,
+  // or the next reconcile sees 400 bindings pointing at paths that no longer exist
+  // and re-derives them all from scratch.
   assert.equal(h.state.data.materialized[folder], `${SHARE}/Renamed`);
   assert.equal(h.state.data.materialized[children[0]], `${SHARE}/Renamed/note-000.md`);
   assert.equal(h.state.data.materialized[children[399]], `${SHARE}/Renamed/note-399.md`);
 });
 
-// 50. The same rename with NO descendant events must reach the same tree. 49+50
-// together are what make the design independent of Obsidian's event fan-out.
+// The same rename with no descendant events must reach the same tree. With the
+// test above, this makes the design independent of Obsidian's event fan-out.
 test('50: a folder rename without descendant events reaches an identical tree', async () => {
   const withEvents = makeHarness();
   const without = makeHarness();
@@ -609,7 +611,7 @@ test('50: a folder rename without descendant events reaches an identical tree', 
   }
   await without.watcher.onRename(`${SHARE}/Renamed`, `${SHARE}/Folder`, 'd');
 
-  // Compared by CONTENT, sorted by path: nodeIds are random, so a comparison keyed
+  // Compared by content, sorted by path: nodeIds are random, so a comparison keyed
   // on them would only ever be testing the random number generator.
   const strip = (t: TreeDoc): Array<Omit<NodeFields, 'c'>> =>
     t.entries()
@@ -620,10 +622,10 @@ test('50: a folder rename without descendant events reaches an identical tree', 
       .sort((a, b) => (relPath(a) < relPath(b) ? -1 : 1));
   assert.deepEqual(strip(withEvents.tree), strip(without.tree));
 
-  // And with NO descendant events there is nothing but the folder handler to move
-  // the descendants' local bindings, so it has to do it itself. (Found by mutation
-  // probe: asserting this in test 49 proves nothing — there the 400 child events
-  // rebind one by one and hide a missing subtree rebind.)
+  // With no descendant events nothing but the folder handler can move the
+  // descendants' local bindings. This is asserted here rather than in the
+  // 400-descendant test, where the child events rebind one by one and would hide a
+  // missing subtree rebind.
   const [, plain] = seeded;
   assert.equal(without.state.data.materialized[plain.folder], `${SHARE}/Renamed`);
   for (let i = 0; i < 20; i++) {
@@ -647,7 +649,7 @@ test('a folder rename only rewrites descendants of THAT folder', async () => {
   assert.equal(h.tree.get(sibling)!.d, 'FolderOther', 'a prefix is not a path');
 });
 
-// ---------------------------------------------------------------- 54 / unshare
+// ---------------------------------------------------------------- unshare
 
 test('54: dragging a 300-note folder out of the share asks exactly once', async () => {
   let seen: string[] = [];
@@ -725,9 +727,9 @@ test('54c: "undo the move" renames the folder back through the ticket system', a
   assert.equal(h.counts.txns, 0);
 });
 
-// The rescue path (§5.3) moves a file OUT of the share on purpose. Its ticket is
-// cleared by the reconciler's `finally`, so the echo arrives unguarded — and it
-// must NOT be read as the user unsharing something.
+// The rescue path moves a file out of the share on purpose. Its ticket is
+// cleared by the reconciler's `finally`, so the echo arrives unguarded, and it
+// must not be read as the user unsharing something.
 test('a move out of the share of an already-dead node asks nothing', async () => {
   const h = makeHarness();
   const id = mint(h.tree, { k: 'f', d: '', n: 'gone.md', s: 1 });
@@ -771,7 +773,7 @@ test('an unshare with no confirmation callback defaults to leaving the tree alon
   assert.equal(isLive(h.tree.get(id)!), true);
 });
 
-// ---------------------------------------------------------------- 55-57 / resurrect
+// ---------------------------------------------------------------- resurrect
 
 async function seedTombstone(
   h: Harness,
@@ -788,7 +790,7 @@ function splitOf(rel: string): { dir: string; name: string } {
   return i === -1 ? { dir: '', name: rel } : { dir: rel.slice(0, i), name: rel.slice(i + 1) };
 }
 
-// 55. Delete then Ctrl-Z. The node — and therefore the content doc and its whole
+// Delete then Ctrl-Z. The node — and therefore the content doc and its whole
 // history — comes back.
 test('55: recreating inside the window with matching content reuses the node', async () => {
   const h = makeHarness();
@@ -835,7 +837,7 @@ test('55c: a resurrect at a NEW path moves the node there', async () => {
   assert.equal(h.tree.get(id)!.d, 'Archive');
 });
 
-// 56. Bob drags his own `inbox.md` in three months later. He gets HIS file, as a
+// Bob drags his own `inbox.md` in three months later. He gets his file, as a
 // brand-new node, and Alice's tombstone is left exactly as it was.
 test('56: recreating outside the window mints a fresh node and leaves the tombstone alone', async () => {
   const h = makeHarness();
@@ -860,11 +862,11 @@ test('56: recreating outside the window mints a fresh node and leaves the tombst
   assert.deepEqual(h.published, [fresh[0]]);
 });
 
-// The window ALONE must be sufficient. Found by mutation probe: with only test 56
-// in place, deleting the window check still passed, because 56's content differs
-// too and the hash check caught it. Matching content months later is the case the
-// bound actually exists for — the same note restored from a backup, or a peer's
-// copy of a file that was legitimately deleted and rewritten since.
+// The window alone must be sufficient, so the content here matches: with
+// different content the hash check would refuse the resurrect by itself. Matching
+// content months later is the case the bound actually exists for — the same note
+// restored from a backup, or a peer's copy of a file that was legitimately
+// deleted and rewritten since.
 test('56d: outside the window, MATCHING content still mints a fresh node', async () => {
   const h = makeHarness();
   const id = await seedTombstone(h, {
@@ -882,7 +884,7 @@ test('56d: outside the window, MATCHING content still mints a fresh node', async
   assert.deepEqual(h.tree.get(id)!, before, 'the tombstone is untouched');
 });
 
-// The same, for an EMPTY local file: `local.length === 0` is a concession to
+// The same, for an empty local file: `local.length === 0` is a concession to
 // Obsidian's create-then-write ordering, not a way around the window.
 test('56e: outside the window, an empty local file still mints a fresh node', async () => {
   const h = makeHarness();
@@ -923,7 +925,7 @@ test('56c: a tombstone with no recorded hash never resurrects on non-empty conte
   assert.equal(h.tree.size(), 2);
 });
 
-// 57. The generation counter is why liveness is a comparison rather than a
+// The generation counter is why liveness is a comparison rather than a
 // boolean: a recreate concurrent with a delete always wins.
 test('57: a resurrect merged with a concurrent delete leaves the node live on both replicas', async () => {
   const a = new TreeDoc();
@@ -953,17 +955,17 @@ test('57: a resurrect merged with a concurrent delete leaves the node live on bo
   assert.deepEqual(a.get(id), b.get(id), 'and converged');
 });
 
-// ---------------------------------------------------------------- 44
+// ---------------------------------------------------------------- replaying a reconcile pass
 
-// 44. The whole design in one test: replay everything a real reconcile pass did
-// to the vault, with the ticket book EMPTY, and demand zero tree writes.
+// The whole design in one test: replay everything a real reconcile pass did
+// to the vault, with the ticket book empty, and demand zero tree writes.
 test('44: replaying every reconciler mutation with no tickets writes nothing to the tree', async () => {
   const h = makeHarness();
   const docs = h.docs;
 
   // A tree a peer built: a folder node, a file in an implied folder, a file whose
   // disk casing differs from the tree's (forcing a staging round trip), and a
-  // tombstone whose local copy cannot be proven (forcing a rescue OUT of the share).
+  // tombstone whose local copy cannot be proven (forcing a rescue out of the share).
   const folder = mint(h.tree, { k: 'd', d: '', n: 'Notes' });
   const todo = mint(h.tree, { k: 'f', d: 'Notes', n: 'todo.md', s: 1 });
   const leaf = mint(h.tree, { k: 'f', d: 'Deep/Nested', n: 'leaf.md', s: 1 });
@@ -1170,7 +1172,7 @@ test('a queued create is replayed when the vault cannot say whether its file is 
   assert.equal(h.tree.size(), 1);
 });
 
-// ---------------------------------------------------------------- 45-47, 58-60
+// ---------------------------------------------------------------- onDelete
 
 /** A TreeDoc that counts node patches, so "written once" is directly observable. */
 class CountingTree extends TreeDoc {
@@ -1210,8 +1212,8 @@ test('a local delete tombstones the node with x = g, and unbinds it', async () =
   assert.equal(h.bulkPrompts.length, 0, 'one file is not a bulk delete');
 });
 
-// 45. The idempotence check that stops every peer writing its own explicit
-// tombstone for the same node — the hole that sank candidate 1.
+// The idempotence check that stops every peer writing its own explicit
+// tombstone for the same node.
 test('45: a delete event for an already-dead node writes nothing', async () => {
   const h = makeHarness();
   const id = mint(h.tree, { k: 'f', d: '', n: 'gone.md', s: 1 });
@@ -1239,7 +1241,7 @@ test('45b: a delete of a path no node owns writes nothing', async () => {
   assert.equal(h.tree.size(), 0);
 });
 
-// 46. I2. A staging move and a rename both surface as delete-then-create, and the
+// A staging move and a rename both surface as delete-then-create, and the
 // batch window is exactly long enough for the file to be back before we look.
 test('46: a path that is present again when the batch flushes is never tombstoned', async () => {
   const h = makeHarness();
@@ -1271,7 +1273,7 @@ test('46b: an `exists` that throws reads as present, never as a delete (I2)', as
   assert.equal(isLive(h.tree.get(id)!), true);
 });
 
-// 47. `git checkout`, Syncthing and Dropbox all remove files behind Obsidian's
+// `git checkout`, Syncthing and Dropbox all remove files behind Obsidian's
 // back, and each looks exactly like the user deleting them.
 test('47: 300 local deletes raise ONE modal, and declining writes nothing', async () => {
   const prompts: number[] = [];
@@ -1343,8 +1345,8 @@ test('47c: accepting the bulk gate applies every tombstone in one transaction', 
   for (const id of ids) assert.equal(isLive(h.tree.get(id)!), false);
 });
 
-// 58. Spec §2.2: `xp` is what lets a child that concurrently moved OUT of the
-// folder survive its deletion. Rename beats delete, deterministically.
+// `xp` is what lets a child that concurrently moved out of the folder survive
+// its deletion. Rename beats delete, deterministically.
 test('58: deleting a folder cascades to its live descendants and leaves escapees alone', async () => {
   const h = makeHarness();
   const folder = mint(h.tree, { k: 'd', d: '', n: 'Archive' });
@@ -1380,10 +1382,9 @@ test('58: deleting a folder cascades to its live descendants and leaves escapees
   assert.equal(h.state.data.materialized[inside], undefined, 'unbound');
 });
 
-// B17. The cascade needed no change for attachments and this test is what says
-// so out loud: `xp` is a string-prefix rule over stored paths, and an attachment
-// is killed by it, and escapes it, exactly as a note does. What differs is only
-// `xh` — raw bytes rather than text — which is what step 4 later proves against.
+// `xp` is a string-prefix rule over stored paths, so an attachment is killed by
+// the cascade, and escapes it, exactly as a note does. What differs is only `xh`
+// (raw bytes rather than text), which the reconciler's step 4 later proves against.
 test('B17: an attachment under a deleted folder cascades, and one that moved out survives', async () => {
   const h = makeHarness();
   const folder = mint(h.tree, { k: 'd', d: '', n: 'Archive' });
@@ -1398,7 +1399,7 @@ test('B17: an attachment under a deleted folder cascades, and one that moved out
   });
   h.state.data.materialized[folder] = `${SHARE}/Archive`;
   h.state.data.materialized[shot] = `${SHARE}/Archive/shot.png`;
-  // The raw-BYTE hash this device confirmed, which is what a peer's `isProvenBlob`
+  // The raw-byte hash this device confirmed, which is what a peer's `isProvenBlob`
   // will compare against the tree.
   h.state.data.contentHash[shot] = { sha256: 'b'.repeat(64), len: 12, mtime: NOW };
   h.vault.seed(SHARE, 'd');
@@ -1431,13 +1432,13 @@ test('58b: a cascaded child that later moves out of the folder comes back to lif
   await h.watcher.flushDeleteBatch();
   assert.equal(isLive(h.tree.get(child)!), false);
 
-  // A peer moves it out; `xp` no longer covers it (§2.2's escape rule).
+  // A peer moves it out, so `xp` no longer covers it and it escapes the cascade.
   h.tree.patchNode(child, { d: 'Active' });
   assert.equal(isLive(h.tree.get(child)!), true);
 });
 
-// 59. 300 events, ONE transaction. Not 300 — every one of them would be a
-// separate update broadcast to every peer.
+// 300 events, one transaction. Not 300: every one of them would be a separate
+// update broadcast to every peer.
 test('59: 300 coalesced deletes produce exactly one transaction', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1457,11 +1458,11 @@ test('59: 300 coalesced deletes produce exactly one transaction', async () => {
   assert.equal(h.counts.txns, 1);
 });
 
-// Found by mutation probe: test 59 fires all 300 events in one synchronous loop,
-// so even a handler that flushed on EVERY event would still see one batch — the
-// flushes are microtasks and cannot run until the loop ends. Real events arrive
-// one macrotask apart, so the coalescing window has to be tested with the event
-// loop actually turning between them.
+// The 300-delete test above fires its events in one synchronous loop, so even a
+// handler that flushed on every event would still see one batch: the flushes are
+// microtasks and cannot run until the loop ends. Real events arrive one macrotask
+// apart, so the coalescing window has to be tested with the event loop actually
+// turning between them.
 test('59b: deletes arriving in separate ticks still coalesce into one transaction', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1483,7 +1484,7 @@ test('59b: deletes arriving in separate ticks still coalesce into one transactio
   for (const [, f] of h.tree.entries()) assert.equal(isLive(f), false);
 });
 
-// 60. Deleting a folder in Obsidian emits an event for the folder AND for each of
+// Deleting a folder in Obsidian emits an event for the folder and for each of
 // its files. The folder must be written once and the children reached through the
 // cascade, or the subfolder among them loses the `xp` that lets it escape.
 test('60: a folder and its children in one batch write each node exactly once', async () => {
@@ -1569,10 +1570,10 @@ test('a delete arriving before ready is queued and applied on replay (I9)', asyn
   assert.equal(isLive(h.tree.get(id)!), false);
 });
 
-// ---------------------------------------------------------------- P2 §3.1: kind derivation
+// ---------------------------------------------------------------- kind derivation
 
-// The whole `'f'`/`'b'` split rests on ONE rule — `nodeKindOf` — being the only
-// place a path becomes a tree kind. The handler is handed Obsidian's DISK kind,
+// The whole `'f'`/`'b'` split rests on one rule — `nodeKindOf` — being the only
+// place a path becomes a tree kind. The handler is handed Obsidian's disk kind,
 // which is all Obsidian knows, and derives the tree kind itself.
 test('an attachment dropped into the share mints a b node and is offered to the publisher', async () => {
   const h = makeHarness();
@@ -1624,10 +1625,10 @@ test('a refused extension mints nothing at all', async () => {
   assert.deepEqual(h.published, []);
 });
 
-// B19. The single most common attachment operation there is. The scope test used
-// to be handed Obsidian's DISK kind, so `validateRel(d, n, 'f')` refused every
-// non-`.md` name and the move was misrouted to `queueUnshare` — a workspace-wide
-// tombstone, or a silent undo of the user's move.
+// The single most common attachment operation there is. The scope test must use
+// the derived tree kind, not Obsidian's disk kind: `validateRel(d, n, 'f')`
+// refuses every non-`.md` name, and the move would be misrouted to
+// `queueUnshare` — a workspace-wide tombstone, or a silent undo of the user's move.
 test('B19: moving an attachment inside the share rewrites d and never asks to unshare', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1648,7 +1649,7 @@ test('B19: moving an attachment inside the share rewrites d and never asks to un
   assert.equal(h.vault.callsTo('readBinary').length, 0, 'a move never reads the bytes');
 });
 
-// B20. A folder rename is one `d` rewrite per descendant and nothing else: the
+// A folder rename is one `d` rewrite per descendant and nothing else: the
 // bytes never move over the wire, and renaming a 200 MB video costs nothing.
 test('B20: renaming a folder of 50 attachments rewrites one d per node and moves no bytes', async () => {
   const h = makeCountingHarness();
@@ -1681,7 +1682,7 @@ test('B20: renaming a folder of 50 attachments rewrites one d per node and moves
   assert.equal(h.vault.callsTo('readBinary').length, 0, 'zero byte transfers');
 
   // Obsidian may or may not emit an event per descendant; either way the tree
-  // already says what those events are about to claim (I8).
+  // already says what those events are about to claim.
   h.counting.patches = 0;
   h.resetCounts();
   for (let i = 0; i < 50; i++) {
@@ -1695,7 +1696,7 @@ test('B20: renaming a folder of 50 attachments rewrites one d per node and moves
   assert.equal(h.counts.txns, 0);
 });
 
-// ---------------------------------------------------------------- §3.8 / B18
+// ---------------------------------------------------------------- attachment resurrect
 
 /** Seed a dead attachment node whose `xh` names `bytes`, and whose `b` may not. */
 async function seedDeadBlob(
@@ -1711,7 +1712,7 @@ async function seedDeadBlob(
   return id;
 }
 
-// B18. Delete then Ctrl-Z, for an attachment: the same bytes back at the same
+// Delete then Ctrl-Z, for an attachment: the same bytes back at the same
 // path inside the window is the same file, so the node — and the identity every
 // peer already has for it — comes back rather than being replaced.
 test('B18: an attachment recreated with the same bytes resurrects its node', async () => {
@@ -1766,11 +1767,11 @@ test('B18: a resurrected attachment republishes the bytes that are actually on d
   );
 });
 
-// B18's other half, and the reason §3.8 drops the zero-length escape for a
-// binary. For a note an empty file is a state a recreate genuinely passes through
-// and the CRDT merges over the mistake; for a binary there is no merge, so the
-// escape would bind a live node with a stale `b` to a COMPLETELY DIFFERENT file
-// and restore the deleted image on every peer.
+// Why an attachment has no zero-length escape. For a note an empty file is a
+// state a recreate genuinely passes through, and the CRDT merges over the mistake;
+// for a binary there is no merge, so the escape would bind a live node with a
+// stale `b` to a completely different file and restore the deleted image on
+// every peer.
 test('B18: a zero-length file never resurrects an attachment (no escape)', async () => {
   const h = makeHarness();
   const gone = await seedDeadBlob(h, {
@@ -1794,7 +1795,7 @@ test('B18: a zero-length file never resurrects an attachment (no escape)', async
 test('B18: an empty file is refused even when the tombstone names empty bytes', async () => {
   // The one case where the hash comparison alone would let an empty file through:
   // a tombstone whose confirmed content really was zero bytes. Publication never
-  // produces one (§3.2 refuses a 0-byte attachment), so reaching this state means
+  // produces one (it refuses a 0-byte attachment), so reaching this state means
   // something is already wrong — and binding a live, seeded node to a file that is
   // still being written is not the way to recover from it.
   const h = makeHarness();
@@ -1868,12 +1869,12 @@ test('B24: an attachment over the memory cap is never hashed to decide a resurre
   assert.equal(h.vault.callsTo('readBinary').length, 0, 'and the file is never read into memory');
 });
 
-// §3.8's first clause. `xh` is a hash of TEXT for a note and of RAW BYTES for an
-// attachment, and a folder node has no content at all — so a tombstone of one
-// kind can never be evidence about a file of another.
+// `xh` is a hash of text for a note and of raw bytes for an attachment, and a
+// folder node has no content at all — so a tombstone of one kind can never be
+// evidence about a file of another.
 test('a dead node never resurrects across kinds', async () => {
   const h = makeHarness();
-  // A FOLDER may legitimately be named `Archive.md` on disk, so this pair is the
+  // A folder may legitimately be named `Archive.md` on disk, so this pair is the
   // one place two kinds can meet at the same path — and a resurrect here would
   // bind a directory node to a file.
   const gone = mint(h.tree, { k: 'd', d: '', n: 'Archive.md' });
@@ -1902,12 +1903,11 @@ test('a resurrected NOTE requeues nothing: markdown converges through the CRDT',
   assert.deepEqual(h.requeued, [], 'a note has no bytes to republish');
 });
 
-// ---------------------------------------------------------------- I1 guard
+// ---------------------------------------------------------------- irreversible-call guard
 
 test('the watcher never names an irreversible vault call (I1)', () => {
-  // Spelled indirectly for the same reason Deletions.test.ts does: invariant I1
-  // requires these two strings to appear NOWHERE under src/, and a test that
-  // wrote them out would itself break the grep.
+  // Spelled indirectly, as in Deletions.test.ts: these two strings must appear
+  // nowhere under src/, so a test that wrote them out would itself break the grep.
   const banned = [`vault.${'delete'}(`, `${'trash'}(file, true)`];
   const source = readFileSync(new URL('./VaultWatcher.ts', import.meta.url), 'utf8');
   for (const needle of banned) {
@@ -1916,7 +1916,7 @@ test('the watcher never names an irreversible vault call (I1)', () => {
   assert.ok(!/from ['"]obsidian['"]/.test(source), 'no obsidian import');
 });
 
-// ---------------------------------------------------------------- P2 §3.5: onModify
+// ---------------------------------------------------------------- onModify
 
 /** A published attachment node bound to a file, as a materialized device holds it. */
 function boundBlob(h: Harness, rel: string, bytes: Uint8Array): string {
@@ -1930,10 +1930,10 @@ function boundBlob(h: Harness, rel: string, bytes: Uint8Array): string {
   return id;
 }
 
-// The handler has NO logic, deliberately: it records a path and asks for a
-// reconcile. Step 2.5 is already "make the file and the tree agree", so anything
-// decided here would be a second, weaker copy of that rule — and one that runs
-// while the file is still being written.
+// The handler has no logic, deliberately: it records a path and asks for a
+// reconcile. The reconciler's step 2.5 already makes the file and the tree agree,
+// so anything decided here would be a second, weaker copy of that rule, and one
+// that runs while the file is still being written.
 test('onModify records the attachment as dirty, schedules a reconcile and writes nothing', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1950,7 +1950,7 @@ test('onModify records the attachment as dirty, schedules a reconcile and writes
   assert.equal(isLive(h.tree.get(id)!), true);
 });
 
-// ⚠ I7. A modify handler that touched a NOTE would fight the yCollab binding —
+// A modify handler that touched a note would fight the yCollab binding:
 // Obsidian's external-change reload becomes a whole-document overwrite,
 // broadcast to every peer. Markdown modifications flow through the CRDT and
 // nowhere else, so this handler returns before it has done anything at all.
@@ -1986,9 +1986,9 @@ test('onModify ignores a path no node owns, and one outside the share', async ()
   assert.deepEqual([...h.watcher.takeDirtyPaths()], []);
 });
 
-// The echo of our own write. A ticket is an OPTIMIZATION (I9): without one the
-// handler would flag the path, the next pass would re-hash it and land on rule 1,
-// and nothing would happen — this only saves the hash.
+// The echo of our own write. A ticket is an optimization: without one the
+// handler would flag the path, the next pass would re-hash it, find it
+// `converged`, and do nothing. The ticket only saves the hash.
 test('onModify claims the ticket armed by our own binary write', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2002,8 +2002,8 @@ test('onModify claims the ticket armed by our own binary write', async () => {
   assert.deepEqual(h.reconciles, []);
 });
 
-// I9: a handler never mutes. An event that arrives before the plugin is ready is
-// QUEUED and replayed, never dropped.
+// A handler never mutes: an event that arrives before the plugin is ready is
+// queued and replayed, never dropped.
 test('a modify arriving before ready is queued and applied on replay', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2022,7 +2022,7 @@ test('a modify arriving before ready is queued and applied on replay', async () 
   assert.deepEqual(h.reconciles, ['modify']);
 });
 
-// I14 runs first in every handler: the shared folder is never a node.
+// The share-root guard runs first in every handler: the shared folder is never a node.
 test('onModify on the share root is handled by the share-root guard', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2035,7 +2035,7 @@ test('onModify on the share root is handled by the share-root guard', async () =
   assert.deepEqual([...h.watcher.takeDirtyPaths()], []);
 });
 
-// The set is TAKEN, not read: the pass that asks for it owns it, so a save that
+// The set is taken, not read: the pass that asks for it owns it, so a save that
 // lands while that pass is running is answered by the next one rather than
 // silently absorbed by a pass whose hashing was already decided.
 test('the dirty set is drained by the pass that takes it, and coalesces until then', async () => {
@@ -2058,12 +2058,12 @@ test('the dirty set is drained by the pass that takes it, and coalesces until th
   assert.deepEqual(h.reconciles, ['modify'], 'three events, one coalesced request');
 });
 
-// ---------------------------------------------------------------- P2 §3.6: rename fixes
+// ---------------------------------------------------------------- rename guards
 
-// ⚠ B22. The fork sequence is `rename A -> B` followed by `create A`, and the
+// The fork sequence is `rename A -> B` followed by `create A`, and the
 // reconciler clears its whole ticket book at the end of the pass. A rename echo
 // that arrives after that finds the binding still pointing at A — and, trusted,
-// it would rename the CANONICAL node to the conflicted-copy name on every peer.
+// it would rename the canonical node to the conflicted-copy name on every peer.
 // Confirming the old path is really gone is what makes a missing ticket harmless.
 test('B22: a late rename echo whose old path is back on disk does not rewrite the node', async () => {
   const h = makeHarness();
@@ -2086,8 +2086,8 @@ test('B22: a late rename echo whose old path is back on disk does not rewrite th
   assert.deepEqual(h.published, [forked[0].id], 'and it is offered for publication');
 });
 
-// The ordinary rename is unchanged: the old path really is gone, so the binding
-// is trusted and one node is rewritten.
+// The ordinary rename: the old path really is gone, so the binding is trusted
+// and one node is rewritten.
 test('an ordinary rename still rewrites the node it is bound to', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2102,9 +2102,8 @@ test('an ordinary rename still rewrites the node it is bound to', async () => {
   assert.equal(h.state.data.materialized[id], `${SHARE}/plan.png`);
 });
 
-// I2, applied to the guard itself: "I could not look" is not evidence that the
-// old path came back, so an `exists` that throws leaves the ordinary behaviour
-// exactly as it was.
+// "I could not look" is not evidence that the old path came back, so an
+// `exists` that throws leaves the ordinary rename behaviour in place.
 test('an exists that throws does not turn an ordinary rename into a new node', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2118,7 +2117,7 @@ test('an exists that throws does not turn an ordinary rename into a new node', a
   assert.equal(h.tree.size(), 1);
 });
 
-// ⚠ B21. `k` is write-once, so a rename that crosses kinds is not expressible as
+// `k` is write-once, so a rename that crosses kinds is not expressible as
 // a patch. Left unhandled it makes the node permanently invalid on every peer:
 // no derived path, never materialized, never deleted — a stale file on every disk
 // behind one line of diagnostics.
@@ -2170,7 +2169,7 @@ test('renaming a note to an attachment crosses the other way, with the same shap
   assert.equal(h.counts.txns, 1);
 });
 
-// A rename that crosses into a name NEITHER kind may hold is a drag-out of the
+// A rename that crosses into a name neither kind may hold is a drag-out of the
 // share in everything but direction: the node cannot follow the file there.
 test('renaming an attachment to a refused extension is not a kind crossing', async () => {
   const h = makeHarness();
@@ -2185,7 +2184,7 @@ test('renaming an attachment to a refused extension is not a kind crossing', asy
   assert.equal(isLive(h.tree.get(id)!), false, 'and the node followed the user’s intent');
 });
 
-// A folder rename cannot cross kinds — `nodeKindOf` reads the DISK kind for that
+// A folder rename cannot cross kinds — `nodeKindOf` reads the disk kind for that
 // — so `Album` -> `Album.md` is still one directory node, renamed.
 test('a folder renamed to a markdown-looking name stays a folder node', async () => {
   const h = makeHarness();

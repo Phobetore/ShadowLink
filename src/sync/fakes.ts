@@ -1,36 +1,29 @@
 // src/sync/fakes.ts
-// In-memory implementations of VaultPort, DocPort, BlobPort and EditorBinding
-// (spec §4.0).
+// In-memory implementations of VaultPort, DocPort, BlobPort and EditorBinding.
 //
-// These are not scaffolding. Every reconciler test in Group B runs against them,
-// so a fake that is wrong in an interesting way does not fail loudly — it makes
-// the whole downstream suite pass while the real thing corrupts a vault. The
-// behaviours that follow are therefore modelled on what Obsidian and a real
-// filesystem actually do, and each departure is spelled out where it happens:
+// Every reconciler test runs against these, so a fake that is wrong does not
+// fail loudly: it lets the suite pass while the real thing corrupts a vault. The
+// behaviours below are modelled on what Obsidian and a real filesystem do:
 //
-//  - Case-insensitive by DEFAULT, because macOS and Windows are (invariant I11).
-//  - `create` / `createFolder` on an occupied path THROW, like `vault.create`.
-//  - `trashLocal` RETAINS what it removed, so a test can prove invariant I1
-//    positively rather than by the absence of a `delete` call.
+//  - Case-insensitive by default, because macOS and Windows are.
+//  - `create` / `createFolder` on an occupied path throw, like `vault.create`.
+//  - `trashLocal` retains what it removed, so a test can prove nothing was
+//    hard-deleted rather than infer it from the absence of a `delete` call.
 //  - `list()` cannot see dot paths; `exists` / `listDir` can.
 //  - Every port call is appended to an ordered `calls` log, because end-state
 //    assertions cannot see a transient empty stub that was written then fixed.
-//  - Content is BYTES, one store, with `read`/`create` encoding and decoding UTF-8
-//    at the edge. A parallel `bin?` field beside a string would produce a fake
-//    where `create` then `readBinary` fails while production succeeds, and would
-//    let a test write a PNG and read back a string — a world that cannot exist.
-//  - `stat` reports a MONOTONIC mtime that bumps on every write, so the
-//    "size and mtime still agree" cache branch is genuinely exercised rather than
-//    always missing.
-//  - The EDITOR has a document. `FakeEditorBinding` keeps a real `EditorState`
-//    per leaf and runs the SHIPPED `CodeMirrorBinding` over it, because the fake
-//    it replaced modelled a mount as total success — which is exactly how a
-//    binding that never made the editor equal the document it bound survived
-//    three phases and 879 tests, and then corrupted a live share.
+//  - Content is bytes, one store, with `read`/`create` encoding and decoding UTF-8
+//    at the edge. A separate binary field beside a string would let `create` then
+//    `readBinary` fail where production succeeds, and let a test write a PNG and
+//    read back a string.
+//  - `stat` reports a monotonic mtime that bumps on every write, so the
+//    "size and mtime still agree" cache branch is actually exercised.
+//  - The editor has a document. `FakeEditorBinding` keeps a real `EditorState`
+//    per leaf and runs the shipped `CodeMirrorBinding` over it, so a bind that
+//    leaves the editor unequal to the document it bound is visible to a test.
 //
 // No `obsidian` import, no node builtins. `@codemirror/state` is imported for
-// real: `EditorState` needs no DOM, so the one seam this suite used to declare
-// untestable is not one.
+// real: `EditorState` needs no DOM.
 
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
@@ -87,9 +80,8 @@ export interface TrashedEntry {
   /** The retained content as text. Lossy for an attachment — see `bytes`. */
   readonly data: string;
   /**
-   * The retained content as bytes. This is the copy that proves I1 for a binary:
-   * a PNG round-tripped through `data` would not come back byte-identical, so
-   * "nothing was destroyed" could not be asserted positively without it.
+   * The retained content as bytes. A binary round-tripped through `data` would
+   * not come back byte-identical, so "nothing was destroyed" needs this copy.
    */
   readonly bytes: Uint8Array;
 }
@@ -105,7 +97,7 @@ export interface FakeVaultOptions {
   /**
    * Require a file's or folder's parent directory to exist before creating it,
    * as `vault.create` does. Default true, so a reconciler that forgets
-   * `ensureDirs` (spec §4.2) fails loudly rather than silently.
+   * `ensureDirs` fails loudly rather than silently.
    */
   requireParentDir?: boolean;
 }
@@ -149,7 +141,7 @@ function baseOf(path: string): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
-/** Invariant I18: normalize at every ingestion point. NFC, POSIX separators, no edge slashes. */
+/** Applied at every ingestion point: NFC, POSIX separators, no edge slashes. */
 function normPath(path: string): string {
   return path.normalize('NFC').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 }
@@ -198,7 +190,7 @@ export class FakeVault implements VaultPort {
     this.seedEntry(path, 'f', copyOf(bytes));
   }
 
-  /** Literal path -> contents as TEXT, FILES only, key-sorted. Folders are in `list()`. */
+  /** Literal path -> contents as text, files only, key-sorted. Folders are in `list()`. */
   snapshot(): Record<string, string> {
     const out: Record<string, string> = {};
     for (const path of [...this.entries.keys()].sort()) {
@@ -273,11 +265,10 @@ export class FakeVault implements VaultPort {
 
     // '' is the vault root: always present, never an entry of its own.
     //
-    // Children MUST be enumerated from the RESOLVED literal, not from the requested
-    // path. Resolving existence case-insensitively but then prefix-matching on the
-    // caller's casing answers "the folder exists AND is empty" for a case variant —
-    // a state no real filesystem produces, and exactly the invariant I2 trap: the
-    // reconciler's empty-folder sweep walks TREE-cased paths while the disk holds
+    // Children are enumerated from the resolved literal, not from the requested
+    // path. Prefix-matching on the caller's casing would answer "the folder exists
+    // and is empty" for a case variant, a state no real filesystem produces: the
+    // reconciler's empty-folder sweep walks tree-cased paths while the disk holds
     // literal case, so it would trash a folder that still holds files.
     let base = p;
     if (p !== '') {
@@ -304,9 +295,8 @@ export class FakeVault implements VaultPort {
   }
 
   /**
-   * `vault.readBinary`. Rejects for an absent path or a directory, exactly like
-   * `read`, and returns a COPY: a caller that keeps the array must not be holding
-   * a handle that edits the vault.
+   * `vault.readBinary`. Rejects for an absent path or a directory, like `read`,
+   * and returns a copy, so a caller that keeps the array cannot edit the vault.
    */
   async readBinary(path: string): Promise<Uint8Array> {
     const p = normPath(path);
@@ -316,10 +306,10 @@ export class FakeVault implements VaultPort {
   }
 
   /**
-   * `adapter.stat`. Resolves NULL only for a definite not-found and REJECTS when
-   * the lookup itself failed (`failNext('stat', ...)`) — invariant I2: "it is not
-   * there" is an answer, "I could not look" is not, and the two must not collapse
-   * into one value.
+   * `adapter.stat`. Resolves null only for a definite not-found and rejects when
+   * the lookup itself failed (`failNext('stat', ...)`): "it is not there" is an
+   * answer, "I could not look" is not, and the two must not collapse into one
+   * value.
    */
   async stat(path: string): Promise<{ kind: Kind; bytes: number; mtime: number } | null> {
     const p = normPath(path);
@@ -341,7 +331,7 @@ export class FakeVault implements VaultPort {
     this.put(p, { kind: 'f', bytes: encode(data), mtime: this.nextMtime() });
   }
 
-  /** `vault.createBinary`. Refuses an occupied path, exactly like `create` (I1/I11). */
+  /** `vault.createBinary`. Refuses an occupied path, like `create`. */
   async createBinary(path: string, data: Uint8Array): Promise<void> {
     const p = normPath(path);
     this.record('createBinary', [path, data]);
@@ -368,17 +358,15 @@ export class FakeVault implements VaultPort {
 
     const literal = this.resolve(src);
     if (literal === undefined) throw new Error(`FakeVault.rename: not found: ${from}`);
-    // A directory cannot be moved inside itself. Real vault.rename refuses; without
-    // this the fake happily produces `Notes/sub/a.md` with no `Notes` left, so a
-    // reconciler pass computing such a move would look green here and fail in
-    // production. The flat node registry can represent it (`d` and `n` are free
-    // strings), so it is reachable rather than theoretical.
+    // A directory cannot be moved inside itself: real vault.rename refuses. The
+    // flat node registry can represent such a move (`d` and `n` are free
+    // strings), so a reconciler pass can compute one.
     if (this.entries.get(literal)!.kind === 'd' && fold(dst).startsWith(fold(literal) + '/')) {
       throw new Error(`FakeVault.rename: cannot move a folder into itself: ${from} -> ${to}`);
     }
-    // On a folding filesystem this also refuses a CASE-ONLY rename, where the
-    // destination resolves back to the source. That refusal is precisely why
-    // spec §4.3 routes case-only renames out through ShadowLink Staging/ and back.
+    // On a folding filesystem this also refuses a case-only rename, where the
+    // destination resolves back to the source. That refusal is why the reconciler
+    // routes case-only renames out through `ShadowLink Staging/` and back.
     this.assertFree(dst, 'rename');
     this.assertParent(dst, 'rename');
 
@@ -405,7 +393,7 @@ export class FakeVault implements VaultPort {
     if (literal === undefined) throw new Error(`FakeVault.trashLocal: not found: ${path}`);
 
     // Obsidian moves the whole subtree into <vault>/.trash. Retaining each member
-    // separately is what lets a test prove nothing was hard-deleted (invariant I1).
+    // separately is what lets a test prove nothing was hard-deleted.
     const victims = [literal];
     if (this.entries.get(literal)!.kind === 'd') {
       const prefix = `${literal}/`;
@@ -444,7 +432,7 @@ export class FakeVault implements VaultPort {
     this.put(p, { kind, bytes, mtime: this.nextMtime() });
   }
 
-  /** The stored bytes of a FILE, or the same rejections `read` has always made. */
+  /** The stored bytes of a file; rejects an absent path or a folder. */
   private fileBytes(p: string, op: string, requested: string): Uint8Array {
     const literal = this.resolve(p);
     if (literal === undefined) throw new Error(`FakeVault.${op}: not found: ${requested}`);
@@ -493,8 +481,8 @@ export class FakeVault implements VaultPort {
     if (parent === '') return;
     const literal = this.resolve(parent);
     if (literal === undefined) {
-      // vault.create and vault.createFolder both fail this way; ensureDirs (spec
-      // §4.2) exists because the API does not create intermediates.
+      // vault.create and vault.createFolder both fail this way; ensureDirs
+      // exists because the API does not create intermediates.
       if (this.requireParentDir) {
         throw new Error(`FakeVault.${op}: parent folder does not exist: ${parent}`);
       }
@@ -531,8 +519,8 @@ export class FakeVault implements VaultPort {
 
   private uniqueTrashPath(base: string): string {
     if (!this.trashed.has(base)) return base;
-    // The same extension rule the reconciler and the deletion path use. A fourth
-    // private copy is how a fake starts disagreeing with production.
+    // The extension rule the reconciler and the deletion path use; a private copy
+    // here would drift from production.
     const ext = extOf(base);
     const stem = ext === '' ? base : base.slice(0, base.length - ext.length);
     for (let n = 2; ; n++) {
@@ -545,12 +533,12 @@ export class FakeVault implements VaultPort {
 // ============================================================ FakeEditorBinding
 
 /**
- * One leaf: a REAL CodeMirror document, and the transactions dispatched into it.
+ * One leaf: a real CodeMirror document, and the transactions dispatched into it.
  *
- * `EditorState` needs no DOM, so this is the genuine article — `state.update`
- * applies changes and raises the genuine `RangeError` when one addresses a
- * position the document does not have. It stands in for `EditorView` because
- * `CodeMirrorBinding` only ever uses `view.state` and `view.dispatch`.
+ * `EditorState` needs no DOM, so `state.update` applies changes and raises the
+ * genuine `RangeError` when one addresses a position the document does not have.
+ * It stands in for `EditorView` because `CodeMirrorBinding` only ever uses
+ * `view.state` and `view.dispatch`.
  */
 class FakeLeaf {
   state: EditorState;
@@ -559,7 +547,7 @@ class FakeLeaf {
   constructor(doc: string, compartment: Extension | null) {
     this.state = EditorState.create({
       doc,
-      // `null` models a leaf whose state Obsidian has built WITHOUT the plugin's
+      // `null` models a leaf whose state Obsidian has built without the plugin's
       // compartment — a not-yet-initialised editor, or one Obsidian rebuilt after
       // the extension was registered. A `reconfigure` aimed at it is inert.
       extensions: compartment === null ? [] : [compartment],
@@ -578,52 +566,31 @@ class FakeLeaf {
 }
 
 /**
- * An editor that has its own document.
+ * An editor that has its own document, so a mount that leaves the editor
+ * unequal to its `Y.Text` is visible to a test instead of counting as success.
  *
- * The fake this replaces recorded `{ notePath, text }` and returned true. It had
- * no document, so "mounted a 184-character `Y.Text` into an editor showing 166
- * characters" and "mounted correctly" were the same assertion, and 879 tests
- * could not see a defect that corrupted a live share in twenty minutes. A fake
- * that models a port as total success is not a fake of that port.
+ * What it models:
  *
- * What this one models that the old one did not:
- *
- *  1. A DOCUMENT PER LEAF, seeded from the FILE's bytes, which may differ from
- *     the `Y.Text` — the whole failure. It is a real `EditorState`.
- *  2. THE SHIPPED BIND. `bufferOf` and `apply` delegate to the production
+ *  1. A document per leaf, seeded from the file's bytes, which may differ from
+ *     the `Y.Text`. It is a real `EditorState`.
+ *  2. The shipped bind. `bufferOf` and `apply` delegate to the production
  *     `CodeMirrorBinding` over these leaves, so nothing here decides what a bind
- *     does to a document; `CodeMirrorBinding` does, exactly as it does in
- *     Obsidian. A test therefore cannot pass because the fake was generous.
- *  3. `y-codemirror.next`'s ACTUAL BEHAVIOUR after the mount: it never seeds an
- *     editor from its `Y.Text`, it applies FUTURE deltas only. The observer
- *     below is `YSyncPluginValue._observer`'s delta -> `{from,to,insert}`
- *     translation, verbatim, dispatched into a real `EditorState` — so a delta
- *     that outruns a diverged document raises the production `RangeError` in a
- *     headless test instead of only in a user's console.
- *  4. WHO WRITES THE FILE. For an open note the plugin may not (I7) and
- *     `VaultPort` has no `modify`; Obsidian's save of the dirty buffer is the
- *     only route, and it is asynchronous. `save()` is that route, and it is
- *     explicit precisely so a test has to say when the disk caught up.
- *
- *  5. THE EDITOR -> `Y.Text` DIRECTION. `type` and `cut` on a leaf that is
- *     CURRENTLY BOUND write through into the bound `Y.Text`, as
- *     `YSyncPluginValue.update` does, under an origin the observer above
- *     ignores.
- *
- *     This used to be the declared omission — "local typing is not what
- *     corrupted the share" — and the omission cost a round. It meant the harness
- *     could not express *a bound leaf that has moved since it was bound*, which
- *     is precisely and only the state the seed arm's `prior.text === B` guard
- *     covered; every test written for that guard therefore used a leaf frozen at
- *     bind time and the guard looked total, while one call to `type` before
- *     switching notes defeated it and published the previous note's body under a
- *     new node. A fake that cannot express the case a guard is about does not
- *     test that guard.
- *
- *     It is a translation of ONE range rather than of CodeMirror's change
- *     iteration, because `type` and `cut` each make one — which is the whole of
- *     what a test needs to say and none of the second copy of `iterChanges` that
- *     would start disagreeing with production.
+ *     does to a document, and a test cannot pass because the fake was generous.
+ *  3. `y-codemirror.next`'s behaviour after the mount: it never seeds an editor
+ *     from its `Y.Text`, it applies future deltas only. The observer below is
+ *     `YSyncPluginValue._observer`'s delta -> `{from,to,insert}` translation,
+ *     verbatim, dispatched into a real `EditorState`, so a delta that outruns a
+ *     diverged document raises the production `RangeError` in a headless test.
+ *  4. Who writes the file. The plugin may not write an open note and `VaultPort`
+ *     has no `modify`; Obsidian's asynchronous save of the dirty buffer is the
+ *     only route. `save()` is that route, explicit so a test has to say when the
+ *     disk caught up.
+ *  5. The editor -> `Y.Text` direction. `type` and `cut` on the currently bound
+ *     leaf write through into the bound `Y.Text`, as `YSyncPluginValue.update`
+ *     does, under an origin the observer ignores. Without it the harness could
+ *     not express a bound leaf that has moved since it was bound, the state some
+ *     guards on the open path exist for. It translates one range rather than
+ *     CodeMirror's change iteration, because `type` and `cut` each make one.
  */
 export class FakeEditorBinding implements EditorBinding {
   /** Every successful mount, in order. */
@@ -679,21 +646,17 @@ export class FakeEditorBinding implements EditorBinding {
   /**
    * The user typing into the open note.
    *
-   * Modelled because the interesting moment is BETWEEN the session's
-   * `vault.read` and its `mount` — the provider's connect-and-sync round trip,
-   * which is the first second after opening a note and therefore exactly when
-   * people type. From that point the editor's buffer, not the file, is the
-   * newest copy of the note, and it is the thing a mount replaces.
+   * The interesting moment is between the session's `vault.read` and its
+   * `mount`: the provider's connect-and-sync round trip, the first second after
+   * opening a note and so exactly when people type. From then on the editor's
+   * buffer, not the file, is the newest copy of the note, and it is what a mount
+   * replaces.
    *
-   * Appended at the end by default, because for most of these tests where the
-   * characters went is not what it turns on; that they were there is. `at` is
-   * there for the ones where it does — a buffer whose edit is in the MIDDLE is
-   * what tells a retention bound apart from a prefix check.
+   * Appends at the end by default. `at` places the edit elsewhere: an edit in the
+   * middle is what tells a retention bound apart from a prefix check.
    *
-   * On a leaf that is CURRENTLY BOUND the characters reach the bound `Y.Text`
-   * too. See point 5 of the class comment: without that, "the note the user was
-   * reading has moved since it was bound" is a sentence this harness could not
-   * say, and it is the only state some guards on the open path are about.
+   * On the currently bound leaf the characters reach the bound `Y.Text` too
+   * (point 5 of the class comment).
    */
   type(notePath: string, text: string, at?: number): void {
     const leaf = this.leaves.get(notePath);
@@ -712,11 +675,10 @@ export class FakeEditorBinding implements EditorBinding {
   /**
    * `YSyncPluginValue.update`, for the one range `type` and `cut` each make.
    *
-   * The editor moves first and the `Y.Text` follows, inside a transaction whose
-   * origin is this binding — which is exactly the guard the observer above
-   * already carries (`tr.origin === this`), so the edit does not echo back into
-   * the leaf it came from. A leaf that is not the bound one, or a session with
-   * nothing bound, changes only the editor: that is what an unbound note is.
+   * The editor moves first and the `Y.Text` follows, in a transaction whose
+   * origin is this binding, which the observer skips (`tr.origin === this`), so
+   * the edit does not echo back into the leaf it came from. A leaf that is not
+   * the bound one, or a session with nothing bound, changes only the editor.
    */
   private localEdit(
     notePath: string, leaf: FakeLeaf, from: number, to: number, insert: string,
@@ -733,7 +695,7 @@ export class FakeEditorBinding implements EditorBinding {
   }
 
   /**
-   * A PEER's edit, delivered the way `y-codemirror.next` delivers one.
+   * A peer's edit, delivered the way `y-codemirror.next` delivers one.
    *
    * `fn` runs inside a `Y.Doc` transaction whose origin is not this binding, so
    * the observer installed at bind time translates the resulting delta into
@@ -749,14 +711,9 @@ export class FakeEditorBinding implements EditorBinding {
   }
 
   /**
-   * I19, as an assertion: does the editor hold EXACTLY what the bound `Y.Text`
-   * holds?
-   *
-   * This is the watchdog the design considered and dropped. A permanent `Y.Text`
-   * observer that re-enters `open()` from inside a Yjs callback guards a case
-   * for which no mechanism could be constructed once both writers normalise; as
-   * a test helper it costs nothing in production and still fails loudly the
-   * moment a bind leaves the two sides one position apart per line ending.
+   * Does the editor hold exactly what the bound `Y.Text` holds? A test helper
+   * rather than a production watchdog: it costs nothing there and still fails
+   * the moment a bind leaves the two sides one position apart per line ending.
    */
   inStep(notePath: string): boolean {
     const leaf = this.leaves.get(notePath);
@@ -772,17 +729,16 @@ export class FakeEditorBinding implements EditorBinding {
   /**
    * Obsidian persisting a dirty buffer.
    *
-   * The plugin cannot write an open note's bytes (I7) and `VaultPort` has no
-   * `modify`, so in production this is the ONLY way an open note's file changes
-   * — and it happens whenever Obsidian gets round to it, not when the plugin
-   * would like. Calling it explicitly is how a test states that the disk has
-   * caught up; not calling it is how a test states that it has not.
+   * The plugin may not write an open note's bytes and `VaultPort` has no
+   * `modify`, so in production this is the only way an open note's file changes,
+   * and it happens whenever Obsidian gets round to it. Calling it is how a test
+   * states that the disk has caught up; not calling it, that it has not.
    */
   save(notePath: string): void {
     if (this.vault === null) throw new Error('this FakeEditorBinding has no vault to save through');
     const leaf = this.leaves.get(notePath);
     if (leaf === undefined) return;
-    // `seed`, not `create`: this is a writer OUTSIDE the plugin, and the port the
+    // `seed`, not `create`: this is a writer outside the plugin, and the port the
     // plugin is given deliberately cannot overwrite an occupied path.
     this.vault.seed(notePath, 'f', leaf.doc);
   }
@@ -804,10 +760,9 @@ export class FakeEditorBinding implements EditorBinding {
     awareness: SessionAwareness,
     plan: MountPlan,
   ): MountResult {
-    // The shipped binding's result is passed through UNTOUCHED, `replaced` and
+    // The shipped binding's result is passed through untouched, `replaced` and
     // `stale` included: what an apply displaced is the one thing the session
-    // cannot find out for itself afterwards, so a fake that summarised it away
-    // would hide exactly the defect this class exists to expose.
+    // cannot find out for itself afterwards.
     const result = this.binding.apply(notePath, text, awareness, plan);
     if (!result.ok) {
       this.refused.push(notePath);
@@ -832,15 +787,14 @@ export class FakeEditorBinding implements EditorBinding {
   private observe(notePath: string, text: Y.Text): void {
     // The leaf is resolved on every delta rather than captured at mount, so
     // `openLeaf` can put the editor back out of step afterwards. Production's
-    // observer closes over one `EditorView`; a test needs to be able to say "and
-    // then the editor was showing something else", because that is the state a
-    // mount that equalises nothing leaves behind.
+    // observer closes over one `EditorView`, but a test needs to say "and then
+    // the editor was showing something else": the state a mount that equalises
+    // nothing leaves behind.
     const observer = (event: Y.YTextEvent, tr: Y.Transaction): void => {
       const leaf = this.leaves.get(notePath);
       if (leaf === undefined) return;
-      // `YSyncPluginValue._observer`, y-sync.js:107-123. Note what is NOT here:
-      // any check that the editor's document is the length these offsets assume.
-      // That absence is the production defect, and it belongs in the fake.
+      // `YSyncPluginValue._observer` in y-codemirror.next. Like it, nothing here
+      // checks that the editor's document is the length these offsets assume.
       if (tr.origin === this) return;
       const changes: Array<{ from: number; to: number; insert: string }> = [];
       let pos = 0;
@@ -894,16 +848,15 @@ export class FakeDocs implements DocPort {
     this.contents.set(room, text);
   }
 
-  /** Simulate "the content doc never synced" (spec test 20). Rooms default to synced. */
+  /** Simulate "the content doc never synced". Rooms default to synced. */
   setSynced(room: string, synced: boolean): void {
     this.syncedRooms.set(room, synced);
   }
 
   /**
    * Simulate "the update never came back from the server". Rooms default to
-   * confirming, so a caller that ignores the flag is exercised by every other
-   * test and only fails where the flag is deliberately turned off — which is the
-   * point: invariant I17 says an unconfirmed flush is a retry, not a completion.
+   * confirming, so a caller that ignores the flag only fails where it is turned
+   * off: an unconfirmed flush is a retry, not a completion.
    */
   setFlushConfirmed(room: string, confirmed: boolean): void {
     this.flushConfirms.set(room, confirmed);
@@ -945,8 +898,8 @@ export class FakeDocs implements DocPort {
     this.opens.set(room, this.openCount(room) + 1);
     this.totals.set(room, this.totalOpens(room) + 1);
     // A handle is returned even when the room never synced. Branching on `synced`
-    // is the CALLER's obligation (invariant I4); a fake that withheld the handle
-    // would hide a caller that ignores the flag.
+    // is the caller's obligation; withholding the handle would hide a caller that
+    // ignores the flag.
     return { text: this.text(room), synced: this.syncedRooms.get(room) ?? true, handle };
   }
 
@@ -959,7 +912,7 @@ export class FakeDocs implements DocPort {
     if (this.closedHandles.has(h.id)) {
       throw new Error(`FakeDocs.insertIfEmpty: handle is closed (${h.room})`);
     }
-    if (this.text(h.room) !== '') return false;   // invariant I5
+    if (this.text(h.room) !== '') return false;   // never writes over existing content
     this.contents.set(h.room, text);
     return true;
   }
@@ -997,18 +950,17 @@ export class FakeDocs implements DocPort {
 
 // ============================================================ FakeBlobs
 
-// The content-addressed store, in memory (spec §8.5). It gets the same rigour as
-// `FakeVault` because the same reasoning applies: the store is where "the bytes
-// exist" is decided, and a fake that answers that question more generously than
-// the real one would let every downstream test pass while a peer's attachment is
-// silently unrecoverable.
+// The content-addressed store, in memory. It gets the same rigour as `FakeVault`:
+// the store is where "the bytes exist" is decided, and a fake that answered more
+// generously than the real one would let every downstream test pass while a
+// peer's attachment is silently unrecoverable.
 //
-// Three refusals are modelled separately on purpose (spec §8.3):
-//  - `has` THROWS on transport failure. It never answers `false` for "I could not
-//    ask", because a definite `false` at delete time means RESCUE (I2).
-//  - `put` returns FALSE for a refusal the user must be told about, with the
-//    reason in `lastError`, and THROWS for transport, which the caller retries.
-//  - `get` returns NULL for every failure at all, verified by DIGEST before it
+// Three refusals are modelled separately on purpose:
+//  - `has` throws on transport failure. It never answers `false` for "I could not
+//    ask", because a definite `false` at delete time means rescue.
+//  - `put` returns false for a refusal the user must be told about, with the
+//    reason in `lastError`, and throws for transport, which the caller retries.
+//  - `get` returns null for every failure, and verifies the digest before it
 //    returns anything, so an incomplete or corrupted fetch is a no-op rather than
 //    a partial write.
 
@@ -1054,9 +1006,8 @@ export class FakeBlobs implements BlobPort {
 
   /**
    * Model bytes that no longer hash to the key they are stored under, keeping the
-   * LENGTH identical so only a digest check can catch it. Its whole job is to
-   * prove `get` returns null and writes nothing, rather than putting bad bytes on
-   * a user's disk.
+   * length identical so only a digest check can catch it: `get` must return null
+   * rather than put bad bytes on a user's disk.
    */
   corrupt(sha256: string): void {
     const stored = this.objects.get(sha256);
@@ -1072,15 +1023,13 @@ export class FakeBlobs implements BlobPort {
   }
 
   /**
-   * Fail exactly the next call of `op`, IN THE SHAPE THAT `op` FAILS IN (§8.3).
-   * `has`, `put` and `limits` THROW the error; `get` answers NULL with the error
+   * Fail exactly the next call of `op`, in the shape that `op` fails in.
+   * `has`, `put` and `limits` throw the error; `get` answers null with the error
    * in `lastError`. Queues, so it can be called twice.
    *
-   * `get` has no way to throw here, deliberately. `ObsidianBlobPort.get` catches
-   * everything and answers null for every failure there is — its header says so,
-   * and the reconciler is written against exactly that. A fake that threw from
-   * `get` would let a test drive a shape production cannot produce and "prove"
-   * that a caller handles an exception it will never be handed.
+   * `get` cannot be made to throw: `ObsidianBlobPort.get` catches everything and
+   * answers null, and the reconciler is written against that. A throwing fake
+   * would let a test "prove" a caller handles an exception it is never handed.
    */
   failNext(op: BlobOp, error: Error): void {
     const queue = this.failures.get(op);
@@ -1088,7 +1037,7 @@ export class FakeBlobs implements BlobPort {
     else this.failures.set(op, [error]);
   }
 
-  /** Make exactly the next `put` REFUSE: resolves false, `lastError` carries why. */
+  /** Make exactly the next `put` refuse: resolves false, `lastError` carries why. */
   refuseNextPut(error: unknown): void {
     this.putRefusals.push(error);
   }
@@ -1127,7 +1076,7 @@ export class FakeBlobs implements BlobPort {
    * Chunked, resumable PATCH, collapsed to one step. False for a refusal the user
    * must be told about; throws for transport. Resolves true only for a stored
    * object whose digest the store itself recomputed — a `put` whose bytes do not
-   * hash to the URL's `<sha>` stores NOTHING.
+   * hash to the URL's `<sha>` stores nothing.
    */
   async put(
     sha256: string,
@@ -1137,13 +1086,12 @@ export class FakeBlobs implements BlobPort {
     this.record('put', [sha256, data.length]);
     this.maybeFail('put');
 
-    // `ObsidianBlobPort.put` refuses a zero-length object before it makes any
-    // request at all: `bytes a-b/total` has no spelling for one, so the routes
-    // cannot express it. Nothing offers one today — the publish settle check
-    // refuses a 0-byte file upstream — which is precisely why the fake and the
-    // port would drift here without anybody noticing.
+    // `ObsidianBlobPort.put` refuses a zero-length object before any request:
+    // `bytes a-b/total` has no spelling for one. Nothing upstream offers one (the
+    // publish settle check refuses a 0-byte file), so the fake and the port could
+    // drift here unnoticed.
     //
-    // Checked BEFORE `putRefusals`, because those model server answers (413, 507,
+    // Checked before `putRefusals`, because those model server answers (413, 507,
     // 422) and an object that is never sent cannot receive one.
     if (data.length === 0) {
       this.lastError = new BlobDigestMismatch(`put(${sha256}): refusing a zero-length object`);
@@ -1153,10 +1101,9 @@ export class FakeBlobs implements BlobPort {
       this.lastError = this.putRefusals.shift();
       return false;
     }
-    // The TYPES are the real port's, not plain Errors. `lastError` is what the
+    // The real port's error types, not plain Errors: `lastError` is what the
     // publish queue keeps for diagnostics and what the reconciler reads to tell a
-    // 404 from a hiccup; a fake that flattened the family to `Error` would make
-    // any future check on one of them untestable through the fakes.
+    // 404 from a hiccup.
     if (data.length > this.limitsValue.maxFileBytes) {
       this.lastError = new BlobTooLarge(
         `too large: ${data.length} > ${this.limitsValue.maxFileBytes}`,
@@ -1175,7 +1122,7 @@ export class FakeBlobs implements BlobPort {
   }
 
   /**
-   * Resumable, Range-based GET, digest-verified BEFORE returning. Null on any
+   * Resumable, Range-based GET, digest-verified before returning. Null on any
    * failure at all: an incomplete or unverifiable fetch is a no-op, never a
    * partial write.
    */
@@ -1186,9 +1133,7 @@ export class FakeBlobs implements BlobPort {
     onProgress?: (received: number, total: number) => void,
   ): Promise<Uint8Array | null> {
     this.record('get', [sha256, expectBytes]);
-    // An injected failure answers NULL here, never a throw: `ObsidianBlobPort.get`
-    // catches every failure there is and returns null, so a thrown `get` is a
-    // world production cannot produce. See `failNext`.
+    // An injected failure answers null, never a throw. See `failNext`.
     if (this.nextFailure('get') !== undefined) return null;
 
     if (signal?.aborted === true) {
@@ -1197,14 +1142,12 @@ export class FakeBlobs implements BlobPort {
     }
     const stored = this.objects.get(sha256);
     if (stored === undefined) {
-      // The TYPE matters, not just the null. `ObsidianBlobPort` answers a 404 with
-      // `BlobUnavailable` and everything else with one of the other five, and the
-      // reconciler reads that difference to tell "the store no longer holds these
-      // bytes" from "the network did not answer" — the first is reported to the
-      // user as unavailable, the second is retried. A fake that flattened both to
-      // a plain Error would make that check untestable, and the check is the only
-      // thing standing between a hiccuping proxy and telling somebody their
-      // attachment is lost.
+      // The type matters, not just the null. `ObsidianBlobPort` answers a 404 with
+      // `BlobUnavailable` and everything else with another type, and the
+      // reconciler reads that difference: "the store no longer holds these bytes"
+      // is reported to the user as unavailable, "the network did not answer" is
+      // retried, so a hiccuping proxy does not tell somebody their attachment is
+      // lost.
       this.lastError = new BlobUnavailable(`no such object: ${sha256}`);
       return null;
     }
@@ -1238,8 +1181,8 @@ export class FakeBlobs implements BlobPort {
 
   /**
    * Pop the injected failure for `op` and record it as the reason, or undefined
-   * when none is queued. WHETHER it throws is the caller's business: the four
-   * methods fail in three different shapes and this must not flatten them.
+   * when none is queued. Whether it throws is the caller's business: the four
+   * methods fail in different shapes and this must not flatten them.
    */
   private nextFailure(op: BlobOp): unknown {
     const queue = this.failures.get(op);
@@ -1249,7 +1192,7 @@ export class FakeBlobs implements BlobPort {
     return error;
   }
 
-  /** For the three methods that THROW on a transport failure: has, put, limits. */
+  /** For the three methods that throw on a transport failure: has, put, limits. */
   private maybeFail(op: BlobOp): void {
     const error = this.nextFailure(op);
     if (error !== undefined) throw error;
@@ -1259,57 +1202,46 @@ export class FakeBlobs implements BlobPort {
 // ============================================================ FakeMux
 
 /**
- * A mux server and its transport, in memory (P3 spec §7).
+ * A mux server and its transport, in memory.
  *
- * ⚠ WHY THIS ONE HAS TO BE ABLE TO PARTITION PER ROOM. Five fakes in this repo
- * have already hidden a defect by not being able to SAY the failure — the editor
- * fake that modelled every mount as total success is the expensive one, and the
- * server's own `FakeSocket` grew `holdsWrites` for the same reason last round.
- * The failures the later P3 slices live in are per-ROOM, not per-client: one
- * room's frames stop while every other room on the same socket keeps flowing,
- * and the question is whether that room alone goes `unsynced` (I24) or whether
- * something downstream treats a live link as proof about it. A fake with only a
- * whole-client `goOffline` cannot express that sentence, and a suite written
- * against it would pass with the bug in.
+ * It partitions per room because the failures worth testing are per room, not
+ * per client: one room's frames stop while every other room on the same socket
+ * keeps flowing, and the question is whether that room alone goes `unsynced` or
+ * whether something downstream treats a live link as proof about it. A fake with
+ * only a whole-client `goOffline` cannot express that.
  *
- * So `cut(room)` drops that room's frames in BOTH directions while the socket
+ * So `cut(room)` drops that room's frames in both directions while the socket
  * stays up and every other room keeps working, and `hold(room)` parks them so
  * they can be released later, out of order with respect to the rooms that kept
  * flowing.
  *
  * The server half is a faithful-enough `DocHub`: one `Y.Doc` per room, a
  * SyncStep1 written the first time a socket names a room, `readSyncMessage` for
- * the sync tag, and awareness relayed to the room's other sockets. That fidelity
- * is what lets the SAME `MuxRoom` be driven here and against the real server in
- * the structural suite, which is the only way to know the two agree.
+ * the sync tag, and awareness relayed to the room's other sockets. That lets the
+ * same `MuxRoom` be driven here and against the real server in the structural
+ * suite, which is how to know the two agree.
  *
- * ⚠ AND FROM SLICE 4 IT HAS A COST MODEL, which is the one thing it could not
- * say. Every failure the P3 spec's §4 measured against a real process is a cost
- * failure — a socket terminated at a buffer bound, a room past a per-socket cap
- * whose frames are silently dropped — and this fake had no buffer, no cap and no
- * per-room counters at all. So "the client must pace itself because the server
- * does not" (§4, and it is the one thing the client half has to guarantee) had
- * no failure any unit test could produce: an unpaced client and a paced one were
- * the same observation. The three knobs below are the whole of that model, and
- * the control that proves they work is in `fakes.test.ts`: an unpaced burst
- * against a bound below the seeded total DIES at 1006, and the same burst in
- * waves LIVES.
+ * It also has a cost model. The real server's failures under load are cost
+ * failures (a socket terminated at a buffer bound, a room past a per-socket cap
+ * whose frames are silently dropped), and the client must pace itself because
+ * the server does not; without a bound, an unpaced client and a paced one look
+ * the same. The delivery mode, the buffer bound and the room cap are the whole of
+ * that model. `fakes.test.ts` holds the control: an unpaced burst against a bound
+ * below the seeded total dies at 1006, and the same burst in waves lives.
  */
 export type FakeMuxOpenMode = 'sync' | 'deferred';
 
 /**
  * How the server's writes reach the client.
  *
- * `'immediate'` hands each frame to `onmessage` inside the call that produced it,
- * which is what this fake has always done and what every existing test is
- * written against.
+ * `'immediate'` (the default) hands each frame to `onmessage` inside the call
+ * that produced it.
  *
  * `'deferred'` puts it in the socket's outbox and drains on a microtask (or on
- * `FakeMux.drain()`). ⚠ THAT IS THE ONLY MODE IN WHICH THE BOUND MEANS ANYTHING,
- * and the reason is §4's correction: the server writes every full-state answer
- * *before any peer can drain one*, so the peak is the BURST and not the link. A
- * mode that delivers synchronously has no burst to measure — the buffer is empty
- * again by the time the next frame is written — and would report every client as
+ * `FakeMux.drain()`). Only in this mode does the buffer bound mean anything: the
+ * server writes every full-state answer before any peer can drain one, so the
+ * peak is the burst and not the link. Synchronous delivery empties the buffer
+ * before the next frame is written and would report every client as
  * well-behaved.
  */
 export type FakeMuxDeliveryMode = 'immediate' | 'deferred';
@@ -1322,37 +1254,37 @@ export interface FakeMuxOptions {
    */
   openMode?: FakeMuxOpenMode;
   /**
-   * Behave like a server from before P3: accept the socket, answer with a RAW
-   * y-websocket SyncStep1 that is not a mux frame, and ignore every frame sent.
+   * Behave like a server without mux support: accept the socket, answer with a
+   * raw y-websocket SyncStep1 that is not a mux frame, and ignore every frame
+   * sent.
    *
-   * Those are the measured bytes — `[0x00, 0x00, 0x01, 0x00]` — from a server
-   * checked out at the last commit before the mux work. It is what makes the
-   * legacy detector testable without a second process.
+   * Those are the bytes such a server was measured sending,
+   * `[0x00, 0x00, 0x01, 0x00]`. They make the legacy detector testable without a
+   * second process.
    */
   legacy?: boolean;
-  /** See `FakeMuxDeliveryMode`. Defaults to `'immediate'`, which is master's. */
+  /** See `FakeMuxDeliveryMode`. Defaults to `'immediate'`. */
   deliveryMode?: FakeMuxDeliveryMode;
   /**
    * `MUX_HARD_BUFFERED_BYTES`, in miniature. Zero (the default) is no bound.
    *
    * The server's outbox may not grow past it: a frame that would cross it is not
-   * written, the socket is TERMINATED with 1006, and the queue goes with it.
-   * That is the shipped rule exactly — the test is
-   * `queued + frame.byteLength > bound`, taken BEFORE the write, because the
-   * first version of the real one read the buffer *after* and its true bound was
-   * "128 MiB plus one message", which is one whole room's state and is capped by
+   * written, the socket is terminated with 1006, and the queue goes with it.
+   * As in the shipped rule, the test is `queued + frame.byteLength > bound`,
+   * taken before the write. Read after the write, the true bound would be the
+   * bound plus one message, which is one whole room's state and capped by
    * nothing.
    */
   hardBufferedBytes?: number;
   /**
    * `MUX_MAX_ROOMS_PER_SOCKET`, in miniature. Zero (the default) is no cap.
    *
-   * A socket holding this many rooms silently DROPS the first frame for a new
-   * one — no reply, no error, no close, exactly as `server/mux.js` does. It
-   * counts, and it heals: leave a room and the next frame for the refused one
-   * opens it. That healing is not decoration. It is the difference between "the
-   * client is refused past the cap" and "the client waits forever on a dead
-   * handler", which is the shape the roster's own ceiling exists to avoid.
+   * A socket holding this many rooms silently drops the first frame for a new
+   * one (no reply, no error, no close), as `server/mux.js` does. It counts, and
+   * it heals: leave a room and the next frame for the refused one opens it. That
+   * is the difference between "the client is refused past the cap" and "the
+   * client waits forever on a dead handler", which the roster's own ceiling
+   * exists to avoid.
    */
   maxRooms?: number;
 }
@@ -1372,7 +1304,7 @@ function emptyCounts(): RoomCounts {
 }
 
 export class FakeMux {
-  /** The SERVER's document for each room. */
+  /** The server's document for each room. */
   readonly docs = new Map<string, Y.Doc>();
   /** Every socket this mux ever handed out, open or not. */
   readonly sockets: FakeMuxSocket[] = [];
@@ -1411,7 +1343,7 @@ export class FakeMux {
      * First frames dropped because the socket already held `maxRooms` rooms.
      *
      * The real endpoint answers such a frame with nothing at all, so this counter
-     * is the ONLY way the refusal is visible from anywhere: from the client's
+     * is the only way the refusal is visible from anywhere: from the client's
      * side a capped room and a room whose answer is merely slow are the same
      * silence.
      */
@@ -1421,12 +1353,9 @@ export class FakeMux {
     /**
      * The high-water mark of queued bytes across every socket, ever.
      *
-     * ⚠ MEASURED UNDER THE BOUND, and that is the promise, not an accident of
-     * sampling: the bound is tested BEFORE a frame joins the queue, so this
-     * number can never read above `hardBufferedBytes`. §4 makes exactly that
-     * promise about the real endpoint ("`bufferedAmount` is never observed above
-     * the bound, on any socket, at any instant") and it is the promise the first
-     * version of the real bound broke by reading the buffer after the write.
+     * Never above `hardBufferedBytes`, by construction rather than by sampling:
+     * the bound is tested before a frame joins the queue. The real endpoint
+     * promises the same of `bufferedAmount`, on any socket, at any instant.
      */
     peakQueuedBytes: 0,
   };
@@ -1436,12 +1365,11 @@ export class FakeMux {
     this.deliveryMode = options.deliveryMode ?? 'immediate';
     this.hardBufferedBytes = options.hardBufferedBytes ?? 0;
     this.maxRooms = options.maxRooms ?? 0;
-    // ⚠ A legacy server's whole tell is a message it writes UNPROMPTED on
-    // connect, and a socket that is already open when the link's factory returns
-    // has nowhere to put it: the link has not assigned `onmessage` yet. So the
-    // old-server fake opens on a later turn, which is what a real socket does
-    // anyway. A test that wants the greeting has to await one microtask, and
-    // that await is the honest part.
+    // A legacy server's tell is a message it writes unprompted on connect, and a
+    // socket already open when the link's factory returns has nowhere to put it:
+    // the link has not assigned `onmessage` yet. So the legacy fake opens on a
+    // later turn, as a real socket does; a test that wants the greeting awaits
+    // one microtask.
     this.openMode = options.openMode ?? (this.legacy ? 'deferred' : 'sync');
   }
 
@@ -1474,14 +1402,14 @@ export class FakeMux {
     return this.doc(room).getText('content').toString();
   }
 
-  /** Put something in a room BEFORE anybody connects — a workspace with history. */
+  /** Put something in a room before anybody connects — a workspace with history. */
   seed(room: string, text: string): void {
     this.doc(room).getText('content').insert(0, text);
   }
 
   // ---------------------------------------------------------- partition
 
-  /** Cut ONE room's traffic, both directions, with the socket still up. */
+  /** Cut one room's traffic, both directions, with the socket still up. */
   cut(room: string): void { this.cutRooms.add(room); }
 
   heal(room: string): void { this.cutRooms.delete(room); }
@@ -1497,13 +1425,10 @@ export class FakeMux {
     const mine = this.parked.filter((f) => f.room === room);
     for (const frame of mine) this.parked.splice(this.parked.indexOf(frame), 1);
     for (const frame of mine) {
-      // ⚠ THROUGH `dispatch`, NOT STRAIGHT AT THE CLIENT. A released frame is the
-      // server writing it again, so it meets the buffer the same way every other
-      // write does: in `'immediate'` delivery this is byte-for-byte what it
-      // always did, and in `'deferred'` it joins the outbox and is bounded. A
-      // release that reached past the queue would be a way for a test to move
-      // bytes the bound never saw, which is a fake that cannot express the
-      // failure it was built for.
+      // Through `dispatch`, not straight at the client: a released frame is the
+      // server writing it again, so it meets the buffer like every other write
+      // (delivered at once in `'immediate'`, queued and bounded in `'deferred'`).
+      // Otherwise a test could move bytes the bound never saw.
       if (frame.inbound) frame.socket.deliverToServer(frame.room, frame.payload);
       else frame.socket.dispatch(frame.room, frame.payload);
     }
@@ -1548,18 +1473,17 @@ export class FakeMux {
   // ---------------------------------------------------------- per-room counters
 
   /**
-   * Frames this room DELIVERED to a client, on any socket.
+   * Frames this room delivered to a client, on any socket.
    *
-   * ⚠ ALL FIVE OF THE CLIENT-FACING COUNTERS ARE TAKEN AT THE CLIENT'S EDGE OF
-   * THE WIRE, which is the same place `rooms.mjs`'s `framesFor` reads them off a
-   * real socket — so a claim written against this fake and the same claim written
-   * against the real server are the same sentence. `framesTo` therefore counts
-   * what reached `onmessage`: a room that is `cut` counts none, and a room that
-   * is `duplicate`d counts two per frame, because that is what the client got.
+   * All five client-facing counters are taken at the client's edge of the wire,
+   * where `rooms.mjs`'s `framesFor` reads them off a real socket, so a claim
+   * means the same against this fake and against the real server. `framesTo`
+   * counts what reached `onmessage`: a `cut` room counts none, and a
+   * `duplicate`d room counts two per frame, because the client got two.
    */
   framesTo(room: string): number { return this.perRoom.get(room)?.framesTo ?? 0; }
 
-  /** Frames the CLIENT wrote for this room, gated or not — what it put on the wire. */
+  /** Frames the client wrote for this room, gated or not — what it put on the wire. */
   framesFrom(room: string): number { return this.perRoom.get(room)?.framesFrom ?? 0; }
 
   /**
@@ -1572,16 +1496,12 @@ export class FakeMux {
   leavesFor(room: string): number { return this.perRoom.get(room)?.leavesFor ?? 0; }
 
   /**
-   * Times the SERVER lazily opened this room — cumulative, across every socket.
+   * Times the server lazily opened this room, cumulative across every socket.
    *
-   * ⚠ CUMULATIVE IS THE STRONGER READING, and it is deliberate. The claim this
-   * exists for is "the room was continuously open on the server across N
-   * hydrate/evict cycles", i.e. the switchover never rebuilt the subscription.
-   * A per-socket count would answer that question for whichever socket the test
-   * happened to look at, and would silently miss a reconnect that reopened
-   * everything. This one catches it: a link that reconnected legitimately reads
-   * 2, and a test that means "and it never reconnected either" gets that for
-   * free.
+   * Cumulative on purpose: the claim this serves is "the room stayed open on the
+   * server across N hydrate/evict cycles", i.e. the switchover never rebuilt the
+   * subscription. A per-socket count would miss a reconnect that reopened
+   * everything; this one reads 2 after a reconnect.
    */
   openCount(room: string): number { return this.perRoom.get(room)?.opens ?? 0; }
 
@@ -1635,8 +1555,8 @@ const SYNC_STEP2 = 1;
  * The sync sub-tag of a payload, or null when it is not a sync message at all.
  *
  * Read-only and total: a malformed payload, an empty one and an awareness
- * message all answer null rather than throwing, because this is an instrument
- * and an instrument that can take the run down is worse than no instrument.
+ * message all answer null rather than throwing, so the instrument cannot take
+ * the run down.
  */
 function syncSubTag(payload: Uint8Array): number | null {
   try {
@@ -1652,8 +1572,8 @@ function syncSubTag(payload: Uint8Array): number | null {
  * One socket to `FakeMux`, satisfying `MuxLink`'s `MuxSocket` structurally.
  *
  * The server logic lives here rather than in `FakeMux` because a room is opened
- * PER SOCKET — that is what `DocHub.handleConnection` does, and it is why the
- * first frame for a room gets a SyncStep1 back before anything else.
+ * per socket, as `DocHub.handleConnection` does, which is why the first frame
+ * for a room gets a SyncStep1 back before anything else.
  */
 export class FakeMuxSocket {
   readyState = 0;
@@ -1673,12 +1593,10 @@ export class FakeMuxSocket {
   /**
    * When true, `bufferedAmount` grows by what is written and never drains.
    *
-   * ⚠ NOT THE SERVER'S BOUND, and the two must not be confused. This is the
-   * CLIENT's send buffer, which is what `MuxRoom`'s ack reads through
-   * `link.rawSocket.bufferedAmount` to decide whether a flush should wait. The
-   * outbox below is the SERVER's, which is what `MUX_HARD_BUFFERED_BYTES`
-   * bounds. Opposite ends of one wire, and only one of them can terminate a
-   * socket.
+   * This is the client's send buffer, which `MuxRoom`'s ack reads through
+   * `link.rawSocket.bufferedAmount` to decide whether a flush should wait. It is
+   * not the server's outbox below, which `MUX_HARD_BUFFERED_BYTES` bounds and
+   * which alone can terminate a socket.
    */
   holdsWrites = false;
 
@@ -1686,7 +1604,7 @@ export class FakeMuxSocket {
   private readonly updateHandlers = new Map<string, (u: Uint8Array, o: unknown) => void>();
 
   /**
-   * The SERVER's unsent frames for this socket, and their encoded sizes.
+   * The server's unsent frames for this socket, and their encoded sizes.
    *
    * Only ever non-empty in `'deferred'` delivery. It is the thing the bound
    * bounds, and the thing a burst fills before the client can read a byte of it.
@@ -1717,15 +1635,14 @@ export class FakeMuxSocket {
     if (frame === null) { this.sentRaw.push(data.slice()); return; }
     this.sent.push({ room: frame.room, payload: frame.payload });
     this.mux.stats.framesIn += 1;
-    // ⚠ COUNTED HERE, BEFORE THE GATES AND BEFORE THE LEGACY BRANCH: these three
-    // are facts about what the CLIENT wrote, and a room that is `cut` was still
-    // written to. See `FakeMux.framesTo` for the rule.
+    // Counted before the gates and the legacy branch: these three are facts about
+    // what the client wrote, and a `cut` room was still written to.
     const from = this.mux.counts(frame.room);
     from.framesFrom += 1;
     if (frame.payload.byteLength === 0) from.leavesFor += 1;
     else if (syncSubTag(frame.payload) === SYNC_STEP1) from.step1sFrom += 1;
-    // A pre-P3 server reads this as a y-websocket message whose tag is the room
-    // name's length, finds no handler for it, and does nothing at all.
+    // A server without mux support reads this as a y-websocket message whose tag
+    // is the room name's length, finds no handler for it, and does nothing.
     if (this.mux.legacy) return;
     if (this.mux.gate(this, frame.room, frame.payload, true) !== 'pass') return;
     this.deliverToServer(frame.room, frame.payload);
@@ -1740,18 +1657,17 @@ export class FakeMuxSocket {
   /** Drain whatever `holdsWrites` accumulated, the way a reading peer would. */
   drain(): void { this.bufferedAmount = 0; }
 
-  /** Bytes the SERVER is holding for this socket right now. Never above the bound. */
+  /** Bytes the server is holding for this socket right now. Never above the bound. */
   get queuedBytes(): number { return this.queued; }
 
   /**
    * Deliver everything queued, in arrival order, now.
    *
-   * ⚠ IT DRAINS WHAT THE DRAIN ITSELF PRODUCES. Handing a frame to the client
-   * makes the client answer on this same stack, and the answer makes the server
-   * write again; a drain that stopped at the frames it found would leave the
-   * second half of every handshake sitting in the outbox until some later
-   * microtask, which is not what a socket that is being read does. The loop
-   * terminates because the sync protocol does: a Step2 is answered with nothing.
+   * It drains what the drain itself produces: handing a frame to the client makes
+   * the client answer on this same stack, and the answer makes the server write
+   * again. Stopping at the frames found would leave the second half of every
+   * handshake in the outbox until a later microtask, which a socket being read
+   * does not do. The loop ends because a Step2 is answered with nothing.
    */
   drainOutbox(): void {
     this.drainScheduled = false;
@@ -1763,18 +1679,17 @@ export class FakeMuxSocket {
     }
   }
 
-  /** The SERVER hangs up: `MuxLink` sees a close it did not ask for. */
+  /** The server hangs up: `MuxLink` sees a close it did not ask for. */
   serverClose(code = 1006): void { this.shut(code); }
 
   /**
-   * The socket is GONE but nobody has been told yet.
+   * The socket is gone but nobody has been told yet.
    *
-   * ⚠ This is what `ws.terminate()` really does, and the reason the fake needs to
-   * be able to say it: `readyState` becomes CLOSED in the calling tick while the
-   * close EVENT arrives on a later one. In between, anything that answers "am I
-   * current?" from a latched flag is answering about a connection that is already
-   * dead. Without this knob that window is only reachable by racing a real socket,
-   * which is not a test.
+   * This is what `ws.terminate()` does: `readyState` becomes CLOSED in the
+   * calling tick while the close event arrives on a later one. In between,
+   * anything that answers "am I current?" from a latched flag is answering about
+   * a dead connection. Without this the window is only reachable by racing a
+   * real socket.
    */
   dieAbruptly(code = 1006): void {
     if (this.readyState === 3) return;
@@ -1783,7 +1698,7 @@ export class FakeMuxSocket {
   }
 
   /**
-   * The server writing one frame toward this client, THROUGH the gates.
+   * The server writing one frame toward this client, through the gates.
    *
    * This is what a test should use to push a frame: `cut`, `hold` and `duplicate`
    * all live on this path, so a test that reached past it into `deliverToClient`
@@ -1795,22 +1710,19 @@ export class FakeMuxSocket {
 
   /** @internal */
   deliverToServer(room: string, payload: Uint8Array): void {
-    // ⚠ THE LEAVE, modelled where `server/mux.js` puts it: BEFORE the lazy open,
-    // so a leave for a room this socket does not hold opens nothing. A fake that
-    // opened one would make the shipped server's one security-relevant ordering
-    // untestable from this side, and would report a fan-out that had stopped when
-    // it had not.
+    // The leave, where `server/mux.js` puts it: before the lazy open, so a leave
+    // for a room this socket does not hold opens nothing. That ordering is
+    // security-relevant on the server, and opening a room here would hide it.
     if (payload.byteLength === 0) {
       if (!this.rooms.has(room)) return;
       this.leaveRoom(room);
       return;
     }
     if (!this.rooms.has(room)) {
-      // ⚠ THE ROOM CAP, where `server/mux.js` puts it: the frame is dropped with
-      // NO reply, no error and no close, so from the client's side a capped room
-      // and a slow one are the same silence. The count is the only place the
-      // refusal is visible. It heals — leaving a room frees the slot — because
-      // the honest failure is "refused, and may open later", not "dead forever".
+      // The room cap, where `server/mux.js` puts it: the frame is dropped with no
+      // reply, no error and no close, so `stats.capped` is the only place the
+      // refusal is visible. Leaving a room frees the slot: the failure is
+      // "refused, and may open later", not "dead forever".
       if (this.mux.maxRooms > 0 && this.rooms.size >= this.mux.maxRooms) {
         this.mux.stats.capped += 1;
         return;
@@ -1843,11 +1755,9 @@ export class FakeMuxSocket {
     this.arrived(room, payload);
     this.onmessage?.({ data: frame });
     if (!this.mux.isDuplicated(room)) return;
-    // ⚠ Counted TWICE, because the client received it twice. `framesOut` used to
-    // tick once for a duplicated frame, which made the fake's own count disagree
-    // with the client's — and conservation ("every frame the wire delivered has
-    // exactly one accounted outcome") is a claim that can only be checked
-    // against what actually arrived.
+    // Counted twice, because the client received it twice: conservation (every
+    // frame the wire delivered has exactly one accounted outcome) can only be
+    // checked against what arrived.
     this.arrived(room, payload);
     this.onmessage?.({ data: frame });
   }
@@ -1883,12 +1793,9 @@ export class FakeMuxSocket {
   }
 
   /**
-   * The client left this room: stop relaying it here, exactly as
-   * `VirtualConn.shutdown` does on the real server.
-   *
-   * Taking the update handler off is the whole of the fan-out leak, expressed:
-   * without it this socket goes on being written to for a room nobody on this end
-   * is listening to any more.
+   * The client left this room: stop relaying it here, as `VirtualConn.shutdown`
+   * does on the real server. Without removing the update handler this socket
+   * would go on being written to for a room nobody on this end listens to.
    */
   private leaveRoom(room: string): void {
     const handler = this.updateHandlers.get(room);
@@ -1907,7 +1814,7 @@ export class FakeMuxSocket {
   /**
    * @internal — a frame the gates have already passed, on its way out.
    *
-   * The ONE place delivery mode is decided, so nothing can move bytes toward a
+   * The one place delivery mode is decided, so nothing can move bytes toward a
    * client without meeting the buffer. `release` comes through here too.
    */
   dispatch(room: string, payload: Uint8Array): void {
@@ -1922,13 +1829,12 @@ export class FakeMuxSocket {
   /**
    * @internal — the server's write, held until the client is read.
    *
-   * This is `MUX_HARD_BUFFERED_BYTES`'s rule and nothing else: the size test is
-   * taken BEFORE the frame joins the queue, so the queue is never observed above
-   * the bound, and a socket that would cross it is TERMINATED rather than
-   * written to — terminated, because a graceful close waits for a handshake from
-   * a peer that is by definition not reading, and would keep the memory it was
-   * meant to release. The queue goes with the socket, which is what makes the
-   * client's view of this exactly one thing: close 1006.
+   * `MUX_HARD_BUFFERED_BYTES`'s rule: the size test is taken before the frame
+   * joins the queue, so the queue is never observed above the bound, and a socket
+   * that would cross it is terminated rather than written to. Terminated, because
+   * a graceful close waits for a handshake from a peer that is not reading, and
+   * would keep the memory it was meant to release. The queue goes with the
+   * socket, so the client sees exactly one thing: close 1006.
    */
   private enqueue(room: string, payload: Uint8Array): void {
     const size = encodeMuxFrame(room, payload).byteLength;
@@ -1955,10 +1861,10 @@ export class FakeMuxSocket {
     this.readyState = 1;
     this.onopen?.({});
     if (!this.mux.legacy) return;
-    // ⚠ The measured behaviour of a pre-P3 server: a raw y-websocket SyncStep1
-    // for the room it thinks this socket is, sent unprompted on connect. Read as
-    // a mux frame it is a zero-length room name, an empty payload, and two bytes
-    // left over — which is exactly what `decodeMuxFrame` refuses.
+    // A server without mux support sends a raw y-websocket SyncStep1 for the room
+    // it thinks this socket is, unprompted, on connect. Read as a mux frame it is
+    // a zero-length room name, an empty payload and two bytes left over, which
+    // `decodeMuxFrame` refuses.
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(enc, new Y.Doc());
@@ -1966,7 +1872,7 @@ export class FakeMuxSocket {
   }
 
   private shut(code: number): void {
-    // ⚠ Guarded on "has the close event been delivered", NOT on `readyState`.
+    // Guarded on "has the close event been delivered", not on `readyState`.
     // `dieAbruptly` sets CLOSED first and delivers later, which is what a real
     // `terminate()` does; a guard that read `readyState` would swallow the very
     // event that knob exists to delay.
@@ -1989,31 +1895,29 @@ export class FakeMuxSocket {
 
 // ============================================================ platform numbers
 
-// §7.4 and §7.2 reach the engine as four plain numbers, and every class that
-// reads one takes it as a REQUIRED constructor argument — no fallback, because a
-// fallback is exactly what let `main.ts` forget one and hand a phone the desktop
+// The platform limits reach the engine as four plain numbers, and every class
+// that reads one takes it as a required constructor argument with no fallback:
+// a fallback would let `main.ts` forget one and hand a phone the desktop
 // ceilings with every test still green.
 //
-// Requiring them costs every harness in the suite the same four lines, so the
-// three shapes the engine actually asks for live here instead, spelled DESKTOP so
-// a test reading `{ ...DESKTOP_PASS_LIMITS }` can see which platform it is
-// standing on. A test about a phone overrides the one number it cares about; a
-// test that is not about sizes at all says nothing and gets the desktop values,
-// which is what it used to get from the fallbacks.
+// The three shapes the engine asks for live here so each harness need not spell
+// them out, named DESKTOP so a test reading `{ ...DESKTOP_PASS_LIMITS }` can see
+// which platform it is standing on. A test about a phone overrides the one
+// number it cares about; a test not about sizes gets the desktop values.
 
 /** What `PublishQueue`, `VaultWatcher` and `Deletions` need: the memory cap alone. */
 export const DESKTOP_MEMORY_CAP = {
   memoryCapBytes: () => BLOB_MAX_BYTES,
 };
 
-/** What `Bootstrap` needs: the cap plus §7.2's two fetch gates. */
+/** What `Bootstrap` needs: the cap plus the two auto-fetch gates. */
 export const DESKTOP_FETCH_LIMITS = {
   ...DESKTOP_MEMORY_CAP,
   autofetchMaxBytes: () => AUTOFETCH_MAX_BYTES,
   sessionBudgetBytes: () => AUTOFETCH_SESSION_BUDGET,
 };
 
-/** What `Reconciler` needs: those three plus §3.5's per-pass re-hash budget. */
+/** What `Reconciler` needs: those three plus the per-pass re-hash budget. */
 export const DESKTOP_PASS_LIMITS = {
   ...DESKTOP_FETCH_LIMITS,
   rehashBudgetBytes: () => REHASH_BUDGET_BYTES,

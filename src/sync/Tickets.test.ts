@@ -1,10 +1,9 @@
 // src/sync/Tickets.test.ts
 //
-// Invariant I9 is the frame for every test here: tickets are an OPTIMIZATION, not
-// the correctness mechanism. The watcher stays idempotent without them. So the
-// property that actually matters is not "a ticket suppresses an echo" — it is
-// "a ticket can never suppress more than exactly what was armed, and never
-// suppresses anything at all once it has aged out".
+// Tickets are an optimization, not the correctness mechanism: the watcher stays
+// idempotent without them. So the property that matters is not "a ticket
+// suppresses an echo" but "a ticket can never suppress more than exactly what was
+// armed, and never suppresses anything at all once it has aged out".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,7 +46,7 @@ test('a ticket does not match a different op or a different path', () => {
   assert.equal(t.claim('delete', 'Shared/a.md'), false, 'op must match');
   assert.equal(t.claim('create', 'Shared/b.md'), false, 'path must match');
   assert.equal(t.claim('rename', 'Shared/a.md', 'Shared/a.md'), false);
-  // I9: a non-matching claim must not consume the armed ticket either.
+  // A non-matching claim must not consume the armed ticket either.
   assert.equal(t.size(), 1);
   assert.equal(t.claim('create', 'Shared/a.md'), true);
 });

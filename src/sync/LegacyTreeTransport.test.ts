@@ -1,22 +1,22 @@
 // src/sync/LegacyTreeTransport.test.ts
 //
-// The removal-scheduled bridge (P3 spec §4 "Compatibility, and its end date").
+// The removal-scheduled bridge to servers that predate the mux.
 //
-// What is worth testing about a thing scheduled for deletion is exactly the two
-// ways it can hurt somebody before it goes:
+// What is worth testing about a thing scheduled for deletion is the two ways it
+// can hurt somebody before it goes:
 //
-//  * it fires when it should NOT — a flaky reconnect against a perfectly good
-//    server tears the whole topology down and tells the user their server is old;
-//  * it fires when it should and the plugin does not notice — `Bootstrap` is
+//  * it fires when it should not: a flaky reconnect against a good server tears
+//    the whole topology down and tells the user their server is old;
+//  * it fires when it should and the plugin does not notice: `Bootstrap` is
 //    already inside `connectTree` awaiting a transport that is being replaced
 //    under it, so a wait that does not survive the swap reports "the tree never
-//    synced", and I3 then refuses to seed anything at all against a server that
-//    is working perfectly well and is merely old.
+//    synced", and since the plugin never acts on an unsynced tree it then seeds
+//    nothing at all against a server that works and is merely old.
 //
-// The SHIPPED switcher is what runs here; only the legacy constructor is injected,
-// because a `WebsocketProvider` dials a socket in its constructor and this file is
-// about the switch rather than about y-websocket. The real old-server proof runs
-// against a real pre-P3 server process in the structural suite.
+// The shipped switcher is what runs here; only the legacy constructor is
+// injected, because a `WebsocketProvider` dials a socket in its constructor. The
+// real old-server proof runs against a real pre-mux server process in the
+// structural suite.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,13 +34,9 @@ import { TREE_ROOM, type TreeTransport } from './TreeTransport.ts';
 import { routeUnserved } from '../ui/format.ts';
 
 /**
- * The sentence, composed the way `main.ts` composes it, at THIS INSTANT.
- *
- * ⚠ THERE IS NOTHING ELSE TO ASK. `link.routeUnserved` used to be a stored
- * answer these tests could read back; every one of them now recomputes it from
- * the bridge's live probe and the link's own counters, which is what the status
- * bar does on every poll. A test that could still read a remembered value would
- * be testing something the plugin no longer has.
+ * The sentence, composed the way `main.ts` composes it, at this instant: from
+ * the bridge's live probe and the link's own counters, as the status bar does on
+ * every poll. There is no stored answer to read back.
  */
 function saysUnserved(witness: RouteWitness, link: MuxLink): boolean {
   return routeUnserved({
@@ -54,11 +50,6 @@ function saysUnserved(witness: RouteWitness, link: MuxLink): boolean {
 // ---------------------------------------------------------------- fixtures
 
 const CONFIG = { serverUrl: 'ws://host:1234', serverKey: 'sk', workspaceId: 'ws-1' };
-
-// ⚠ A `sleep` USED TO LIVE HERE, and it went with the mechanism it served: the
-// only test that needed real elapsed time was the one asserting the mux dial had
-// been widened to what the probe measured. Nothing in this file times anything
-// any more, which is the point of the round.
 
 /** Today's topology, without the socket. Only its lifecycle is under test. */
 class StubLegacy implements TreeTransport {
@@ -81,11 +72,8 @@ class StubLegacy implements TreeTransport {
       };
       this.waiters.add(settle);
       const timer = setTimeout(() => settle(this.synced), ms);
-      // ⚠ UNREF'd, and it is the bridge that made this matter. `startProbe` now
-      // asks its probe `whenSynced(TREE_SYNC_TIMEOUT_MS)`, so every case where the
-      // probe never arrives leaves a fifteen-second REF'd timer holding the test
-      // process open long after its assertions are done — which is exactly the
-      // shape a previous round wrote down as "the suite hangs".
+      // Unref'd, so a wait that is never answered cannot hold the test process
+      // open after its assertions are done.
       (timer as unknown as { unref?: () => void }).unref?.();
     });
   }
@@ -114,14 +102,12 @@ class StubLegacy implements TreeTransport {
   }
 
   /**
-   * The socket under a probe that HAD synced closing: a killed server, a dropped
+   * The socket under a probe that had synced closing: a killed server, a dropped
    * Wi-Fi association, a firewall DROP, a laptop lid.
    *
-   * ⚠ THE REAL PROVIDER DOES THIS BY ITSELF, which is the whole reason the
-   * sentence is read off it rather than recorded. `y-websocket` clears `synced`
-   * in its close handler and again on the reconnecting transition, so the bridge
-   * needs no notification, no listener and no retraction: the next render simply
-   * computes a different value.
+   * The real provider does this by itself: `y-websocket` clears `synced` in its
+   * close handler and again on the reconnecting transition, so the bridge needs
+   * no notification and the next render computes a different value.
    */
   goDark(): void {
     this.synced = false;
@@ -129,12 +115,11 @@ class StubLegacy implements TreeTransport {
   }
 
   /**
-   * The socket OPEN and the handshake never completing — a deaf per-room route,
-   * which is the probe's version of the failure `MUX_IDLE_TIMEOUT_MS` exists for.
+   * The socket open and the handshake never completing: a deaf per-room route,
+   * the probe's version of the failure `MUX_IDLE_TIMEOUT_MS` exists for.
    *
-   * ⚠ IT FIRES `onConnected`, because that transition is real: this is a socket
-   * that opened. What never arrives is the sync, which is the only thing that
-   * makes the probe able to answer anything.
+   * It fires `onConnected`, because the socket did open; what never arrives is
+   * the sync, the only thing that lets the probe answer.
    */
   openOnly(): void {
     this.connected = true;
@@ -142,13 +127,13 @@ class StubLegacy implements TreeTransport {
   }
 
   /**
-   * Synced, without the `status: connected` transition.
+   * Synced, without the `status: connected` transition: the probe answering and
+   * nothing else happening.
    *
-   * ⚠ NOT A CONVENIENCE. `arrive()` fires the bridge's own `onConnected`, which
-   * calls `link.connect({ immediate: true })` and can produce a fresh refused dial
-   * in the same synchronous turn — so a test using it cannot tell a verdict
-   * reached from THAT refusal apart from one reached by the probe's answer alone.
-   * This is the probe answering and nothing else happening.
+   * `arrive()` fires the bridge's own `onConnected`, which calls
+   * `link.connect({ immediate: true })` and can produce a fresh refused dial in
+   * the same synchronous turn, so a test using it cannot tell a verdict reached
+   * from that refusal apart from one reached by the probe's answer alone.
    */
   syncOnly(): void {
     this.synced = true;
@@ -167,9 +152,9 @@ interface Harness {
 }
 
 /**
- * The SHIPPED `openTreeTransport`, over a `FakeMux` that is either a current
- * server or a pre-P3 one. When it is the old one, the verdict comes from
- * `MuxLink`'s real detector reading the real bytes an old server sends.
+ * The shipped `openTreeTransport`, over a `FakeMux` that is either a current
+ * server or one from before the mux. With the old one, the verdict comes from
+ * `MuxLink`'s real detector reading the bytes an old server sends.
  */
 function harness({ legacy = false } = {}): Harness {
   const mux = new FakeMux(legacy ? { legacy: true } : {});
@@ -198,12 +183,10 @@ function harness({ legacy = false } = {}): Harness {
 /**
  * `node:test`'s file-level `after`, reached off the `test` function itself.
  *
- * ⚠ NOT AN IMPORT, and the reason is the toolchain rather than taste: this repo
- * pins `@types/node` at 16, which predates `node:test` having an `after` export,
- * so `import { after }` type-checks as an error against a runtime that has it.
- * The runtime object is the same function either way — Node hangs `after`,
- * `before`, `describe` and `it` off the exported `test` — so this is the same
- * hook, named where the types can see it.
+ * Not an import: this repo pins `@types/node` at 16, which predates the `after`
+ * export, so `import { after }` fails to type-check against a runtime that has
+ * it. Node hangs `after`, `before`, `describe` and `it` off the exported `test`,
+ * so this is the same hook.
  */
 const afterAll = (test as unknown as { after: (fn: () => void) => void }).after;
 
@@ -345,16 +328,14 @@ test('the notice says what the user can act on, and never names an endpoint', ()
 // ---------------------------------------------------------------- removability
 
 test('the bridge is ONE file, and the permanent transport names nothing legacy', async () => {
-  // P3 §Rejected 6: a removal-scheduled bridge, not a second supported mode. The
-  // test of that claim is mechanical — nothing permanent may name it, or the
-  // deletion becomes an untangling.
+  // A removal-scheduled bridge, not a second supported mode. The test of that is
+  // mechanical: nothing permanent may name it, or the deletion becomes an
+  // untangling.
   const { readFileSync } = await import('node:fs');
   const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  // What matters is what would fail to COMPILE, so the check is on import
-  // specifiers rather than on prose: `TreeTransport.ts` deliberately names the
-  // bridge in a comment, because that comment is where a future maintainer reads
-  // why the interface exists at all.
+  // What matters is what would fail to compile, so the check is on import
+  // specifiers rather than on prose: a comment may name the bridge.
   const imports = (source: string): string[] => [
     ...source.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g),
   ].map((m) => m[1]);
@@ -387,10 +368,9 @@ test('the bridge is ONE file, and the permanent transport names nothing legacy',
 // ---------------------------------------------------------------- the route that will not open
 
 /**
- * A harness whose ladder can actually be walked, and which hands out a FRESH
- * legacy transport each time the switcher asks for one — because the probe and
- * the transport that eventually wins are two different questions being asked of
- * the same constructor.
+ * A harness whose ladder can be walked, and which hands out a fresh legacy
+ * transport each time the switcher asks for one, because the probe and the
+ * transport that eventually wins are separate requests to the same constructor.
  */
 function unreachableHarness({ connectTimeoutMs = 0, hang = false } = {}): {
   transport: TreeTransport & RouteWitness;
@@ -406,11 +386,10 @@ function unreachableHarness({ connectTimeoutMs = 0, hang = false } = {}): {
   const timers: Array<{ fn: () => void } | undefined> = [];
   const link = new MuxLink({
     ...CONFIG,
-    // ⚠ `hang` is the OTHER shape a route that produces nothing has, and the two
-    // must not be confused: `FakeMux.refuseConnect` throws, which is the path
-    // saying no, while this one accepts the connection and never finishes it —
-    // a black-holed upgrade, and byte-for-byte what an arbitrarily slow path
-    // looks like until it finally opens.
+    // `hang` is the other shape of a route that produces nothing:
+    // `FakeMux.refuseConnect` throws, which is the path saying no, while this
+    // accepts the connection and never finishes it. That is a black-holed
+    // upgrade, and exactly what an arbitrarily slow path looks like until it opens.
     openSocket: hang
       ? (): MuxSocket => ({
         readyState: 0,
@@ -447,12 +426,9 @@ function unreachableHarness({ connectTimeoutMs = 0, hang = false } = {}): {
 }
 
 test('a route that will not OPEN falls back once the per-room route is proved to work', () => {
-  // ⚠ MEASURED, and it is why this path exists at all: every other route into the
-  // verdict needs a socket that OPENED, so a `/_mux` upgrade refused with a 404
-  // reached nothing. Against a real server behind such a proxy:
-  // `whenSynced(15000)` false, verdict empty, `unsupportedReason` null, notice
-  // never shown, the link dialling for ever — while a plain per-room client on
-  // the SAME path synced. Afterwards: verdict and a synced tree at 1,615 ms.
+  // Every other route into the verdict needs a socket that opened, so without
+  // this path a `/_mux` upgrade refused with a 404 reaches no verdict, no notice
+  // and a link dialling for ever, while a per-room client on the same path syncs.
   const h = unreachableHarness();
   // Refused from the first dial, which is what a 404 on `/_mux` is: the route has
   // never served this link, so failed dials are still reportable evidence.
@@ -467,7 +443,7 @@ test('a route that will not OPEN falls back once the per-room route is proved to
 
   // The per-room route works. That is the other half of the evidence.
   h.made[0]?.arrive();
-  h.fire();                                      // and the mux STILL will not open
+  h.fire();                                      // and the mux still will not open
 
   assert.equal(h.link.unsupportedReason, 'unreachable');
   assert.deepEqual(h.notices, ['unreachable']);
@@ -478,13 +454,11 @@ test('a route that will not OPEN falls back once the per-room route is proved to
 });
 
 test('the adopted probe delivers the connected transition it was already past', () => {
-  // ⚠ MEASURED, and it is the only exit from read-only. `main.ts` registers
-  // `onConnected` -> `Bootstrap.onReconnect`, which is both the §4.6 reconnect
-  // pass and the one thing that clears `_readOnlyReason`. On the `unreachable`
-  // path the adopted probe is already connected — that IS the premise of the
-  // verdict — so a handler registered after the swap sees nothing at all.
-  // Against a real server behind a 404-ing proxy: verdict at 2,002 ms, `synced`
-  // true from then on, ZERO fires across 32 s of samples.
+  // This is the only exit from read-only. `main.ts` registers `onConnected` ->
+  // `Bootstrap.onReconnect`, which is both the reconnect pass and the one thing
+  // that clears `_readOnlyReason`. On the `unreachable` path the adopted probe is
+  // already connected, which is the premise of the verdict, so a handler
+  // registered after the swap sees nothing at all.
   const h = unreachableHarness();
   let fires = 0;
   h.transport.onConnected(() => { fires += 1; });
@@ -502,12 +476,10 @@ test('the adopted probe delivers the connected transition it was already past', 
 });
 
 test('a route that already served this link is never demoted, and no probe is built', () => {
-  // ⚠ MEASURED, and it is the same rule from the other side. `unreachable` needs
-  // failed dials, and an outage, a slept radio or a proxy restart produce exactly
-  // those on a route that works. Before this: five seconds of `/_mux`-only
-  // trouble on an otherwise-working server demoted the session permanently, 3/3,
-  // and a flaky path demoted one that had already synced over the mux at
-  // 28,115 ms — where the parent branch rode out ten cuts on the same path.
+  // The same rule from the other side. `unreachable` needs failed dials, and an
+  // outage, a slept radio or a proxy restart produce exactly those on a route
+  // that works, so counting them on a route that has served would demote a
+  // working session permanently.
   const h = unreachableHarness();
   h.transport.connect();
   assert.equal(h.link.everServed, true, 'the mux route never worked in the first place');
@@ -524,33 +496,24 @@ test('a route that already served this link is never demoted, and no probe is bu
 });
 
 test('a dial NOBODY refused is never a verdict, however many of them there are', () => {
-  // ⚠ THE ROUND, IN ONE TEST. Three attempts were made to price this comparison —
-  // a fixed 4 s bound, then a bound widened to twice the probe's own connect —
-  // and a variable-latency path defeated both, because the mux's draw and the
-  // probe's draw are two samples from the same distribution. Measured on the
-  // parent branch against the shipped server serving `/_mux` normally, behind a
-  // proxy drawing 75% of its connections from 5.5-8.5 s and 25% from 1.2-2.2 s:
-  // a PERMANENT false `unreachable` at 14,527 ms, framesIn 0, notice shown.
+  // No deadline can tell a slow mux dial from a black-holed one: on a
+  // variable-latency path the mux's dial and the probe's are two samples from the
+  // same distribution, so any bound comparing them sometimes yields a permanent
+  // false `unreachable` against a server serving `/_mux` normally.
   //
-  // Here every dial simply hangs, which is what a black-holed upgrade and an
-  // arbitrarily slow path BOTH look like from inside. No number of them may
-  // condemn anything.
+  // Here every dial hangs, which is what a black-holed upgrade and an arbitrarily
+  // slow path both look like from inside. No number of them may condemn anything.
   const h = unreachableHarness({ connectTimeoutMs: 40, hang: true });
   h.transport.connect();
   for (let i = 0; i < 6; i += 1) h.fire();
 
   assert.ok(h.link.stats.dialsAbandoned >= 2, 'no dial actually ran out of time');
   assert.equal(h.link.stats.dialsRefused, 0, 'the hanging dial was read as a refusal');
-  // ⚠ AND IT REACHES NOTHING AT ALL — not a verdict, and not a sentence either.
-  // The abandoned run used to build a probe and, through it, a permanent
-  // user-facing statement about the route with no socket, no frame and no byte
-  // behind it. Measured against a HEALTHY server serving `/_mux` correctly behind
-  // a proxy forwarding every byte and merely delaying each connection by 13 s: a
-  // permanent "nothing is coming back on its multiplexed connection" from
-  // 26,177 ms, `dialsRefused` 0, the route carrying the connection perfectly.
-  // The cost is named where it lands: a black-holed upgrade now says only the
-  // thing that is true of it, which is that this device could not reach the
-  // workspace.
+  // And it reaches nothing at all, not a verdict and not a sentence: an abandoned
+  // dial has no socket, no frame and no byte behind it, and a healthy server
+  // behind a proxy that merely delays each connection produces exactly this. The
+  // cost: a black-holed upgrade says only what is true of it, that this device
+  // could not reach the workspace.
   assert.equal(h.made.length, 0,
     'the client\'s own deadline sent the bridge looking for something to say');
   assert.equal(saysUnserved(h.transport, h.link), false,
@@ -561,14 +524,14 @@ test('a dial NOBODY refused is never a verdict, however many of them there are',
 });
 
 /**
- * A route that UPGRADES and then says nothing: the socket opens at once and is
+ * A route that upgrades and then says nothing: the socket opens at once and is
  * deaf for ever, the clock is ours, and `refuse` flips the path to ending every
- * dial — which is what a proxy reload, or a server that has stopped, looks like
+ * dial, which is what a proxy reload, or a server that has stopped, looks like
  * from in here.
  *
- * This is the shape the honest sentence is built for, and since this round it is
- * the ONLY shape that reaches it: a socket that opened and carried frames out is
- * something that happened, where a dial that never opened is only a deadline.
+ * This is the shape the sentence is built for: a socket that opened and carried
+ * frames out is something that happened, where a dial that never opened is only
+ * a deadline.
  */
 function deafHarness({ hold = false } = {}): {
   transport: TreeTransport & RouteWitness;
@@ -589,13 +552,11 @@ function deafHarness({ hold = false } = {}): {
     openSocket: (): MuxSocket => {
       if (refusing) throw new Error('the path ended this dial');
       const socket: MuxSocket = {
-        // ⚠ `hold` IS THE BLACK HOLE, and it is a different shape from `refusing`.
-        // The TCP connection is accepted and the upgrade is never answered, so the
-        // socket sits in CONNECTING until this client's own deadline ends it — no
-        // frame goes out, nothing is refused, and nothing the path did is
-        // observable. It is the shape a refusal run breaks into, and the one that
-        // stranded the probe.
-        readyState: hold ? 0 : 1,                  // OPEN at once, and deaf for ever
+        // `hold` is the black hole, a different shape from `refusing`: the TCP
+        // connection is accepted and the upgrade never answered, so the socket
+        // sits in CONNECTING until this client's own deadline ends it. No frame
+        // goes out, nothing is refused, and nothing the path did is observable.
+        readyState: hold ? 0 : 1,                  // OPEN at once unless held, deaf for ever
         bufferedAmount: 0,
         send: () => undefined,
         close: (): void => {
@@ -639,12 +600,10 @@ function deafHarness({ hold = false } = {}): {
 }
 
 test('what a route producing nothing gets instead is the truth, and one probe', () => {
-  // ⚠ THE HOLE DELETING THE LAST ABSENCE-VERDICT LEFT, filled without inferring
-  // anything. Measured on an earlier branch through a proxy that upgrades `/_mux`
-  // for real and drops every server frame: 70 s, 3 sockets, 2 idle closures, 18
-  // frames out, 0 in, NO PROBE EVER BUILT, no verdict, the tree never synced, and
-  // a status bar reading "ShadowLink could not reach the workspace" against a
-  // server a control client was syncing with on the per-room route.
+  // A proxy that upgrades `/_mux` and drops every server frame gives no verdict.
+  // What the user gets instead is a probe and what it measures, inferring
+  // nothing, rather than "could not reach the workspace" against a server that
+  // answers on the per-room route.
   const h = deafHarness();
   h.transport.connect();
   assert.ok(h.link.stats.framesOut > 0, 'the room never asked the route for anything');
@@ -654,33 +613,27 @@ test('what a route producing nothing gets instead is the truth, and one probe', 
   assert.equal(saysUnserved(h.transport, h.link), false,
     'the sentence was said before the probe had answered anything');
 
-  h.made[0]?.syncOnly();                         // the server DOES answer, elsewhere
+  h.made[0]?.syncOnly();                         // the server does answer, elsewhere
 
-  // ⚠ AND THE SENTENCE IS TRUE IN THE SAME TURN, with nothing re-entering and
-  // nothing recorded. It used to need a second decision taken on the probe's own
-  // `whenSynced`, and before that a whole extra liveness cycle — measured at
-  // 60,447 ms where the evidence was complete at 30,201 ms.
+  // The sentence is true in the same turn, with nothing re-entering and nothing
+  // recorded.
   assert.equal(saysUnserved(h.transport, h.link), true,
     'the one thing measurement establishes here was never said');
   assert.equal(h.link.unsupportedReason, null, 'a fact was allowed to become a verdict');
   assert.deepEqual(h.notices, []);
 
-  // ⚠ AND THE PROBE IS KEPT, WHICH IS THE OTHER HALF OF THE ROUND. It used to be
-  // destroyed the moment it answered, because the answer had been copied onto the
-  // link as a record. There is no record: the probe IS the evidence, so throwing
-  // it away would throw the sentence away with it.
+  // And the probe is kept: it is the evidence, so throwing it away would throw
+  // the sentence away with it.
   assert.equal(h.made[0]?.destroyed, false,
     'the evidence the sentence is computed from was destroyed');
   h.dispose();
 });
 
 test('the sentence is not remembered, so it does not have to be re-earned', () => {
-  // ⚠ THE PRICE OF THE PREVIOUS ROUND, NO LONGER PAID. Deleting the old
-  // `probeAnswered` latch made every report build a FRESH `WebsocketProvider` on
-  // the tree doc — one per `MUX_IDLE_TIMEOUT_MS`, for ever, on any dark route —
-  // because the answer expired and the next report had to ask again. Nothing
-  // expires now: the probe stays up and the sentence is read off it, so a route
-  // that is dark for an hour costs one provider rather than 120.
+  // Nothing expires: the probe stays up and the sentence is read off it. An
+  // answer that expired would make every report build a fresh
+  // `WebsocketProvider` on the tree doc, one per `MUX_IDLE_TIMEOUT_MS` on any
+  // dark route; this way a route dark for an hour costs one provider, not 120.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);
@@ -697,13 +650,11 @@ test('the sentence is not remembered, so it does not have to be re-earned', () =
 });
 
 test('the probe does not outlive the transport that owns it', () => {
-  // ⚠ THE COST OF MAKING THE PROBE THE EVIDENCE IS THAT IT IS NOW HELD, so the
-  // three places that end the question have to be the three places that let it go,
-  // and `destroy` is the one no shape of the network reaches. A survivor of the
-  // mutation sweep: removing `discardProbe()` from `destroy` left every suite
-  // green, and the cost is a live `WebsocketProvider` and its socket outliving a
-  // disposed runtime — on a plugin that is disabled, reloaded, or has its share
-  // reconfigured, which is the ordinary case rather than an exotic one.
+  // The probe is held, so the three places that end the question have to be the
+  // three places that let it go, and `destroy` is the one no shape of the network
+  // reaches. Without it a live `WebsocketProvider` and its socket outlive a
+  // disposed runtime whenever the plugin is disabled, reloaded or has its share
+  // reconfigured, which is the ordinary case.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);
@@ -719,21 +670,16 @@ test('the probe does not outlive the transport that owns it', () => {
 });
 
 test('a probe that stops answering ends the sentence, with nothing retracting it', () => {
-  // ⚠ THE DEFECT THIS ROUND EXISTS TO CLOSE, AND THE SHAPE ALL FIVE PREVIOUS ONES
-  // MISSED. Every retraction ever added here needed the link to still be TALKING:
-  // a frame needs a socket, a refused dial needs the path to reject, a
-  // condemnation needs a verdict, a re-probe needs a report. A path that DROPS —
-  // a firewall DROP rule, a drained load balancer, a dead VPN, a killed server
-  // behind any of them — does none of those. Measured against real processes on
-  // the previous branch: statement at 45,170 ms, path black-holed and RST at
-  // 45,188 ms, and at 105,236 ms the bar still read "ShadowLink can reach your
-  // server … 11 message(s) have gone out" with `dialsRefused` 0 and the watchdog
-  // frozen at one closure, suppressing the one sentence that was true.
+  // Any retraction would need the link to still be talking: a frame needs a
+  // socket, a refused dial needs the path to reject, a condemnation needs a
+  // verdict, a re-probe needs a report. A path that drops (a firewall DROP rule,
+  // a drained load balancer, a dead VPN, a killed server behind any of them) does
+  // none of those, and the bar would go on claiming the server answers.
   //
-  // Here nothing retracts, because nothing is remembered. The probe's socket
-  // closes, `synced` goes false — y-websocket does that itself — and the next
-  // render computes a different value. No report, no dial and no handler is
-  // involved, which is exactly why no shape can be missed.
+  // So nothing retracts, because nothing is remembered. The probe's socket
+  // closes, `synced` goes false (y-websocket does that itself), and the next
+  // render computes a different value. No report, dial or handler is involved,
+  // so no shape can be missed.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);
@@ -762,11 +708,9 @@ test('a probe that stops answering ends the sentence, with nothing retracting it
 });
 
 test('a refused dial does not have to end the sentence, and the server dying does', () => {
-  // The retraction that used to live in `MuxLink.noteFailedDial` and went with the
-  // belief it retracted. It fired fast — 1,855 ms against a real killed process —
-  // and it was still only one shape of the several that end a server's life. What
-  // covers all of them is that the probe rides the same path: a server that is
-  // gone stops answering it, whether the path RSTs, 404s or swallows the packet.
+  // A refused dial is only one of the several shapes that end a server's life.
+  // What covers all of them is that the probe rides the same path: a server that
+  // is gone stops answering it, whether the path RSTs, 404s or swallows the packet.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);
@@ -787,14 +731,10 @@ test('a refused dial does not have to end the sentence, and the server dying doe
 });
 
 test('a route that went deaf and is THEN refused still reaches the verdict', () => {
-  // ⚠ A REGRESSION AGAINST AN EARLIER PARENT, MEASURED WITH ONE PROBE ON BOTH. A
-  // proxy that upgrades `/_mux` and swallows every server frame, then reloads into
-  // 404-ing it and RSTs the live pairs — which is what a proxy reload does. On the
-  // parent the refusal phase reached `unreachable` in 248 ms with the notice and a
-  // synced tree; on the branch that latched its probe, 25 s and 368 refused dials
-  // later the verdict was still null with `routeRefused` true the whole time.
-  // Nothing may become unreachable for a session because of the order two shapes
-  // arrived in.
+  // A proxy that upgrades `/_mux` and swallows every server frame, then reloads
+  // into 404-ing it and RSTs the live pairs, which is what a proxy reload does.
+  // The probe's earlier answer must not latch the bridge shut: nothing may become
+  // unreachable for a session because of the order two shapes arrived in.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);
@@ -816,26 +756,18 @@ test('a route that went deaf and is THEN refused still reaches the verdict', () 
 });
 
 test('a refusal run that breaks with no socket ever opening still says something', () => {
-  // ⚠ THE SECOND BLOCKER, AND IT IS A LIFETIME BUG RATHER THAN A BELIEF. Shape: a
-  // proxy that 404s the first `/_mux` upgrades and then BLACK-HOLES every one
-  // after — a backend that is down when the client starts and then comes up
+  // A proxy that 404s the first `/_mux` upgrades and then black-holes every one
+  // after: a backend that is down when the client starts and then comes up
   // listening but not yet answering upgrades, or the slow proxy INSTALL.md sends
-  // self-hosters to. Two refusals build the probe; the probe answers; the run is
-  // then broken by a dial this client abandoned; and `reportRoute`'s only two
-  // callers are a refusal run (never again) and a watchdog on an OPEN socket
-  // (never again). Nothing could re-enter the decision.
+  // self-hosters to. Two refusals build the probe, the probe answers, and the run
+  // is then broken by a dial this client abandoned. `reportRoute`'s only two
+  // callers are a refusal run and a watchdog on an open socket, and neither
+  // happens again, so nothing re-enters the decision.
   //
-  // Measured against real processes at fully shipped constants, 80 s: no verdict,
-  // no sentence of any kind, `dialsRefused` frozen at 2, `dialsAbandoned` 6,
-  // `idleClosures` 0, a bar reading "ShadowLink could not reach the workspace" —
-  // and a live, SYNCED provider nobody owned, through which the local edit was
-  // reaching the server the whole time. The plugin's own socket disproved its own
-  // bar.
-  //
-  // Nothing needs to re-enter any more. The probe's lifetime belongs to the
-  // question rather than to the report that asked it, so it is still up; and the
-  // sentence is computed rather than recorded, so it is true the moment the probe
-  // is — which is what puts the lever in front of a user who is otherwise stuck.
+  // Nothing needs to. The probe's lifetime belongs to the question rather than to
+  // the report that asked it, so it is still up; and the sentence is computed
+  // rather than recorded, so it is true the moment the probe is. That puts the
+  // lever in front of a user who is otherwise stuck.
   const h = deafHarness({ hold: true });
   h.transport.connect();
 
@@ -865,12 +797,10 @@ test('a refusal run that breaks with no socket ever opening still says something
 });
 
 test('a socket that OPENS but never speaks does not settle the probe\'s question', () => {
-  // ⚠ MEASURED AS A DEFECT, against a real server behind a proxy that upgrades
-  // `/_mux` and drops every server frame: the bridge discarded its probe on the
-  // mux status going `connected`, the socket opened every 1.6 s, each open
-  // destroyed the probe before it could answer, and a fresh `WebsocketProvider`
-  // was built in its place for ever while the user was told nothing at all. An
-  // open socket settles nothing here; a FRAME does.
+  // An open socket settles nothing here; a frame does. Behind a proxy that
+  // upgrades `/_mux` and drops every server frame the socket reopens on every
+  // redial, and releasing the probe on each open would destroy it before it could
+  // answer and build a fresh `WebsocketProvider` in its place for ever.
   const h = deafHarness();
   h.transport.connect();
   h.run(11);                                     // one full idle cycle of silence
@@ -884,9 +814,9 @@ test('a socket that OPENS but never speaks does not settle the probe\'s question
 });
 
 test('a REFUSED route still reaches the verdict, and that is the only thing that does', () => {
-  // The two shapes side by side, in the same harness: `refuseConnect` throws,
-  // which is the path saying no, and that is the last evidence a demotion may
-  // rest on. It is also what 80f drives against a real 404-ing proxy.
+  // `refuseConnect` throws, which is the path saying no, and that is the only
+  // evidence this demotion may rest on. It is also what the structural case 80f
+  // in `server/test/harness/muxtree.mjs` drives against a real 404-ing proxy.
   const refused = unreachableHarness();
   refused.mux.refuseConnect = true;
   refused.transport.connect();
@@ -902,15 +832,13 @@ test('a REFUSED route still reaches the verdict, and that is the only thing that
 });
 
 test('a server that is merely DOWN is not demoted — the per-room route fails too', () => {
-  // ⚠ The other half, and the reason `MuxLink` reports rather than concludes. A
-  // browser `WebSocket` reports a refused upgrade and a dead server as the same
-  // bare close, on purpose, so a link that fell back on failed dials alone would
-  // demote a whole session every time a server restarted. Measured against a real
-  // server stopped for twelve seconds: five failed dials, no verdict, no notice,
-  // and the mux back up 6,634 ms after the server returned.
+  // The reason `MuxLink` reports rather than concludes: a browser `WebSocket`
+  // reports a refused upgrade and a dead server as the same bare close, on
+  // purpose, so a link that fell back on failed dials alone would demote a whole
+  // session every time a server restarted.
   // Bootstrapped while the server is down, so the mux route has never served this
   // link and its failed dials are still reportable evidence. That is the harder
-  // half: once the route HAS served, nothing is reported at all (below).
+  // half: once the route has served, nothing is reported at all.
   const h = unreachableHarness();
   h.mux.refuseConnect = true;
   h.transport.connect();
@@ -934,16 +862,16 @@ test('a server that is merely DOWN is not demoted — the per-room route fails t
 
 test('the refused branch keeps its probe, so the next refusal has something to decide with',
   async () => {
-    // ⚠ THE OTHER HALF OF THE CONCURRENCY RULE, and without it the rule costs the
-    // verdict rather than sharpening it. The probe's answer alone may not condemn
-    // the route, because every refusal behind it was counted before anyone knew
-    // the server was up. But letting the probe GO at that point means the next
-    // refusal arrives with nothing synced to weigh it against, so the bridge
-    // builds another provider, which answers, which is let go again — a provider
-    // per refused dial and a verdict that only ever lands by luck.
+    // A verdict needs a refusal reported while the probe is answering. The
+    // probe's answer alone may not condemn the route, because every refusal
+    // behind it was counted before anyone knew the server was up. But letting
+    // the probe go at that point means the next refusal arrives with nothing
+    // synced to weigh it against, so the bridge builds another provider, which
+    // answers and is let go again: a provider per refused dial, and a verdict
+    // that lands only by luck.
     //
-    // So it waits. It does not wait long: a path refusing this route refuses the
-    // next dial too, and a path that stops refusing breaks the run.
+    // So it waits, and not for long: a path refusing this route refuses the next
+    // dial too, and a path that stops refusing breaks the run.
     const h = unreachableHarness();
     h.mux.refuseConnect = true;
     h.transport.connect();
@@ -968,16 +896,13 @@ test('the refused branch keeps its probe, so the next refusal has something to d
   });
 
 test('refusals gathered while the server was down are not cashed in by its recovery', async () => {
-  // ⚠ MEASURED AS A NEW PERMANENT FALSE DEMOTION. A real `server/index.js`,
-  // stopped before the client starts and restarted D ms later, then serving
-  // `/_mux` normally for the whole run: a false `unreachable` and the
-  // proxy-blaming notice on 5 of 12 outage lengths and on 5 of 5 repeats at
-  // D = 2,000 ms, where the parent branch produced 0 of 12. The trigger was not a
-  // fresh failure — traced at D = 7,000 ms, the notice fired at 9,264 ms while the
-  // dial that was about to succeed was still in flight — it was the probe's
-  // re-ask cashing in a refusal count gathered entirely while the server was down.
+  // A server stopped before the client starts and restarted later, then serving
+  // `/_mux` normally: the probe's answer must not cash in a refusal count
+  // gathered entirely while the server was down, or the session is permanently
+  // demoted, with a notice blaming a proxy, while the dial about to succeed is
+  // still in flight.
   //
-  // A verdict is one sentence about one moment: the server answers AND this path
+  // A verdict is one sentence about one moment: the server answers and this path
   // refuses this route. So the refusal has to be reported while the probe is
   // answering, and a probe that has only just finished its own handshake settles
   // nothing about dials that failed before anyone knew the server was up.
@@ -988,7 +913,7 @@ test('refusals gathered while the server was down are not cashed in by its recov
     ...CONFIG,
     openSocket: (): MuxSocket => {
       if (down) throw new Error('the server is not listening');
-      // Back, and this dial is IN FLIGHT: accepted, not yet open. That is the
+      // Back, and this dial is in flight: accepted, not yet open. That is the
       // state the recovering path is actually in when the probe answers.
       const socket: MuxSocket = {
         readyState: 0,
@@ -1035,10 +960,9 @@ test('refusals gathered while the server was down are not cashed in by its recov
     'an outage that ended was read as a route the path refuses');
   assert.deepEqual(notices, [], 'the user was told to reconfigure a proxy that is fine');
   assert.ok(sockets.length >= 1, 'the recovery never produced a dial at all');
-  // ⚠ AND THE SENTENCE IS TRUE FOR AS LONG AS IT IS TRUE, which here is until
-  // the dial in flight lands. The server IS answering the probe and the mux route
-  // HAS carried nothing, so saying so is correct; what would be wrong is a verdict,
-  // or a record that had to be taken back afterwards. There is no record.
+  // The sentence is true until the dial in flight lands: the server is answering
+  // the probe and the mux route has carried nothing, so saying so is correct.
+  // What would be wrong is a verdict, or a record that had to be taken back.
   assert.equal(saysUnserved(transport, link), true,
     'a state that was true of the route at that instant was not said');
 
@@ -1071,7 +995,7 @@ test('the two verdicts get two sentences, and neither says the other one\'s thin
     assert.ok(!notice.includes('_mux'),
       'the notice names an endpoint a self-hoster cannot act on');
   }
-  // ⚠ `startSync()` runs once at layout-ready and the link never re-probes, so
+  // `startSync()` runs once at layout-ready and the link never re-probes, so
   // "update the server" on its own is an instruction that does not work.
   assert.ok(LEGACY_SERVER_NOTICE.includes('restart Obsidian')
     || LEGACY_SERVER_NOTICE.includes('restart Obsidian.'),
@@ -1081,14 +1005,13 @@ test('the two verdicts get two sentences, and neither says the other one\'s thin
 // ------------------------------------------------- the probe's own two bounds
 
 /**
- * A harness whose PROBE clock is ours as well as the link's.
+ * A harness whose probe clock is ours as well as the link's.
  *
- * ⚠ THE BRIDGE'S TIMERS ARE INJECTED ONLY HERE, and that is deliberate rather
- * than lazy: every case above is about what the bridge DECIDES, and giving each
- * of them a probe clock would make each of them also a case about how long a
- * probe had been dialling. The shipped defaults are the link's own constants, so
- * the cases that leave the seam empty get a real `setTimeout` no synchronous test
- * ever reaches — exactly what they had before this round.
+ * The bridge's timers are injected only here: every case above is about what
+ * the bridge decides, and a probe clock would make each of them also a case
+ * about how long a probe had been dialling. The cases that leave the seam empty
+ * get the link's own constants on a real `setTimeout` that no synchronous test
+ * ever reaches.
  */
 function boundedHarness({
   connectTimeoutMs = 4_000,
@@ -1102,11 +1025,11 @@ function boundedHarness({
   handed: Array<{ awareness?: unknown }>;
   notices: MuxUnsupportedReason[];
   refuse(value: boolean): void;
-  /** Wake the LINK's own machinery: one liveness cycle's worth of its timers. */
+  /** Wake the link's own machinery: one liveness cycle's worth of its timers. */
   runLink(cycles: number): void;
   /** Advance the shared clock by `ms`, firing the bridge's watch as it polls. */
   advance(ms: number): void;
-  /** The shared clock, for the one case that measures a GAP rather than a total. */
+  /** The shared clock, for the one case that measures a gap rather than a total. */
   at(): number;
   dispose(): void;
 } {
@@ -1170,13 +1093,10 @@ function boundedHarness({
     watchTimers.clear();
     for (const fn of due) fn();
   };
-  // ⚠ DISPOSED EVEN WHEN THE TEST THAT BUILT IT THREW, and that is measured
-  // rather than tidy-minded. A failing assertion skips the `h.dispose()` at the
-  // end of its own body, which leaves a `MuxTreeTransport` and its room behind;
-  // under the mutation sweep the whole file then stopped exiting, and a suite
-  // that hangs instead of failing turns every mutant after it into a timeout.
-  // Registered once per harness, idempotent, so an explicit dispose still reads
-  // as the assertion it is.
+  // Disposed even when the test that built it threw: a failing assertion skips
+  // the `h.dispose()` at the end of its body and leaves a `MuxTreeTransport` and
+  // its room behind, which keeps the file from exiting, so the suite would hang
+  // instead of failing. Idempotent, so an explicit dispose still works.
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
@@ -1218,19 +1138,12 @@ function wedged(h: ReturnType<typeof boundedHarness>): void {
 }
 
 test('a probe whose dial never completes is REPLACED, not waited on for the session', () => {
-  // ⚠ THE DEFECT, AND IT IS THE LINK'S OWN LESSON ARRIVING ON THE OTHER SOCKET. A
-  // socket whose TCP handshake completes and whose upgrade is never answered sits
-  // in CONNECTING with `ws` non-null for ever: `y-websocket`'s watchdog is guarded
-  // by `wsconnected` and its reconnect runs out of `onclose`, so neither can fire.
-  //
-  // Measured against real processes at shipped constants, through a proxy that
-  // upgrades `/_mux` and swallows every frame while completing the TCP handshake
-  // on every other path and delivering nothing: the probe was built at 1,725 ms,
-  // the per-room route was HEALED in the same millisecond, and across 140 s the
-  // proxy saw ONE non-mux connection — the wedged one. No sentence, 390 refused
-  // `/_mux` dials that could not become a verdict, no notice, and a tree that
-  // never synced. The same run on this branch: sentence at 5,757 ms, verdict,
-  // notice and a synced tree at 7,492 ms.
+  // A socket whose TCP handshake completes and whose upgrade is never answered
+  // sits in CONNECTING with `ws` non-null for ever: `y-websocket`'s watchdog is
+  // guarded by `wsconnected` and its reconnect runs out of `onclose`, so neither
+  // can fire. A probe held like that never syncs, so the session gets no
+  // sentence, no verdict, no notice and a tree that never syncs, even after the
+  // per-room route heals.
   const h = boundedHarness();
   wedged(h);
 
@@ -1241,10 +1154,10 @@ test('a probe whose dial never completes is REPLACED, not waited on for the sess
 });
 
 test('the sentence survives a probe that has to be replaced', () => {
-  // ⚠ THE REPORTED HARM WAS NEVER THE PROVIDER, it is what goes down with it. The
-  // sentence is a live read of "a probe exists and is synced this instant", so a
-  // wedged probe makes it permanently false — and the sentence is what names the
-  // compatibility lever to a self-hoster who has no other way out.
+  // The harm is not the provider but what goes down with it. The sentence is a
+  // live read of "a probe exists and is synced this instant", so a wedged probe
+  // makes it permanently false, and the sentence is what names the compatibility
+  // lever to a self-hoster who has no other way out.
   const h = boundedHarness();
   wedged(h);
   assert.equal(saysUnserved(h.transport, h.link), false, 'a wedged probe said something');
@@ -1258,10 +1171,10 @@ test('the sentence survives a probe that has to be replaced', () => {
 });
 
 test('the automatic fallback survives a probe that has to be replaced', () => {
-  // The verdict needs its two halves concurrent: a refusal reported JUST NOW, and
+  // The verdict needs its two halves concurrent: a refusal reported just now, and
   // a probe synced in the same turn. A wedged probe can never be the second half,
-  // so the demotion this bridge exists to make was unreachable for the session —
-  // measured as 390 refused dials against a null `unsupportedReason`.
+  // so without replacement the demotion this bridge exists to make is never
+  // reached, however many dials are refused.
   const h = boundedHarness();
   wedged(h);
   h.advance(4_000);
@@ -1279,12 +1192,10 @@ test('the automatic fallback survives a probe that has to be replaced', () => {
 });
 
 test('an expired probe is a RETRY, and may never be a conclusion', () => {
-  // ⚠ THE RULE THE WHOLE BRANCH IS BUILT ON, applied to the one object that had no
-  // bound. `MUX_DETECT_TIMEOUT_MS` was deleted rather than retuned because a
-  // session-long verdict reached from an ABSENCE is false on any path slower than
-  // the guess; a probe that ran out of its own deadline witnessed nothing at all,
-  // which is the purest absence in the file. So expiry produces a new probe and
-  // NOTHING else: no report, no record, no notice, no demotion.
+  // A session-long verdict reached from an absence is false on any path slower
+  // than the guess, and a probe that ran out of its own deadline witnessed
+  // nothing at all. So expiry produces a new probe and nothing else: no report,
+  // no record, no notice, no demotion.
   const h = boundedHarness();
   wedged(h);
 
@@ -1300,11 +1211,11 @@ test('an expired probe is a RETRY, and may never be a conclusion', () => {
 });
 
 test('a probe that is OPEN and never speaks is replaced too', () => {
-  // The second bound, and it is `MUX_IDLE_TIMEOUT_MS` for `MUX_IDLE_TIMEOUT_MS`'s
-  // own reason: a socket can be OPEN and dead, `readyState` never moves, and a
-  // probe that opened but never handshaked answers exactly as little as one that
-  // never opened at all. The link closes such a socket and dials again; so does
-  // this, and for as long as the question is open.
+  // The second bound, `MUX_IDLE_TIMEOUT_MS`, for that constant's own reason: a
+  // socket can be open and dead with `readyState` never moving, and a probe that
+  // opened but never handshaked answers as little as one that never opened. The
+  // link closes such a socket and dials again; so does the bridge, for as long as
+  // the question is open.
   const h = boundedHarness();
   wedged(h);
   h.advance(4_000);
@@ -1320,11 +1231,9 @@ test('a probe that is OPEN and never speaks is replaced too', () => {
 });
 
 test('a probe that is ANSWERING is bounded by nothing, because it is the evidence', () => {
-  // ⚠ THE COST THE PREVIOUS ROUND PAID AND THIS ONE MUST NOT REINTRODUCE. Deleting
-  // the `probeAnswered` latch once made every report build a fresh provider on the
-  // tree doc — one per `MUX_IDLE_TIMEOUT_MS` for ever on a dark route. A bound that
-  // also applied to a SYNCED probe would be that cadence back under a new name,
-  // and it would take the sentence down with it every time it fired.
+  // A bound that also applied to a synced probe would build a fresh provider on
+  // the tree doc once per `MUX_IDLE_TIMEOUT_MS` for ever on a dark route, and take
+  // the sentence down with it every time it fired.
   const h = boundedHarness();
   wedged(h);
   h.advance(4_000);
@@ -1342,11 +1251,11 @@ test('a probe that is ANSWERING is bounded by nothing, because it is the evidenc
 
 test('the dial ladder is the link\'s: reset by a probe that opens, widened by one that does not',
   () => {
-    // ⚠ PATIENCE, NEVER MEASUREMENT — `MUX_CONNECT_TIMEOUT_MS`'s own header. The
-    // deadline says how long this client will hold one attempt open, it is
-    // compared with nothing, and it resets on any socket that opens so that a
-    // session which once connected never carries a widened deadline into a later
-    // outage. `MUX_DIAL_PATIENCE` is [1, 2, 3]: 4 s, then 8 s, then 12 s.
+    // Patience, never measurement: the deadline says how long this client will
+    // hold one attempt open, it is compared with nothing, and it resets on any
+    // socket that opens, so a session that once connected never carries a
+    // widened deadline into a later outage. `MUX_DIAL_PATIENCE` is [1, 2, 3]:
+    // 4 s, then 8 s, then 12 s.
     const h = boundedHarness();
     wedged(h);
 
@@ -1357,9 +1266,9 @@ test('the dial ladder is the link\'s: reset by a probe that opens, widened by on
     h.advance(4_000);
     assert.equal(h.made.length, 3, 'the second rung was not 8 s');
 
-    // A socket that OPENS puts the ladder back on its first rung, even though this
+    // A socket that opens puts the ladder back on its first rung, even though this
     // one never syncs and is replaced by the other bound.
-    // One poll's slack: the phase change is NOTICED at the next poll, and that is
+    // One poll's slack: the phase change is noticed at the next poll, and that is
     // where the silence clock starts. The watch reads state rather than being told.
     h.made[2]?.openOnly();
     h.advance(30_250);
@@ -1371,23 +1280,15 @@ test('the dial ladder is the link\'s: reset by a probe that opens, widened by on
 
 test('the dial ladder has NO CEILING, so a path slower than its top rung is still witnessed',
   () => {
-    // ⚠ THE CEILING WAS THE DEFECT, NOT THE LADDER. Borrowing `MUX_DIAL_PATIENCE`'s
-    // clamp gave the probe 4 s, 8 s, 12 s and then 12 s for ever — so a per-room
-    // handshake costing more than 12 s could never produce a synced probe, and the
-    // sentence, the verdict, the notice and the tree all rest on one that syncs.
-    //
-    // Measured on the branch that clamped it, real server behind a real proxy that
-    // 404s `/_mux` and forwards every other route in full 13 s late: seven probe
-    // dials over 70 s, NOT ONE of which completed, no sentence, no verdict, no
-    // notice, tree never synced. Pre-slice-2 master on the same path: 13,022 ms.
-    // Here, same script and same shipped constants: sentence 38,580 ms, verdict,
-    // notice and a synced tree at 39,615 ms; at a 25 s handshake, 74,471 /
-    // 75,267 ms, where the clamped branch was still dead at 110 s.
+    // Clamped like `MUX_DIAL_PATIENCE`, the probe would get 4 s, 8 s, 12 s and
+    // then 12 s for ever, so a per-room handshake costing more than 12 s could
+    // never produce a synced probe, and the sentence, the verdict, the notice and
+    // the tree all rest on one that syncs.
     const h = boundedHarness();
     wedged(h);
 
-    // `MUX_DIAL_PATIENCE` is [1, 2, 3] and then the ladder DOUBLES: 4 s, 8 s,
-    // 12 s, 24 s, 48 s, 96 s. Each rung is measured as the GAP between two
+    // `MUX_DIAL_PATIENCE` is [1, 2, 3] and then the ladder doubles: 4 s, 8 s,
+    // 12 s, 24 s, 48 s, 96 s. Each rung is measured as the gap between two
     // replacements rather than as a total, because the report that built the first
     // probe left the clock wherever the link's own cycles put it.
     const step = (): number => {
@@ -1407,17 +1308,16 @@ test('the dial ladder has NO CEILING, so a path slower than its top rung is stil
 
 test('a handshake slower than the old ceiling reaches a SYNCED probe, and the sentence',
   () => {
-    // The ceiling turned slow into dead; this is the same path with the ceiling
-    // gone. Nothing here is a threshold: the probe is simply given more patience
-    // each time a dial produced nothing, so any finite handshake is eventually
-    // beaten by a rung wide enough to contain it.
-    const HANDSHAKE = 13_000;                      // the reproduction's own path
+    // Nothing here is a threshold: the probe is given more patience each time a
+    // dial produced nothing, so any finite handshake eventually gets a rung wide
+    // enough to contain it.
+    const HANDSHAKE = 13_000;                      // longer than the 12 s third rung
     const h = boundedHarness();
     wedged(h);
 
     // Every probe opens and syncs once it has had HANDSHAKE ms to itself, and is
-    // replaced before that if its own rung runs out first — which is exactly what
-    // the ceiling guaranteed for ever.
+    // replaced before that if its own rung runs out first, which a 12 s ceiling
+    // would make happen for ever.
     let bornAt = 0;
     let count = h.made.length;
     for (let t = 0; t < 120_000 && !h.transport.serverAnswersElsewhere; t += 250) {
@@ -1438,9 +1338,8 @@ test('a handshake slower than the old ceiling reaches a SYNCED probe, and the se
 
 test('a probe that OPENS puts the ladder back, however wide the rung had become', () => {
   // The widening is patience about a run of failures, and a socket that opens
-  // ends the run. Without the reset a session that once connected would carry an
-  // hour-wide deadline into a later outage — which is the shape a ceiling used to
-  // hide, and is the reason the reset matters more now than it did.
+  // ends the run. The ladder has no ceiling, so without the reset a session that
+  // once connected would carry an hour-wide deadline into a later outage.
   const h = boundedHarness();
   wedged(h);
   h.advance(4_000);
@@ -1449,7 +1348,7 @@ test('a probe that OPENS puts the ladder back, however wide the rung had become'
   assert.equal(h.made.length, 4, 'the ladder did not walk its three shipped rungs');
 
   h.made[3]?.openOnly();                           // a socket opens, and says nothing
-  h.advance(30_250);                               // replaced by the SILENCE bound
+  h.advance(30_250);                               // replaced by the silence bound
   assert.equal(h.made.length, 5, 'the silence bound did not replace the open probe');
 
   h.advance(4_000);
@@ -1463,10 +1362,10 @@ test('a probe that OPENS puts the ladder back, however wide the rung had become'
 /**
  * `Y.Doc`'s 'destroy' observer count, which is the leak itself.
  *
- * ⚠ IT IS READ OFF `_observers` BECAUSE Yjs EXPOSES NO OTHER WAY, and the count
- * is the whole finding: `y-protocols`' `Awareness` registers a `doc.on('destroy')`
- * with an anonymous closure it never unregisters, so one `Awareness` per probe is
- * one permanent observer per probe on a doc that lives for the session.
+ * Read off `_observers` because Yjs exposes no other way. `y-protocols`'
+ * `Awareness` registers a `doc.on('destroy')` with an anonymous closure it never
+ * unregisters, so one `Awareness` per probe is one permanent observer per probe
+ * on a doc that lives for the session.
  */
 function destroyObservers(doc: Y.Doc): number {
   const holder = doc as unknown as { _observers?: Map<string, Set<unknown>> };
@@ -1474,18 +1373,13 @@ function destroyObservers(doc: Y.Doc): number {
 }
 
 test('every probe is handed ONE Awareness, and it is released with the transport', () => {
-  // ⚠ "CHURN AND NOT A LEAK" WAS FALSE, AND THIS IS THE HALF THAT MAKES IT TRUE.
   // `WebsocketProvider.destroy()` never destroys the `Awareness` it built, and
-  // `LegacyTreeTransport` is the one provider teardown in this plugin handed a doc
-  // it does not own — so on the branch before this, 40 build/destroy cycles left
-  // 40 `Y.Doc` 'destroy' observers and 40 live `Timeout`s after all 40 were
-  // destroyed. Through the SHIPPED bridge, same rig, 40 rebuilt probes: the parent
-  // went 1 -> 41 observers and 1 -> 42 timers, with 41 and 40 still standing after
-  // `transport.destroy()`; here it is 1 -> 2 and 1 -> 3, and 2 / 0 after teardown.
-  //
-  // Destroying one per probe fixes the timer and NOT the observer, because the
-  // closure is never unregistered — so the fix is one object for the session,
-  // handed to every probe through `config.awareness`.
+  // `LegacyTreeTransport` is the one provider teardown in this plugin handed a
+  // doc it does not own, so each rebuilt probe would leave a 'destroy' observer
+  // on the tree doc and a live `Timeout` behind. Destroying one `Awareness` per
+  // probe releases the timer but not the observer, because the closure is never
+  // unregistered; so there is one for the session, handed to every probe through
+  // `config.awareness`.
   const h = boundedHarness();
   const before = destroyObservers(h.doc);
   wedged(h);
@@ -1525,11 +1419,10 @@ test('a healthy session builds no Awareness at all, because it builds no probe',
 });
 
 test('the watch does not outlive the probe, and never touches an adopted one', () => {
-  // ⚠ A TIMER THAT RE-ARMS ITSELF IS THE ONE THING THAT CAN OUTLIVE EVERYTHING
-  // ELSE, which is why `MuxLink.armIdleTick` unrefs and says so. Two ends here: a
-  // disposed transport must leave nothing polling, and an ADOPTED probe has
-  // stopped being a probe — replacing it would destroy the tree's own connection
-  // out from under the plugin.
+  // A timer that re-arms itself can outlive everything else. Two ends here: a
+  // disposed transport must leave nothing polling, and an adopted probe has
+  // stopped being a probe, so replacing it would destroy the tree's own
+  // connection out from under the plugin.
   const h = boundedHarness();
   wedged(h);
   h.advance(4_000);
@@ -1554,22 +1447,16 @@ test('the watch does not outlive the probe, and never touches an adopted one', (
 });
 
 test('destroy releases all THREE registrations it made on the link, not two of them', () => {
-  // ⚠ THE ONE REGISTRATION OF THREE WITHOUT A RELEASE, found by counting rather
-  // than by reading. The constructor takes a disposer from `onUnsupported`,
-  // `onUnreachable` and `onServed`; it kept the last two in fields and DROPPED the
-  // first, so after `transport.destroy()` the link still held one handler closing
-  // over the dead transport, freed only when the LINK was destroyed.
+  // The constructor takes a disposer from `onUnsupported`, `onUnreachable` and
+  // `onServed`. A handler left registered closes over the dead transport until
+  // the link is destroyed. Every current wiring destroys link and transport
+  // together, so nothing feels it today, but a wiring that rebuilt the transport
+  // on a persistent link would retain one dead transport per rebuild: "the other
+  // object's lifetime happens to cover ours" is a property of that wiring rather
+  // than a guarantee of this one.
   //
-  // Inert as shipped, and honestly so: `fallBack` returns early once `destroyed`,
-  // and every current wiring destroys link and transport together, so it was
-  // bounded at one per transport and nothing could feel it. It is fixed because a
-  // wiring that rebuilt the transport on a persistent link would retain one dead
-  // transport per rebuild, and because "the other object's lifetime happens to
-  // cover ours" is a property of that wiring rather than a guarantee of this one.
-  //
-  // The counts are read off the link's own sets for the same reason the `Y.Doc`
-  // observer count is read off `_observers`: the retention IS the count, and there
-  // is no public way to ask.
+  // The counts are read off the link's own sets because the retention is the
+  // count and there is no public way to ask.
   type Held = {
     unsupportedHandlers: Set<unknown>;
     unreachableHandlers: Set<unknown>;

@@ -1,35 +1,29 @@
 // src/sync/LiveRoom.test.ts
-// The switchover: what a room does when its document arrives and when it leaves
-// (P3 spec §2, I17, I24, I25, I27; slice-4 plan Q2).
+// The switchover: what a room does when its document arrives and when it leaves.
 //
-// ⚠ THE FIRST CASE IN THIS FILE WAS WRITTEN BEFORE `attach` WAS, and it is the one
-// that decides whether this unit closes I17 or reopens it quietly. The hazard is
-// not a frame going missing; it is a frame ARRIVING and being counted as the answer
-// to a different question. A room hydrating onto a wire that already carries an
-// unanswered SyncStep1 — which is every note open in a vault that has just
-// connected — puts a second question on it, and `ProviderAck` identifies an answer
-// POSITIONALLY. The cold answer then retires the hot question's count, the next
-// flush's target is met by a reply the server generated before it saw the edits
-// that flush exists to prove, and `s: 1` is written for a publish the server never
-// received. `ProviderAck`'s own header calls that permanent content loss rather
-// than a retry.
+// The first case decides whether a flush can be confirmed by the wrong answer. The
+// hazard is not a frame going missing; it is a frame arriving and being counted as
+// the answer to a different question. A room hydrating onto a wire that already
+// carries an unanswered SyncStep1 (every note open in a vault that has just
+// connected) must not put a second question on it, because `ProviderAck`
+// identifies an answer positionally: the cold answer would retire the hot
+// question's count, the next flush's target would be met by a reply the server
+// generated before it saw the edits that flush exists to prove, and `s: 1` would be
+// written for a publish the server never received. `ProviderAck`'s header calls
+// that permanent content loss rather than a retry.
 //
-// ⚠ AND THE FAKE HAS TO BE ABLE TO SAY THE THING THAT IS WRONG. Two instruments do
-// the work here and neither is a hook in shipped code:
+// Two instruments of the fake do the work, and neither is a hook in shipped code:
 //
-//  * `deliveryMode: 'deferred'` gives the wire a MIDDLE. In `'immediate'` the
-//    server's answer arrives inside the call that asked, so "hydrated while a
-//    question was outstanding" is unconstructible and every case reads as
-//    well-behaved. It is the mode in which the ordinary production ordering — ask,
-//    then hydrate, then get the answer — is expressible at all.
-//  * `hold`/`release` parks a room's frames in BOTH directions, so a flush's own
+//  * `deliveryMode: 'deferred'` gives the wire a middle. In `'immediate'` the
+//    server's answer arrives inside the call that asked, so the ordinary production
+//    ordering (ask, then hydrate, then get the answer) cannot be built.
+//  * `hold`/`release` parks a room's frames in both directions, so a flush's own
 //    question can sit unread by the server while somebody else's answer lands.
 //
-// The reentrancy the switch has to survive is not injected either: `FakeMuxSocket`
-// answers a SyncStep1 on the caller's own stack, so the handshake `attach` writes
-// is answered while `attach` is still running. That is the frame that lands inside
-// the switch, and it is there by the fake's construction rather than by a seam this
-// file asked production code to grow.
+// `FakeMuxSocket` answers a SyncStep1 on the caller's own stack, so the handshake
+// `attach` writes is answered while `attach` is still running: that is the
+// reentrant frame the switch has to survive, and no seam in production code puts
+// it there.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,10 +110,10 @@ function bench(options: FakeMuxOptions = {}, ledger?: RoomLedger): Bench {
       const doc = new Y.Doc();
       const awareness = new Awareness(doc);
       let dropped = false;
-      // ⚠ THE SAME FACTORY `MuxRoomTransport` PASSES, spelled out rather than
+      // The same factory `MuxRoomTransport` passes, spelled out rather than
       // reached through the registry, so a case can drive the switchover without a
-      // refcount deciding when it happens. The count is a THUNK for the reason the
-      // transport's is: it moves between this closure being written and
+      // refcount deciding when it happens. The count is a thunk, as in the
+      // transport: it changes between this closure being written and
       // `ProviderAck.attach` reading it.
       const tier = live.attach(doc, (sub, owner) => new MuxRoom(link, live.room, doc, {
         awareness,
@@ -131,10 +125,9 @@ function bench(options: FakeMuxOptions = {}, ledger?: RoomLedger): Bench {
         doc,
         awareness,
         drop: () => {
-          // ⚠ IDEMPOTENT, AND THE BENCH DROPS WHATEVER A CASE DID NOT. An
+          // Idempotent, and the bench drops whatever a case did not. An
           // `Awareness` holds a 3-second interval, so one assertion failing before
-          // its own teardown turns a red case into a hung FILE — which is a suite
-          // that reports the wrong thing about every case after it.
+          // its own teardown would hang the whole file instead of failing one case.
           if (dropped) return;
           dropped = true;
           if (live.isHot) live.detach();
@@ -157,14 +150,14 @@ function tick(ms = 0): Promise<void> {
   return new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 }
 
-/** Attach a settled-flag to a promise, so "has NOT resolved yet" is assertable. */
+/** Attach a settled-flag to a promise, so "has not resolved yet" is assertable. */
 function watch(promise: Promise<boolean>): { done: boolean; value: boolean | null } {
   const state: { done: boolean; value: boolean | null } = { done: false, value: null };
   void promise.then((value) => { state.done = true; state.value = value; });
   return state;
 }
 
-/** A real SyncStep2, encoded as the server encodes one: an answer to SOME question. */
+/** A real SyncStep2, encoded as the server encodes one: an answer to some question. */
 function step2Frame(): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarUint(enc, MESSAGE_SYNC);
@@ -181,11 +174,11 @@ function step1Frame(stateVector: Uint8Array): Uint8Array {
 }
 
 /**
- * An awareness frame from a PEER, encoded the way `DocHub` relays one.
+ * An awareness frame from a peer, encoded the way `DocHub` relays one.
  *
  * The peer is a throwaway document and awareness of its own, so the state that
- * lands carries a client id this room has never seen — which is what makes "the
- * peers were swept when the link went" a countable thing rather than a shape.
+ * lands carries a client id this room has never seen, which makes "the peers were
+ * swept when the link went" countable.
  */
 function peerAwarenessFrame(name: string): Uint8Array {
   const doc = new Y.Doc();
@@ -212,11 +205,10 @@ function updateFrame(update: Uint8Array): Uint8Array {
 }
 
 /**
- * The SyncStep1s this client wrote for `room` — QUESTIONS, and nothing else.
+ * The SyncStep1s this client wrote for `room`: questions, and nothing else.
  *
- * The outer tag alone counts the client's ANSWER to the server's own Step1 as
- * though this client had asked something, and I17 is entirely about the
- * difference.
+ * The outer tag alone would count the client's answer to the server's own Step1 as
+ * a question, and the flush acknowledgement depends on telling the two apart.
  */
 function step1Bodies(socket: FakeMuxSocket, room: string): Uint8Array[] {
   return socket.sent
@@ -247,13 +239,12 @@ function ledgerText(ledger: RoomLedger, room: string): string {
 }
 
 /**
- * Every frame left with exactly ONE outcome, and the outcomes sum to the arrivals.
+ * Every frame left with exactly one outcome, and the outcomes sum to the arrivals.
  *
- * ⚠ THE SECOND EQUALITY IS ONLY TRUE OF A CASE THAT INJECTED NOTHING PAST THE
- * WIRE. A case that calls `onPayload` directly — which is what the link's handler
- * does, and the only way to deliver an answer to a question the server has not
- * read — has one more arrival at the room than the fake ever wrote, and should not
- * ask this.
+ * The second equality holds only for a case that injected nothing past the wire. A
+ * case that calls `onPayload` directly (as the link's handler does, and the only
+ * way to deliver an answer to a question the server has not read) has one more
+ * arrival at the room than the fake ever wrote, and should not call this.
  */
 function assertConserved(live: LiveRoom, mux: FakeMux): void {
   const c = live.census();
@@ -269,14 +260,13 @@ function assertConserved(live: LiveRoom, mux: FakeMux): void {
   );
 }
 
-// ================================================================ I17
+// ================================================================ a flush and its own answer
 
 test('I17: a room hydrating onto an unanswered COLD question waits for its OWN answer', async () => {
-  // ⚠ THE CASE THIS UNIT WAS BUILT AROUND, and it is the ORDINARY ordering rather
-  // than a race: `ensure` writes the cold handshake and `attach` runs in the very
-  // next statement, so on a real socket the answer cannot possibly have come back.
-  // Deferred delivery is what lets a fake say that; in `'immediate'` the answer
-  // lands inside `ensure` and this state does not exist.
+  // The ordinary ordering, not a race: `ensure` writes the cold handshake and
+  // `attach` runs in the next statement, so on a real socket the answer cannot have
+  // come back yet. Deferred delivery lets the fake say that; in `'immediate'` the
+  // answer lands inside `ensure` and this state does not exist.
   const b = bench({ deliveryMode: 'deferred' });
   try {
     const live = b.roster.ensure(ROOM);
@@ -300,7 +290,7 @@ test('I17: a room hydrating onto an unanswered COLD question waits for its OWN a
     assert.equal(live.outstanding, 2, 'the flush\'s own question was not counted');
     assert.equal(b.mux.step1sFrom(ROOM), 2, 'the flush asked nothing');
 
-    // The server's answer to the COLD handshake — queued since before the hydrate —
+    // The server's answer to the cold handshake, queued since before the hydrate,
     // arrives now. It is a valid answer for this document, because the cold state
     // vector is the hydrated document's state vector.
     await tick();
@@ -322,14 +312,13 @@ test('I17: a room hydrating onto an unanswered COLD question waits for its OWN a
 });
 
 test('I17: a timed-out flush\'s question carried across an evict seeds the next ack with TWO', async () => {
-  // ⚠ THE CASE A FLAG CANNOT EXPRESS, which is why `outstanding` is a NUMBER. A
-  // room can be re-hydrated with two questions on the wire — the cold handshake and
-  // a flush whose deadline passed while its question was still in flight — and a
-  // seed of one confirms the next flush on the first stranger's reply. Seeded
-  // truthfully, the same run needs all three.
+  // Why `outstanding` is a number and not a flag: a room can be re-hydrated with
+  // two questions on the wire (the cold handshake, and a flush whose deadline passed
+  // while its question was still in flight), and a seed of one confirms the next
+  // flush on the first stranger's reply. Seeded truthfully, the run needs all three.
   //
-  // The room is HELD in both directions throughout, so nothing this client writes
-  // is ever read and nothing is ever answered until the case says so.
+  // The room is held in both directions throughout, so nothing this client writes
+  // is read or answered until the case says so.
   const b = bench();
   try {
     b.mux.hold(ROOM);
@@ -364,8 +353,7 @@ test('I17: a timed-out flush\'s question carried across an evict seeds the next 
     const flush = second.tier.flush(2_000);
     const state = watch(flush);
 
-    // Two replies that are owed to somebody else. A seed of one confirms on the
-    // second of these, which is the mutation this case exists to kill.
+    // Two replies owed to somebody else. A seed of one would confirm on the second.
     live.onPayload(step2Frame());
     await tick();
     assert.equal(state.done, false, 'the first reply owed to another question confirmed this flush');
@@ -381,18 +369,17 @@ test('I17: a timed-out flush\'s question carried across an evict seeds the next 
   }
 });
 
-// ================================================================ (c) the switch
+// ================================================================ the switch
 
 test('the reply that arrives INSIDE attach is applied, not merely recorded', () => {
-  // ⚠ THE REENTRANCY, AND NO SHIPPED HOOK. `FakeMuxSocket` answers a SyncStep1 on
-  // the caller's own stack, so the SyncStep2 answering `attach`'s handshake lands
-  // while `attach` is still executing. A version that handshakes before it assigns
-  // `tier` appends that Step2 to the ledger and never applies it: the document is
-  // empty, `hotSyncDelivered` falls short of `hotSyncFrames`, and the room is
-  // silently a room whose text nobody has.
+  // `FakeMuxSocket` answers a SyncStep1 on the caller's own stack, so the SyncStep2
+  // answering `attach`'s handshake lands while `attach` is still executing. A
+  // version that handshakes before it assigns `tier` appends that Step2 to the
+  // ledger and never applies it: the document is empty and `hotSyncDelivered` falls
+  // short of `hotSyncFrames`.
   //
-  // The server is made to be AHEAD of the ledger by cutting the room while a peer
-  // writes, so the reentrant answer carries something rather than nothing.
+  // The server is put ahead of the ledger by cutting the room while a peer writes,
+  // so the reentrant answer carries something.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
@@ -426,11 +413,11 @@ test('the reply that arrives INSIDE attach is applied, not merely recorded', () 
 });
 
 test('a hydrate writes exactly ONE question and never the ledger as an update', () => {
-  // ⚠ THE ORDERING THIS CASE PINS is `applyUpdate` BEFORE `make`. Moved below it,
-  // the tier's own `doc.on('update')` is already registered when the hydrate runs
-  // and writes the room's whole history back to the server as one Update frame —
-  // on every note open, growing with the note. It costs nothing anybody would
-  // notice on an empty room, which is why the room here has history first.
+  // Pins `applyUpdate` before `make`. Moved below it, the tier's own
+  // `doc.on('update')` is already registered when the hydrate runs and writes the
+  // room's whole history back to the server as one Update frame, on every note
+  // open, growing with the note. On an empty room nobody would notice, hence the
+  // history first.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
@@ -485,7 +472,7 @@ test('a frame parked across the switch is applied, whichever side of it is relea
   }
 });
 
-// ================================================================ (a) and (d)
+// ================================================================ recording and conservation
 
 test('the ledger records on both tiers, and the two agree at every eviction', () => {
   const b = bench();
@@ -497,7 +484,7 @@ test('the ledger records on both tiers, and the two agree at every eviction', ()
     assert.equal(live.isHot, false, 'the room was hot before anybody hydrated it');
     assert.equal(ledgerText(b.ledger, ROOM), 'from a peer, cold. ');
 
-    // Hot: this client's own typing AND a peer's, on the same document.
+    // Hot: this client's own typing and a peer's, on the same document.
     const hot = b.hydrate(live);
     hot.doc.getText('content').insert(hot.doc.getText('content').length, 'typed here. ');
     const peerText = b.mux.doc(ROOM).getText('content');
@@ -546,7 +533,7 @@ test('a frame that does not decode is counted and is never fatal', () => {
     socket.push(ROOM, new Uint8Array([0, 2, 9, 9, 9]));
     assert.equal(live.census().malformed, 1, 'a frame that decodes as nothing was not counted');
 
-    // Decodable as an update and refused by the MERGE, which is where a merge is
+    // Decodable as an update and refused by the merge, which is where a merge is
     // paid anyway. The ledger's row says so; this object counts it as an arrival.
     socket.push(ROOM, updateFrame(new Uint8Array([0, 2, 9, 9, 9])));
     b.ledger.fold(ROOM);
@@ -569,13 +556,12 @@ test('a frame that does not decode is counted and is never fatal', () => {
 });
 
 test('J counts what changed while the room was CLOSED, and not the storm that opened it', () => {
-  // ⚠ THE ONLY HONEST LOWER BOUND ON DRIFT this build can offer, and the reason it
-  // cannot be derived from the ledger's frame count. The ledger has no idea what a
-  // handshake is, so `frames` includes the cold-storm SyncStep2 that delivers
-  // history this device's FILE already reflects — which is not drift, it is the
-  // room catching up with itself. What "changed while closed" means is: after this
-  // room's first completed handshake this session, while nothing was holding a
-  // document for it. The unit that renders it must not reach for `frames`.
+  // The only honest lower bound on drift, and why it cannot come from the ledger's
+  // frame count: the ledger does not know what a handshake is, so `frames` includes
+  // the cold-storm SyncStep2 that delivers history this device's file already
+  // reflects, which is the room catching up with itself, not drift. "Changed while
+  // closed" means after this room's first completed handshake this session, while
+  // nothing held a document for it. Whatever renders it must not use `frames`.
   const b = bench();
   try {
     b.mux.seed(ROOM, 'history the server had before anybody connected');
@@ -606,10 +592,10 @@ test('J counts what changed while the room was CLOSED, and not the storm that op
 // ================================================================ the cold protocol
 
 test('a cold room answers a SyncStep1 from its bytes, and uploads what it holds', () => {
-  // ⚠ THE COLD UPLOAD, with no document anywhere on this client. The room is cut
+  // The cold upload, with no document anywhere on this client. The room is cut
   // while a local edit is made, so the ledger holds bytes the server has never
-  // seen; the reconnect's re-handshake is what carries them up, answered out of
-  // `RoomLedger.answerStep1` rather than out of a `Y.Doc`.
+  // seen; the reconnect's re-handshake carries them up, answered from
+  // `RoomLedger.answerStep1` rather than from a `Y.Doc`.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
@@ -644,7 +630,7 @@ test('a SyncStep1 this client cannot decode is answered with nothing, and counte
     const socket = b.socket();
     const before = socket.sent.filter((f) => f.room === ROOM).length;
     // The server writes its own SyncStep1 the first time a socket names a room, and
-    // this cold room has already answered it: the case is about the NEXT one.
+    // this cold room has already answered it: the case is about the next one.
     const answered = live.census().answered;
 
     live.onPayload(step1Frame(new Uint8Array([9, 9, 9, 9, 9])));
@@ -664,16 +650,16 @@ test('a SyncStep1 this client cannot decode is answered with nothing, and counte
 });
 
 test('the count resets on close, so the next connect re-handshakes (I24)', () => {
-  // ⚠ THE RESET LIVES IN THIS OBJECT and nothing else would report its absence.
+  // The reset lives in this object, and nothing else would report its absence.
   // `MuxRoom.onLinkClose` detaches its ack without re-seeding, so an owner carrying
-  // a stale non-zero across a reconnect writes NO re-handshake at all: the room is
+  // a stale non-zero across a reconnect writes no re-handshake at all: the room is
   // subscribed, the link is up, and it never syncs again, with no error anywhere.
   const b = bench({ deliveryMode: 'deferred' });
   try {
     const live = b.roster.ensure(ROOM);
     assert.equal(live.outstanding, 1, 'the cold handshake was not counted');
 
-    // The socket dies with the question still unanswered — the state that strands a
+    // The socket dies with the question still unanswered, the state that strands a
     // room for ever if the count survives it.
     b.mux.dropSockets();
     assert.equal(live.outstanding, 0, 'a question that died with its socket is still counted');
@@ -688,25 +674,23 @@ test('the count resets on close, so the next connect re-handshakes (I24)', () =>
 });
 
 test('a HOT room re-handshakes when the link comes back, and converges (I24)', () => {
-  // ⚠ THE OTHER ARM OF `onOpen`, and the one nothing else in this file exercises.
-  // A cold room asks from the ledger; a hot one hands the connect to its tier,
-  // which re-epochs the ack before it asks. A version that treated a hot room as
-  // cold would ask from the LEDGER's state vector — behind the document by
-  // everything typed offline — and the server would answer with history the
-  // document already has while never being told what it does not.
+  // The other arm of `onOpen`, which nothing else in this file exercises. A cold
+  // room asks from the ledger; a hot one hands the connect to its tier, which
+  // re-epochs the ack before it asks. Treating a hot room as cold would ask from the
+  // ledger's state vector, behind the document by everything typed offline, and the
+  // server would answer with history the document already has and never be told
+  // what it lacks.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
     const hot = b.hydrate(live);
     assert.equal(hot.tier.synced, true);
 
-    // A peer is in the room when the wire dies. ⚠ THE CLOSE HAS TO REACH THE TIER:
-    // the sweep of everybody else's awareness states is `MuxRoom.onLinkClose`'s,
-    // and an owner that kept the close to itself would leave every peer's cursor on
-    // this user's screen until the awareness protocol's own 30-second staleness
-    // sweep — which is the ghost this project has already measured once, from the
-    // other end.
-    // Through the socket rather than straight at the handler, so the wire counts it
+    // A peer is in the room when the wire dies. The close has to reach the tier:
+    // sweeping everybody else's awareness states is `MuxRoom.onLinkClose`'s job, and
+    // an owner that kept the close to itself would leave every peer's cursor on this
+    // user's screen until the awareness protocol's 30-second staleness sweep.
+    // Pushed through the socket rather than at the handler, so the wire counts it
     // too: `assertConserved` compares this room's arrivals with the fake's.
     b.socket().push(ROOM, peerAwarenessFrame('Grace'));
     assert.equal(hot.awareness.getStates().size, 2, 'the peer never arrived');
@@ -727,12 +711,11 @@ test('a HOT room re-handshakes when the link comes back, and converges (I24)', (
     b.fire();
     assert.equal(b.link.connected, true, 'the link never came back');
     assert.equal(hot.tier.synced, true, 'the hot room never re-handshaked');
-    // ⚠ CONVERGENCE, NOT A CHOSEN ORDER. Two clients inserted concurrently at
-    // opposite ends of an empty document, and which one Yjs puts first is decided
-    // by a `clientID` that is random per `Y.Doc`. Asserting one of the two
-    // concatenations is a case that fails on two runs in five and says nothing
-    // about the reconnect; what I24 claims is that both edits survived and that all
-    // three copies agree.
+    // Convergence, not a chosen order. Two clients inserted concurrently at opposite
+    // ends of an empty document, and which one Yjs puts first depends on a
+    // `clientID` that is random per `Y.Doc`. Asserting one order would be flaky and
+    // say nothing about the reconnect; what matters is that both edits survived and
+    // all three copies agree.
     const converged = hot.doc.getText('content').toString();
     assert.ok(converged.includes('typed offline. '), 'the offline edit did not survive');
     assert.ok(converged.includes('and a peer wrote too.'), 'the peer\'s edit did not survive');
@@ -749,16 +732,14 @@ test('a HOT room re-handshakes when the link comes back, and converges (I24)', (
 });
 
 test('a hot room can still PROVE something after a reconnect', async () => {
-  // ⚠ THE HALF `synced` DOES NOT COVER, and it survives every convergence
-  // assertion in the case above. `MuxRoom.onLinkOpen` builds a fresh
-  // `RoomSocketView` and notifies the ack, which is how `ProviderAck` follows the
-  // new socket and re-epochs; `onLinkClose` leaves it holding nothing. An owner
-  // that handled a hot room's connect as though the room were cold re-handshakes
-  // from the ledger's state vector — which equals the document's, so the text
-  // converges and every text assertion passes — and the ack is never re-attached.
-  // The room is then a room that syncs and can never confirm a flush again, which
-  // is I17's other direction: not a premature confirmation but a publish that can
-  // never be recorded.
+  // The half `synced` does not cover, which passes every convergence assertion in
+  // the case above. `MuxRoom.onLinkOpen` builds a fresh `RoomSocketView` and
+  // notifies the ack, which is how `ProviderAck` follows the new socket and
+  // re-epochs; `onLinkClose` leaves it holding nothing. An owner that handled a hot
+  // room's connect as cold would re-handshake from the ledger's state vector, which
+  // equals the document's, so the text converges, and the ack would never be
+  // re-attached. The room would then sync and never confirm a flush again: not a
+  // premature confirmation but a publish that can never be recorded.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
@@ -784,15 +765,15 @@ test('a hot room can still PROVE something after a reconnect', async () => {
 // ================================================================ a swap that throws
 
 test('a cold room asked to open TWICE on one connection asks once (I17)', () => {
-  // ⚠ `onOpen` MAY FIRE MORE THAN ONCE PER CONNECTION and the handler has to be
+  // `onOpen` may fire more than once per connection, and the handler has to be
   // idempotent about questions. `MuxLink.subscribe` fires it synchronously for a
-  // room joining a live link and again on every later connect, and the unit that
-  // paces subscribe-all adds a second caller — the window, which re-asks for a room
-  // whose slot came round. Two SyncStep1s on one wire are indistinguishable coming
-  // back, so the second one costs the ack every way of telling the replies apart.
+  // room joining a live link and again on every later connect, and subscribe-all's
+  // pacing window is a second caller, re-asking for a room whose slot came round.
+  // Two SyncStep1s on one wire are indistinguishable coming back, so the second one
+  // costs the ack every way of telling the replies apart.
   //
-  // The room is held so the first question stays unanswered, which is the only
-  // state in which the guard has anything to do.
+  // The room is held so the first question stays unanswered, the only state in
+  // which the guard has anything to do.
   const b = bench();
   try {
     b.mux.hold(ROOM);
@@ -809,8 +790,8 @@ test('a cold room asked to open TWICE on one connection asks once (I17)', () => 
     );
     assert.equal(live.outstanding, 1, 'and counted questions it did not write');
 
-    // And once the answer lands it will ask again when it is asked to, because the
-    // guard is about an OUTSTANDING question and not about having asked once.
+    // Once the answer lands it asks again when told to: the guard is about an
+    // outstanding question, not about having asked once.
     b.mux.release(ROOM);
     assert.equal(live.outstanding, 0, 'the answer did not retire the question');
     live.onOpen();
@@ -821,12 +802,11 @@ test('a cold room asked to open TWICE on one connection asks once (I17)', () => 
 });
 
 test('a hydrate that cannot parse its bytes resets the row, counts, and stays subscribed', () => {
-  // ⚠ THE DOUBLE IS THE INSTRUMENT. The ledger's own induction says bytes it
-  // accepted are bytes a document accepts, so this state is unreachable from a
-  // healthy row — and it is exactly what a torn persisted cache produces two slices
-  // from now. A ledger that hands back bytes no document will take is the only
-  // honest way to reach the branch, and the branch has to be reachable or its
-  // counter is decoration.
+  // The double is the instrument. The ledger only accepts bytes a document accepts,
+  // so this state is unreachable from a healthy row; it is what a torn persisted
+  // cache would produce. A ledger that hands back bytes no document will take is the
+  // only way to reach the branch, and the branch has to be reachable or its counter
+  // is decoration.
   class TornLedger extends RoomLedger {
     torn = new Set<string>();
     bytes(room: string): Uint8Array {
@@ -855,8 +835,8 @@ test('a hydrate that cannot parse its bytes resets the row, counts, and stays su
     assert.equal(b.link.roomCount, 1, 'the frame stream was torn down with the hydrate');
     assert.equal(b.mux.leavesFor(ROOM), 0, 'a failed hydrate left the room');
 
-    // I24: the next handshake asks from an EMPTY state vector — a full re-download,
-    // never a seed.
+    // The next handshake asks from an empty state vector: a full re-download, never
+    // a seed.
     rows.torn.delete(ROOM);
     assert.deepEqual([...rows.bytes(ROOM)], [...EMPTY_UPDATE], 'the row was not reset');
     b.mux.dropSockets();
@@ -880,8 +860,8 @@ test('an eviction whose encode throws folds, counts, and costs no bytes', () => 
     const live = b.roster.ensure(ROOM);
     const hot = b.hydrate(live, 'typed and then unencodable');
 
-    // A REAL document with a real history whose encoder refuses — the same shape
-    // the ledger's own harness uses, so the branch is reached through the call
+    // A real document with a real history whose encoder refuses, the same shape the
+    // ledger's own harness uses, so the branch is reached through the call
     // `reconcileFromDoc` actually makes rather than through a duck-typed stand-in.
     const store = hot.doc.store;
     Object.defineProperty(hot.doc, 'store', {
@@ -908,9 +888,9 @@ test('an eviction whose encode throws folds, counts, and costs no bytes', () => 
 });
 
 test('a second hydrate of a room that is already hot is refused', () => {
-  // The registry's own guarantee, one level up: a room that already has a document
-  // cannot be given a second one. `MuxLink.subscribe` used to be what refused this,
-  // and it no longer can — `attach` is not a subscribe.
+  // The registry's guarantee, one level up: a room that already has a document
+  // cannot be given a second one. `attach` is not a subscribe, so `MuxLink.subscribe`
+  // cannot refuse it; `attach` has to.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
@@ -954,8 +934,8 @@ test('the registry path is master\'s wire: one leave at refcount zero, and a war
     assert.equal(transport.roster.census().rooms, 0, 'the roster kept a room it had left');
     assert.equal(transport.roster.census().left, 1);
 
-    // And it comes back, with the bytes it had: `docsBuilt` still means "went to
-    // zero and was asked again", which is what it means on master.
+    // And it comes back with the bytes it had; `docsBuilt` counts a room that went
+    // to zero and was asked for again.
     const second = registry.acquire(ROOM);
     assert.equal(registry.docsBuilt(ROOM), 2, 'the leak detector stopped detecting');
     assert.equal(second.doc.getText('content').toString(), 'what the user typed',
@@ -1031,13 +1011,12 @@ test('the whole switchover writes no device state and touches no file', async ()
  * The bodies of `attach` and `detach` may contain no suspension point and no
  * leave.
  *
- * ⚠ WHY A SOURCE RULE RATHER THAN A BEHAVIOUR TEST. The property is that the
- * switch has NO INTERIOR — that there is no instant between two of its statements
- * at which the room is neither cold nor hot and a frame could land there. A
- * behaviour test can only ever say "no frame landed in the interleavings I
- * happened to write"; it cannot say the interleaving does not exist. One `await`
- * added for a perfectly good reason — a persisted ledger read, two slices from now
- * — reintroduces the whole class, and it would pass every case in this file.
+ * A source rule rather than a behaviour test, because the property is that the
+ * switch has no interior: no instant between two of its statements at which the
+ * room is neither cold nor hot and a frame could land. A behaviour test can only
+ * say no frame landed in the interleavings it wrote. One `await` added for a good
+ * reason, such as a persisted ledger read, would bring the whole class back and
+ * pass every case in this file.
  */
 test('attach and detach contain no await, no timer and no unsubscribe', () => {
   const source = readFileSync(fileURLToPath(new URL('./LiveRoom.ts', import.meta.url)), 'utf8');
@@ -1070,43 +1049,30 @@ test('attach and detach contain no await, no timer and no unsubscribe', () => {
 
 /**
  * `MuxRoom.onPayload` reaches its socket view on every path that got past the
- * destroyed guard — so the ack sees a frame the document handler could not finish.
+ * destroyed guard, so the ack sees a frame the document handler could not finish.
  *
- * ⚠ WHY A SOURCE RULE, AND WHY THE PROPERTY IS STILL WORTH PINNING. The two counts
- * that must agree about what this wire is carrying are `LiveRoom`'s
- * `outstandingStep1s` and `ProviderAck`'s `unanswered`. Both parse the same raw
- * payload; neither consults the other; and the ONLY thing that could ever have
- * separated them was a path through `onPayload` that reached one and not the
- * other. A `return` in the catch was that path: the owner retired its question
- * above the delegation and the ack never saw the frame.
+ * `LiveRoom`'s `outstandingStep1s` and `ProviderAck`'s `unanswered` must agree
+ * about what this wire is carrying. Both parse the same raw payload and neither
+ * consults the other, so the only thing that can separate them is a path through
+ * `onPayload` that reaches one and not the other, such as a `return` in the catch:
+ * the owner retires its question above the delegation and the ack never sees the
+ * frame.
  *
- * ⚠ AND THE OWNER WAS THE ONE THAT HAD IT RIGHT. The server's Step2 answers the
- * outstanding Step1 positionally whether or not its body turns out to be usable, so
- * retiring the question is correct and it is the ACK that was left one too high —
- * holding an `unanswered` that had been answered and missing the `step2` that
- * answered it. `flush` targets `step2 + unanswered + 1`, so the cost was every later
- * flush on that connection stalling until a reconnect re-seeds: measured with a
- * throw injected after `readSyncMessage` for a Step2, both flushes returned false on
- * the old shape — the second against a live fake server that was answering — where
- * on this shape that second flush returns true. That is the SAFE end. Nothing here
- * confirms early, so it is not the I17 seed-too-low this comment used to name.
- *
- * ⚠ AND THE STALL IS PERMANENT ONLY BECAUSE THE MISSED STEP2 WAS AN ANSWER THE
- * SERVER WILL NOT RESEND. The miss does not ratchet — `step2` is left one low,
- * `unanswered` one high, the two cancel in the target, and `unanswered` floors at 0
- * — so ONE extra SyncStep2 from anywhere clears it: injected against an answering
- * fake, the old shape's second flush returns TRUE. The sentence above says "both
- * flushes returned false" and that is true of the probe as run, not of the shape in
- * general; `MuxRoom.onPayload`'s comment carries the four-arm table.
+ * The server's Step2 answers the outstanding Step1 positionally whether or not its
+ * body is usable, so the owner is right to retire the question, and such a path
+ * would leave the ack holding an `unanswered` that had been answered and missing
+ * the `step2` that answered it. `flush` targets `step2 + unanswered + 1`, so every
+ * later flush on that connection would stall until a reconnect re-seeds or another
+ * SyncStep2 arrives (the two errors cancel in the target and `unanswered` floors at
+ * 0). That is the safe end: nothing confirms early.
  *
  * No frame can demonstrate it. On y-protocols 1.0.6 `readSyncStep2` swallows its
  * own errors, so the only payloads that throw out of `readSyncMessage` are ones
- * `LiveRoom` retires nothing for — the divergence has no witness, which is exactly
- * the condition under which a behaviour test proves nothing and a rule about the
- * shape proves the thing. It also survives a y-protocols that stops swallowing.
+ * `LiveRoom` retires nothing for. A behaviour test would prove nothing; a rule
+ * about the shape does, and it still holds if y-protocols stops swallowing.
  *
  * The rule is "exactly one return", not "no return in the catch", because the
- * property is about every path and not about the one that happened to be wrong.
+ * property is about every path.
  */
 test('MuxRoom.onPayload has one early return, and every other path reaches the view', () => {
   const source = readFileSync(fileURLToPath(new URL('./MuxRoom.ts', import.meta.url)), 'utf8');
@@ -1125,8 +1091,7 @@ test('MuxRoom.onPayload has one early return, and every other path reaches the v
   const body = source.slice(open, end + 1);
   assert.ok(body.length > 200, 'onPayload\'s body was not found');
 
-  // The comments in this method DISCUSS the return that used to be here, so the
-  // rule has to read the code and not the prose about it.
+  // The rule reads the code, not the comments: prose about a return is not one.
   const code = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const returns = code.match(/\breturn\b/g) ?? [];
   assert.equal(
@@ -1150,10 +1115,9 @@ test('MuxRoom.onPayload has one early return, and every other path reaches the v
 });
 
 test('the cold tier is reachable, from exactly the files that own it', () => {
-  // The inverse of the claim `ledger-differential.test.ts` carried while the ledger
-  // was unreachable: it is wired in now, and this says through what. A consumer
-  // that reached the ledger directly would be a second reader of a room's bytes
-  // with no subscription behind it, which is the shape lock 5 refuses on the wire.
+  // The ledger is reached through these three files and no others. A consumer that
+  // reached it directly would be a second reader of a room's bytes with no
+  // subscription behind it.
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const importers = ['src/sync/LiveRoom.ts', 'src/sync/RoomRoster.ts', 'src/sync/MuxRoomTransport.ts']
     .filter((rel) => /from\s*['"][^'"]*RoomLedger(\.ts)?['"]/.test(readFileSync(root + rel, 'utf8')));
@@ -1177,8 +1141,8 @@ test('the roster leaves at refcount zero today, and the flag is the only thing t
     assert.equal(b.roster.get(ROOM), undefined, 'the roster kept a room it had left');
     assert.equal(b.roster.census().left, 1);
 
-    // The same call with the flag set is the whole of subscribe-all's wire change,
-    // and it is one flag so the unit that flips it owns the difference.
+    // The same call with the flag set keeps the room: that one flag is the whole of
+    // subscribe-all's wire change.
     b.roster.keepPastZero = true;
     const second = b.roster.ensure(ROOM);
     const warm = b.hydrate(second);
@@ -1221,14 +1185,13 @@ test('a cold room says nothing when the link probes, and a hot one answers', () 
     assert.equal(written.length, 1, 'a hot room said nothing the server would answer');
     assert.equal(written[0]!.payload[0], MESSAGE_AWARENESS, 'the probe was not the awareness echo');
 
-    // ⚠ TWO QUESTIONS PER OPEN IS THE FAKE'S SYNCHRONOUS DELIVERY, NOT A DEFECT,
-    // and it is worth naming because it is the one place this fake is not the
-    // production ordering. In `'immediate'` the cold handshake is ANSWERED inside
-    // `ensure`, so `outstanding` is back to zero by the time `attach` runs and the
-    // hot tier asks its own; over a real socket — and in `'deferred'` — the cold
-    // answer cannot have arrived yet and the hot tier writes nothing, which is what
-    // the first two cases in this file assert. What the probe may not do, on either
-    // ordering, is add one.
+    // Two questions per open is the fake's synchronous delivery, not a defect, and
+    // the one place this fake differs from the production ordering. In
+    // `'immediate'` the cold handshake is answered inside `ensure`, so `outstanding`
+    // is back to zero when `attach` runs and the hot tier asks its own; over a real
+    // socket, and in `'deferred'`, the cold answer cannot have arrived yet and the
+    // hot tier writes nothing, as the first two cases in this file assert. What the
+    // probe may not do, on either ordering, is add one.
     const questions = subTags(socket, ROOM).filter((t) => t === 0).length;
     assert.equal(questions, 2, 'the open asked something other than the two handshakes');
     hot.drop();
@@ -1237,25 +1200,21 @@ test('a cold room says nothing when the link probes, and a hot one answers', () 
   }
 });
 
-// ================================================================ I26 — the hot path
+// ================================================================ the hot path's cost
 
 /**
- * ⚠ THE LENS THIS UNIT DID NOT HAVE. Every counter in this build says what the
- * BYTES did — frames, folded, malformed, compactions — and none of them said what
- * a CALL cost. So a hot room paying a full hydrate-and-encode of its own history
- * on the UI thread every `compactFrames` frames was invisible to two review lenses
- * and to 1,179 passing tests: nothing was wrong with any byte, and nothing measured
- * how long a keystroke takes.
+ * The ledger's counters say what the bytes did (frames, folded, malformed,
+ * compactions) and nothing about what a call cost, so a hot room paying a full
+ * hydrate-and-encode of its own history on the UI thread every `compactFrames`
+ * frames would pass all of them. The two cases below measure the cost, with two
+ * different kinds of instrument:
  *
- * The two cases below are the two halves of that lens, and they are deliberately
- * different KINDS of instrument:
- *
- *  * `scratchDocs` is DETERMINISTIC and names the expensive line itself. It is the
- *    assertion that holds the invariant, and it cannot flake.
- *  * the budget case is a CLOCK, and it is there for the next regression that makes
- *    a keystroke slow WITHOUT building a document — which the counter would not
- *    see. It is self-calibrating: the same room, the same keystrokes, measured with
- *    the compaction schedule armed and with it out of reach, so the machine cancels.
+ *  * `scratchDocs` is deterministic and names the expensive line itself. It holds
+ *    the rule and cannot flake.
+ *  * the budget case is a clock, for a regression that makes a keystroke slow
+ *    without building a document, which the counter would not see. It is
+ *    self-calibrating: the same room and keystrokes, timed with the compaction
+ *    schedule armed and with it out of reach, so the machine cancels out.
  */
 
 /** Deterministic PRNG, so a fragmented history is the same one every run. */
@@ -1265,14 +1224,14 @@ function seededRandom(seed: number): () => number {
 }
 
 /**
- * A FRAGMENTED history, merged the way `fold` merges one: a bulk body, then
+ * A fragmented history, merged the way `fold` merges one: a bulk body, then
  * scattered single-character inserts and deletes, each its own frame.
  *
- * ⚠ FRAGMENTED, NOT MERELY BIG, AND THE DIFFERENCE IS THE WHOLE POINT.
- * `Y.mergeUpdates` does not garbage-collect, so a blob built this way keeps every
- * split item and costs what a real room's row costs between compactions. A history
- * of the same LENGTH built by appending at the end compacts to almost nothing and
- * would make both cases below pass whatever the code did.
+ * Fragmented, not merely big: `Y.mergeUpdates` does not garbage-collect, so a blob
+ * built this way keeps every split item and costs what a real room's row costs
+ * between compactions. A history of the same length built by appending at the end
+ * compacts to almost nothing and would let both cases below pass whatever the code
+ * did.
  */
 function fragmentedHistory(ops: number, seed: number): Uint8Array {
   const doc = new Y.Doc();
@@ -1299,17 +1258,16 @@ function fragmentedHistory(ops: number, seed: number): Uint8Array {
 }
 
 test('I26: a room a document is holding builds no transient document, for its own frames or a peer\'s', () => {
-  // Small thresholds so I26's frame trigger is reachable inside a test; the shipped
-  // 500 is `LEDGER_COMPACT_FRAMES` and the boundary is the same boundary.
+  // Small thresholds so the compaction's frame trigger is reachable inside a test;
+  // the shipped 500 is `LEDGER_COMPACT_FRAMES` and the boundary is the same.
   const rows = new RoomLedger({ compactFrames: 20, compactRatio: 4, foldPendingMax: 20 });
   const b = bench({}, rows);
   try {
     const live = b.roster.ensure(ROOM);
     const hot = b.hydrate(live);
 
-    // Well past the frame trigger, from BOTH directions — the review's phrase was
-    // "its own keystrokes or a peer's", and the append that schedules a compaction
-    // is the same append on either path.
+    // Well past the frame trigger, from both directions: the append that schedules
+    // a compaction is the same for this client's keystrokes and a peer's.
     const mine = hot.doc.getText('content');
     for (let i = 0; i < 120; i++) mine.insert(mine.length, 'x');
     const peer = b.mux.doc(ROOM).getText('content');
@@ -1335,9 +1293,9 @@ test('I26: a room a document is holding builds no transient document, for its ow
       'nothing compacted the room at eviction either, so the schedule was not deferred but lost',
     );
 
-    // ⚠ AND THE COLD SCHEDULE IS UNTOUCHED, which is what makes this a deferral
-    // rather than a deletion. The same frame stream on the same room, now with no
-    // document holding it, does build them.
+    // And the cold schedule is untouched, which makes this a deferral rather than a
+    // deletion: the same frame stream on the same room, with no document holding
+    // it, does build them.
     for (let i = 0; i < 120; i++) peer.insert(peer.length, 'z');
     assert.ok(
       rows.room(ROOM)!.scratchDocs > 0,
@@ -1349,24 +1307,22 @@ test('I26: a room a document is holding builds no transient document, for its ow
 });
 
 test('I26: a keystroke on a hot room costs the same whether or not a compaction was due', () => {
-  // ⚠ SELF-CALIBRATING, BECAUSE AN ABSOLUTE MILLISECOND BUDGET IS A FLAKE ON
-  // SOMEBODY ELSE'S MACHINE. Both arms are the same room typing the same keystrokes
-  // over the same fragmented row; the only difference is whether `compactFrames` is
-  // close enough to fire. The fold, the document, the socket and the garbage
-  // collector are in both, so what the ratio measures is the compaction and nothing
-  // else.
+  // Self-calibrating, because an absolute millisecond budget flakes on somebody
+  // else's machine. Both arms are the same room typing the same keystrokes over the
+  // same fragmented row; the only difference is whether `compactFrames` is close
+  // enough to fire. The fold, the document, the socket and the garbage collector
+  // are in both, so the ratio measures the compaction and nothing else.
   //
-  // Measured at 24,000 ops (~240 KB): with the hot path skipping the schedule the
-  // ratio sits near 1.0; with it compacting from a transient document it sits at
-  // 1.8-3.1, and this case caught it at 2.86. The ceiling is 2.0.
+  // At 24,000 ops (~240 KB) the ratio sits near 1.0 when the hot path skips the
+  // schedule, and at 1.8-3.1 when it compacts from a transient document. The
+  // ceiling is 2.0.
   //
-  // ⚠ THE STATISTIC IS THE MINIMUM OF FIVE AND THAT IS NOT FUSSINESS. `node --test`
-  // runs the suite's files concurrently, so any single sample can be inflated by
-  // another file's work landing on this core — and an inflated sample on ONE arm is
-  // a ratio that means nothing. A timing sample is only ever too HIGH, never too
-  // low, so the minimum is the estimate that converges; at three rounds this case
-  // failed roughly one full-suite run in two, and the ceiling was doing the work a
-  // better estimator should. Do not lower the round count to make the file faster.
+  // The statistic is the minimum of five rounds. `node --test` runs the suite's
+  // files concurrently, so any sample can be inflated by another file's work on
+  // this core, and an inflated sample on one arm makes the ratio meaningless. A
+  // timing sample is only ever too high, never too low, so the minimum is the
+  // estimate that converges; three rounds are not enough under a full-suite run. Do
+  // not lower the round count to make the file faster.
   const history = fragmentedHistory(24_000, 12_345);
   assert.ok(
     history.byteLength > 100 * 1024,
@@ -1420,19 +1376,16 @@ test('I26: a keystroke on a hot room costs the same whether or not a compaction 
 });
 
 test('I26: a held row still has a cap, and it is under it after a long hot session', () => {
-  // ⚠ THE INSTRUMENT THE HOT PATH DID NOT HAVE, AND THE ONE THAT WOULD HAVE CAUGHT
-  // THE ROW GROWING WITHOUT BOUND. The two cases above say a hot room builds no
-  // transient document and that a keystroke is cheap. NEITHER of them says how big
-  // the row GOT, and both pass with a held row that is bounded by nothing: skip both
-  // of I26's triggers and `lastCompactedBytes` stays 0 for as long as the note is
-  // open — no baseline, so no predicate, so no cap, and the row is bounded by the
-  // length of the session. The first assertion below is the one that fails then, and
-  // it fails on a number rather than on a duration, so it cannot flake.
+  // The two cases above say a hot room builds no transient document and that a
+  // keystroke is cheap; neither says how big the row got, and both pass with a held
+  // row bounded by nothing. Skip both compaction triggers (frame count and size
+  // ratio) and `lastCompactedBytes` stays 0 while the note is open: no baseline, so
+  // no cap, and the row grows with the session. The first assertion below fails
+  // then, on a number rather than a duration, so it cannot flake.
   //
-  // A FRESH note, so the baseline is the one the hold arms rather than one some
-  // earlier cold compaction left. That is also the case a seeded row cannot reach:
-  // a note created and immediately opened has never been compacted, so before this
-  // it had no baseline it could ever acquire.
+  // A fresh note, so the baseline is the one the hold arms rather than one an
+  // earlier cold compaction left. A note created and immediately opened has never
+  // been compacted, which is the case a seeded row cannot reach.
   const rows = new RoomLedger(TUNING);
   const b = bench({}, rows);
   try {
@@ -1472,7 +1425,7 @@ test('I26: a held row still has a cap, and it is under it after a long hot sessi
   }
 });
 
-/** The TEXT a row is holding, which is the only thing a state vector cannot tell you. */
+/** The text a row is holding, which a state vector cannot tell you. */
 function rowText(rows: RoomLedger, room: string): string {
   const doc = new Y.Doc();
   try {
@@ -1484,40 +1437,33 @@ function rowText(rows: RoomLedger, room: string): string {
 }
 
 test('I25: a peer\'s DELETE-only frame at a due held fold does not resurrect what it deleted', () => {
-  // ⚠ THIS CASE ASSERTS THE TEXT AND NEVER THE STATE VECTORS, BECAUSE THE STATE
-  // VECTORS ARE WHAT LIED. In Yjs a state vector covers struct clocks only — it
-  // says nothing about the delete set. A frame that only DELETES carries no
-  // structs, so it moves no clock, so `sameBytes(sv(compact), sv(row.bytes))`
-  // passes over a row and a document that hold different text. Every counter in
-  // the ledger and every gate in this repository was green on a tip that dropped a
-  // peer's backspace here: `compactions` rose, `compactionsDeferred` did not, and
-  // 1,447 cases, two e2e suites, the differential harness, tsc, eslint, the bundle
-  // and the DocHub pin all passed. The only instrument that can see it is a
-  // comparison of what the two sides SAY.
+  // Asserts the text and never the state vectors. In Yjs a state vector covers
+  // struct clocks only and says nothing about the delete set; a frame that only
+  // deletes carries no structs and moves no clock, so
+  // `sameBytes(sv(compact), sv(row.bytes))` passes over a row and a document that
+  // hold different text, with every ledger counter green. Only comparing what the
+  // two sides say can see it.
   //
-  // The shape is the ordinary one and not a contrivance: `LiveRoom.onPayload`
-  // appends before it delegates — property (a), which is what makes a lost frame
-  // unrepresentable and must not move — so a fold triggered by a REMOTE frame used
-  // to run one frame ahead of the document. On a delete-only frame that one frame
-  // is invisible to the check, and the row was replaced by the document's encoding
-  // WITHOUT the deletion the row had just journaled. Measured at shipped tuning
-  // over nine seeds, 9 of 9: row text 21,999 characters against the document's
-  // 1,999, `compactions 1`, `compactionsDeferred 0`.
+  // The shape is the ordinary one: `LiveRoom.onPayload` appends to the ledger
+  // before it delegates (that ordering is what keeps a frame from being lost and
+  // must not move), so a fold triggered by a remote frame that ran before the tier
+  // applied it would be one frame ahead of the document. On a delete-only frame
+  // that frame is invisible to the check, and the row would be replaced by the
+  // document's encoding without the deletion the row had just journaled. That row
+  // is what `attach` hydrates the next open from and what `answerColdStep1` serves
+  // a peer's Step1 from, so the deleted text would come back on an offline reopen
+  // and on a peer's fresh device, until a server Step2 re-delivered the whole
+  // delete set.
   //
-  // That row is what `attach` hydrates the next open from and what
-  // `answerColdStep1` serves a peer's Step1 from, so the deleted text comes back on
-  // an offline reopen and on a peer's fresh device, until a server Step2 re-delivers
-  // the whole delete set.
-  //
-  // ⚠ THE ROW HAS TO BE THE BIGGER OF THE TWO, OR THE COMPACTION IS DECLINED AND
-  // THE CASE PROVES NOTHING. One bulk insert and a long run of single-character
-  // frames is the shape that does it: the DOCUMENT merges the run into one item and
-  // the row's `mergeUpdates` keeps every frame's item split, so the document's
-  // encoding is the smaller one and taking it is the right call — which is why the
-  // loss is silent. (A deletion-heavy history inverts the ratio, the row wins, and
-  // the vain branch keeps it; that is the case this one must not accidentally be.)
+  // The row has to be the bigger of the two, or the compaction is declined and the
+  // case proves nothing. One bulk insert and a long run of single-character frames
+  // does it: the document merges the run into one item and the row's
+  // `mergeUpdates` keeps every frame's item split, so the document's encoding is
+  // the smaller one and taking it is the right call, which is why the loss is
+  // silent. (A deletion-heavy history inverts the ratio, the row wins, and the vain
+  // branch keeps it; this case must not accidentally be that one.)
   // `compactRatio: 1` puts the size trigger within reach of one fold; the frame
-  // trigger is out of reach and a held row does not use it in any case.
+  // trigger is out of reach, and a held row does not use it in any case.
   const rows = new RoomLedger({
     compactFrames: Number.MAX_SAFE_INTEGER, compactRatio: 1, foldPendingMax: 300,
   });
@@ -1536,9 +1482,9 @@ test('I25: a peer\'s DELETE-only frame at a due held fold does not resurrect wha
     const peerText = peer.getText('content');
 
     // One bulk paragraph, then keystrokes until the row is one frame short of a
-    // fold — counted off the ROW rather than off a loop, because the handshake's own
-    // SyncStep2 is an append like any other and an off-by-one here would put the
-    // delete on an ordinary frame and pass vacuously.
+    // fold, counted off the row rather than a loop: the handshake's own SyncStep2
+    // is an append like any other, and an off-by-one here would put the delete on
+    // an ordinary frame and pass vacuously.
     peerText.insert(0, 'A'.repeat(4_000));
     relay();
     while (rows.room(ROOM)!.pending < 299) {
@@ -1554,7 +1500,7 @@ test('I25: a peer\'s DELETE-only frame at a due held fold does not resurrect wha
     const before = rows.room(ROOM)!;
     const compactionsBefore = before.compactions;
 
-    // The three hundredth: the peer deleting the whole paragraph — a frame with NO
+    // The three hundredth: the peer deleting the whole paragraph, a frame with no
     // structs at all, so it moves no clock and no state vector.
     peerText.delete(0, 4_000);
     assert.equal(outbound.length, 1, 'the peer wrote more than the one frame this case drives');
@@ -1585,20 +1531,16 @@ test('I25: a peer\'s DELETE-only frame at a due held fold does not resurrect wha
 });
 
 test('I26: the held cap lands in an ALL-REMOTE session, measured against a real compaction', () => {
-  // ⚠ THE CAP THAT ONLY EVER RE-ARMS IS INDISTINGUISHABLE FROM THE CAP THAT WORKS,
-  // AND THAT IS WHAT THIS CASE EXISTS TO SEPARATE. `rearm` moves
-  // `lastCompactedBytes` to the size the row KEPT on every branch — including a
-  // stand-down — so `bytes <= ratio x lastCompactedBytes` reads satisfied while
-  // nothing has ever compacted. The case above this one is true of such a row. So
-  // the baseline here is the size a REAL compaction produced, sampled as it
+  // A cap that only ever re-arms looks like a cap that works, and this case tells
+  // them apart. `rearm` moves `lastCompactedBytes` to the size the row kept on every
+  // branch, a stand-down included, so `bytes <= ratio x lastCompactedBytes` reads
+  // satisfied while nothing has ever compacted; the case above is true of such a
+  // row. So the baseline here is the size a real compaction produced, sampled as it
   // happens, and the re-armed number is never used.
   //
-  // Measured at shipped tuning over 6,000 keystrokes before the ordering was fixed:
-  // solo `compactions 1, deferred 0`; ALL-REMOTE `compactions 0, deferred 2`; mixed
-  // one mine to nine the peer's `compactions 0, deferred 2`, with the row at 3.58x a
-  // baseline the deferral itself had moved. Every attempt on a peer-typed room
-  // deferred, because the fold ran before the tier applied the frame that triggered
-  // it — so the cap was vacuous in exactly the session this slice is built for.
+  // If the fold runs before the tier has applied the frame that triggered it,
+  // every attempt on a room only peers type into stands down, and the cap is
+  // vacuous in exactly that session.
   const rows = new RoomLedger(TUNING);
   const b = bench({}, rows);
   try {
@@ -1612,15 +1554,14 @@ test('I26: the held cap lands in an ALL-REMOTE session, measured against a real 
     const peerText = peer.getText('content');
     peerText.insert(0, 'a note nobody on this device is typing into. ');
 
-    // ⚠ THE PEER APPENDS RATHER THAN SCATTERS, AND THAT IS SO THE COMPACTION IS
-    // WORTH TAKING. Scattered edits are the history whose document encoding is
-    // BIGGER than the merged row — the inverted ratio this file counts `vain` — and
-    // against that workload `compactions > 0` would be asserting something untrue of
-    // correct code. Somebody adding to the end of a shared note is the ordinary
-    // remote session in which I26's cap has real work to do: the document merges the
-    // run into one item and the row keeps every frame's item split.
+    // The peer appends rather than scatters, so the compaction is worth taking.
+    // Scattered edits give a document encoding bigger than the merged row (the
+    // inverted ratio counted as `vain`), and against that `compactions > 0` would be
+    // untrue of correct code. Adding to the end of a shared note is the ordinary
+    // remote session in which the cap has work to do: the document merges the run
+    // into one item and the row keeps every frame's item split.
     let compactions = 0;
-    /** The size the last REAL compaction left, which no stand-down can move. */
+    /** The size the last real compaction left, which no stand-down can move. */
     let baseline = 0;
     for (let i = 0; i < 6_000; i++) {
       peerText.insert(peerText.length, 'x');
@@ -1664,19 +1605,19 @@ test('I26: the held cap lands in an ALL-REMOTE session, measured against a real 
 });
 
 test('I26: reopening a note that grew while it was closed compacts at the open, not one frame later', () => {
-  // ⚠ THE ONE MOMENT THE HELD SCHEDULE IS DRIVEN BY SOMETHING THAT IS NOT A FRAME,
-  // AND WHAT IT COSTS TO SKIP IT. Every other held compaction runs after the tier has
-  // applied the frame that triggered it, so the row and the document hold the same
-  // state and the check means what it says. A row that grew while the note was CLOSED
-  // arrives at the open already past the ratio, and if nothing compacts it there, the
-  // first frame to arrive finds the trigger already true — with that frame appended
-  // and not yet folded, so the row is behind the document, the vectors disagree, and
-  // the attempt stands down and re-arms on the bigger row. One deferral per reopen,
-  // silently, on exactly the rooms that most need the cap.
+  // The one moment the held schedule is driven by something other than a frame.
+  // Every other held compaction runs after the tier has applied the frame that
+  // triggered it, so the row and the document hold the same state and the check
+  // means what it says. A row that grew while the note was closed arrives at the
+  // open already past the ratio; if nothing compacts it there, the first frame finds
+  // the trigger already true with that frame appended and not yet folded, so the row
+  // is behind the document, the vectors disagree, and the attempt stands down and
+  // re-arms on the bigger row: one silent deferral per reopen, on the rooms that most
+  // need the cap.
   //
-  // The whole point is a row that grows in `pending` while the room is COLD and lands
-  // as one jump at the open: a cold fold compacts, so the growth has to stay under
-  // `foldPendingMax` for the row to reach `attach` past the ratio at all.
+  // The row has to grow in `pending` while the room is cold and land as one jump at
+  // the open: a cold fold compacts, so the growth must stay under `foldPendingMax`
+  // for the row to reach `attach` past the ratio at all.
   const rows = new RoomLedger({ compactFrames: 1, compactRatio: 4, foldPendingMax: 500 });
   const b = bench({}, rows);
   try {
@@ -1747,32 +1688,31 @@ function step2WithBody(body: Uint8Array): Uint8Array {
 }
 
 test('a SyncStep2 the document refuses still retires the question at the ack', async () => {
-  // ⚠ THE TWO COUNTS ARE DECIDED BY THE SAME BYTES AND NEITHER TRUSTS THE OTHER.
+  // The two counts are decided by the same bytes and neither trusts the other.
   // `LiveRoom.onPayload` retires its own question from its own parse, above the
   // delegation; `ProviderAck` retires its own from `isSyncStep2` on the raw frame,
-  // which reads the two TAGS and never the body. This case pins that reading: a
-  // Step2 is the server's answer to a question whether or not the answer's payload
-  // turns out to be usable, so the question is retired and the bytes are refused
-  // separately, on the ledger's row, where the merge is paid anyway.
+  // which reads the two tags and never the body. A Step2 is the server's answer to
+  // a question whether or not its payload is usable, so the question is retired and
+  // the bytes are refused separately, on the ledger's row, where the merge is paid
+  // anyway.
   //
-  // ⚠ AND IT DOES NOT REACH `MuxRoom`'s CATCH, which is worth saying because the
-  // review that asked for this expected it to. On the pinned y-protocols 1.0.6,
+  // This does not reach `MuxRoom`'s catch. On the pinned y-protocols 1.0.6,
   // `readSyncStep2` wraps its own `applyUpdate` in a try/catch (sync.js:81-86), so
-  // a Step2 body the document refuses NEVER throws out of `readSyncMessage`. The
+  // a Step2 body the document refuses never throws out of `readSyncMessage`. The
   // only throwing branches are a Step1 with an undecodable state vector and an
-  // unknown sub-tag, and `LiveRoom.parse` retires nothing for either. The
-  // divergence that catch used to allow is therefore unconstructible from a frame,
-  // and it is pinned by a source rule below rather than by a case here.
+  // unknown sub-tag, and `LiveRoom.parse` retires nothing for either. A divergence
+  // through that catch cannot be built from a frame, so the source rule on
+  // `MuxRoom.onPayload` pins it instead.
   //
-  // The frame is INJECTED rather than sent, because a well-formed server does not
-  // send one; `assertConserved`'s own note is why a case that does this must not
-  // then ask the wire for agreement.
+  // The frame is injected rather than sent, because a well-formed server does not
+  // send one; see `assertConserved` for why such a case must not then compare with
+  // the wire.
   const b = bench();
   try {
     const live = b.roster.ensure(ROOM);
     const hot = b.hydrate(live);
 
-    // From here the server reads nothing, so the ONLY thing that can confirm the
+    // From here the server reads nothing, so the only thing that can confirm the
     // flush below is the frame this case injects.
     b.mux.hold(ROOM);
     const flush = hot.tier.flush(2_000);
@@ -1803,10 +1743,9 @@ test('a SyncStep2 the document refuses still retires the question at the ack', a
 });
 
 test('the ledger holds ROWS and the roster holds ROOMS, and the two cannot be read as each other', () => {
-  // Q1's state 2: a room nothing is subscribed to, whose bytes this client keeps.
-  // The roster says `rooms 0, left 1`; the ledger says `rows 1` and some bytes.
-  // Under the old name both were `rooms`, and the same memory read as two counts of
-  // two different things that happened not to add up.
+  // A room nothing is subscribed to, whose bytes this client keeps. The roster says
+  // `rooms 0, left 1`; the ledger says `rows 1` and some bytes: two counts of two
+  // different things.
   const b = bench();
   try {
     b.mux.seed(ROOM, 'a note this client is about to stop being subscribed to');

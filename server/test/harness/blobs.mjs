@@ -1,14 +1,14 @@
 // server/test/harness/blobs.mjs
-// Spec §11 Group C1–C7 and C10 — the blob transport against the REAL server
-// process, over real HTTP, on the same port the WebSocket relay rides.
+// The blob transport against the real server process, over real HTTP, on the
+// same port the WebSocket relay rides.
 //
 // `server/test/blobRoutes.test.js` covers every status code in process, where the
-// limits can be set to numbers a test can reach. What is proved HERE is the part
+// limits can be set to numbers a test can reach. What is proved here is the part
 // that only the real process can prove: that `server/index.js` dispatches the
 // routes ahead of its 404, that a resume survives a restart, that the `.part`
 // sweep runs on boot, that usage.json is exactly right after a concurrent
-// finalisation, and — C10, the reason the concurrency cap exists at all — that a
-// saturated store does not stall the relay.
+// finalisation, and that a saturated store does not stall the relay, which is
+// the reason the concurrency cap exists.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -121,7 +121,7 @@ async function waitForJson(path, matches, timeoutMs = 3000) {
  * @param {number} basePort ports for the cases that need their own configuration.
  */
 export function registerBlobCases(getServer, basePort) {
-  // ------------------------------------------------------------------ C1
+  // ------------------------------------------------------------ round trip
 
   test('C1 a 12 MB object PATCHes in 4 MB chunks and HEADs and GETs back byte-identical', async () => {
     const server = getServer();
@@ -151,7 +151,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.deepEqual(ranged.body, buf.subarray(1048576, 2097152));
   });
 
-  // ------------------------------------------------------------------ C2
+  // ---------------------------------------------------------------- resume
 
   test('C2 an interrupted upload resumes from HEAD ?partial=1 and verifies', async () => {
     const server = getServer();
@@ -204,7 +204,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.equal(sha256(got.body), hash, 'the resumed object hashes to its name');
   });
 
-  // ------------------------------------------------------------------ C4
+  // ------------------------------------------------------------------ auth
 
   test('C4 the real server refuses an absent or wrong bearer token on every route', async () => {
     const server = getServer();
@@ -229,7 +229,7 @@ export function registerBlobCases(getServer, basePort) {
       }
     }
 
-    // The key must be a HEADER: a query parameter lands in access and proxy logs,
+    // The key must be a header: a query parameter lands in access and proxy logs,
     // and unlike the one-shot upgrade this endpoint is hit hundreds of times.
     const viaQuery = await call(server, {
       method: 'HEAD', path: `/blob/${WS}/${hash}?t=${server.serverKey}`, key: null,
@@ -249,14 +249,14 @@ export function registerBlobCases(getServer, basePort) {
     ]) {
       assert.equal((await call(server, { method: 'HEAD', path })).status, 400, path);
     }
-    // The pre-existing routes are untouched by the new dispatch.
+    // The relay's other routes are unaffected by the blob dispatch.
     const health = await call(server, { method: 'GET', path: '/health', key: null });
     assert.equal(health.status, 200);
     assert.equal(health.body.toString(), '{"status":"ok"}');
     assert.equal((await call(server, { method: 'GET', path: '/nothing', key: null })).status, 404);
   });
 
-  // ------------------------------------------------------------------ C6
+  // ----------------------------------------------------------------- usage
 
   test('C6 concurrent finalisations leave usage.json exactly correct', async () => {
     const server = getServer();
@@ -293,7 +293,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.equal(JSON.parse(limits.body.toString()).maxFileBytes > 0, true);
   });
 
-  // ------------------------------------------------------------------ C5
+  // -------------------------------------------------------------- size cap
 
   test('C5 an object over MAX_FILE_SIZE_MB is 413 and nothing lands', async () => {
     const server = await startServer({ port: basePort, env: { MAX_FILE_SIZE_MB: '1' } });
@@ -330,7 +330,7 @@ export function registerBlobCases(getServer, basePort) {
     }
   });
 
-  // ------------------------------------------------------------------ C7
+  // ------------------------------------------------------- partials on boot
 
   test('C7 a .part older than INCOMPLETE_UPLOAD_TTL_HOURS is swept on boot and stops counting', async () => {
     const env = { INCOMPLETE_UPLOAD_TTL_HOURS: '1', MAX_TOTAL_STORAGE_GB: '1' };
@@ -431,7 +431,7 @@ export function registerBlobCases(getServer, basePort) {
     const server = getServer();
     const ws = 'portrt';
     const port = new ObsidianBlobPort({
-      // The plugin holds ONE server URL and it is a WebSocket one. If this port
+      // The plugin holds one server URL and it is a WebSocket one. If this port
       // could not take it as given, every user would need a second setting.
       serverUrl: `ws://127.0.0.1:${server.port}`,
       serverKey: server.serverKey,
@@ -439,8 +439,8 @@ export function registerBlobCases(getServer, basePort) {
       request: nodeRequestUrl,
     });
 
-    // The shipped defaults, arriving over the wire: proof that the config change
-    // reaches the CLIENT rather than only the server's own arithmetic.
+    // The shipped defaults, arriving over the wire: proof that the configured
+    // limits reach the client rather than only the server's own arithmetic.
     const limits = await port.limits();
     assert.equal(limits.maxFileBytes, 104_857_600, 'MAX_FILE_SIZE_MB = 100');
     // `freeBytes` is the whole store's remaining room and every earlier case in
@@ -506,7 +506,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.ok(offset < data.length, `the upload really was interrupted (${offset})`);
 
     // A fresh port, no shared state: the partial is keyed by the content hash, so
-    // the upload IS its own session on both sides.
+    // the upload is its own session on both sides.
     assert.equal(await port.put(hash, data), true);
     assert.ok(patches.length > 0, 'the resume sent something');
     assert.equal(
@@ -542,7 +542,7 @@ export function registerBlobCases(getServer, basePort) {
       assert.ok(port.lastError instanceof BlobUnavailable, `got ${String(port.lastError)}`);
 
       // A wrong key is "I could not ask", and `has` must never fold that into a
-      // definite `false` — a definite false at deletion time means rescue (I2).
+      // definite `false`: a definite false at deletion time means rescue.
       const wrongKey = new ObsidianBlobPort({
         serverUrl: `ws://127.0.0.1:${small.port}`,
         serverKey: 'sk_wrong',
@@ -558,18 +558,17 @@ export function registerBlobCases(getServer, basePort) {
     }
   });
 
-  // ------------------------------------------------------------------ C9
+  // ------------------------------------------------------- offline sweeper
 
   // ⚠ The only code in this project that removes a blob, run as the real script,
   // against a snapshot the real `DocHub` wrote, over a real socket.
   //
-  // Everything below is about the sweeper's REFUSALS, because the way it goes
-  // wrong is not subtle: it decides what to remove by reading one file, and every
-  // way that file can be wrong — absent, truncated, empty, stale — produces the
-  // same wrong answer, "nothing references these bytes", about a workspace that
-  // references all of them. The unit suite covers each refusal in isolation; what
-  // is proved HERE is that the shipped script, invoked the way an operator invokes
-  // it, reads what the server actually writes.
+  // Everything below is about the sweeper's refusals: it decides what to remove
+  // by reading one file, and every way that file can be wrong (absent, truncated,
+  // empty, stale) produces the same wrong answer, "nothing references these
+  // bytes", about a workspace that references all of them. The unit suite covers
+  // each refusal in isolation; what is proved here is that the shipped script,
+  // invoked the way an operator invokes it, reads what the server actually writes.
   test('C9 the offline sweeper is dry by default, keeps tombstoned bytes, and refuses what it cannot trust', async () => {
     const server = getServer();
     const ws = 'sweepc9';
@@ -586,7 +585,7 @@ export function registerBlobCases(getServer, basePort) {
     const objectPath = (sha) => join(server.dir, 'blobs', ws, sha.slice(0, 2), sha.slice(2, 4), sha);
     const atticPath = (sha) => join(server.dir, 'blobs', ws, '.attic', sha);
 
-    // Three objects. One a live node names, one only a TOMBSTONED node names, and
+    // Three objects. One a live node names, one only a tombstoned node names, and
     // one nothing names at all.
     const live = bytes(2048, 61);
     const dead = bytes(2048, 62);
@@ -621,7 +620,7 @@ export function registerBlobCases(getServer, basePort) {
       link.destroy();
     }
 
-    // The snapshot rides a 2 s debounce, and the sweeper reads the FILE.
+    // The snapshot rides a 2 s debounce, and the sweeper reads the file.
     const treePath = join(server.dir, 'yjs', ws, '_tree.bin');
     const deadline = Date.now() + 8000;
     let nodeCount = 0;
@@ -636,7 +635,7 @@ export function registerBlobCases(getServer, basePort) {
     }
     assert.equal(nodeCount, 2, 'the server never wrote a tree snapshot holding both nodes');
 
-    // Age the objects past a one-day TTL. This also keeps them comfortably OLDER
+    // Age the objects past a one-day TTL. This also keeps them comfortably older
     // than the snapshot, so the staleness guard has nothing to complain about.
     const old = (Date.now() - 30 * 86_400_000) / 1000;
     for (const buf of [live, dead, orphan]) utimesSync(objectPath(sha256(buf)), old, old);
@@ -654,7 +653,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.equal(existsSync(atticPath(sha256(orphan))), true);
     assert.equal(existsSync(objectPath(sha256(orphan))), false);
 
-    // ⚠ 3. The tombstoned node's bytes are STILL THERE. A resurrect, an undelete
+    // ⚠ 3. The tombstoned node's bytes are still there. A resurrect, an undelete
     // from the vault-local `.trash`, and the `proven` probe every peer runs before
     // it removes its own copy all need exactly these bytes.
     assert.equal(existsSync(objectPath(sha256(dead))), true, 'a deleted file is not a deleted blob');
@@ -670,7 +669,7 @@ export function registerBlobCases(getServer, basePort) {
     assert.equal(existsSync(objectPath(sha256(dead))), true);
   });
 
-  // ----------------------------------------------------------------- C10
+  // ------------------------------------------------------------------ load
 
   test('C10 a saturated blob store still answers the relay, and the overflow gets 503', async () => {
     const server = getServer();

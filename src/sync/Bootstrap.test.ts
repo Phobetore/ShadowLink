@@ -1,17 +1,17 @@
 // src/sync/Bootstrap.test.ts
 //
-// Spec §4.5 (first join) and §4.6 (reconnect).
+// First join and reconnect.
 //
-// Bootstrap is the one moment where the plugin has the LEAST evidence and the
-// MOST power: no device state, a tree it has never seen, and a vault full of the
+// Bootstrap is the one moment where the plugin has the least evidence and the
+// most power: no device state, a tree it has never seen, and a vault full of the
 // user's real notes. Every test below is about a way that combination goes wrong.
 //
-//  I3 — never act on an unsynced tree. A timeout is not a sync, and a client that
-//       bootstraps on one reads an empty workspace as "nothing is shared".
-//  I2 — classification touches nothing. Absence of evidence is never a delete,
-//       and the user has not agreed to anything yet.
-//  §4.5 step 5 — the founder claim is a LATENCY optimization. Losing it must be
-//       harmless, which is only true if adoption merges rather than duplicates.
+//  - Never act on an unsynced tree. A timeout is not a sync, and a client that
+//    bootstraps on one reads an empty workspace as "nothing is shared".
+//  - Classification touches nothing. Absence of evidence is never a delete, and
+//    the user has not agreed to anything yet.
+//  - The founder claim is a latency optimization. Losing it must be harmless,
+//    which is only true if adoption merges rather than duplicates.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -123,7 +123,7 @@ function makeHarness(options: Options = {}): Harness {
   return h;
 }
 
-/** Persist a state file this device WILL trust, so the run is a warm start. */
+/** Persist a state file this device will trust, so the run is a warm start. */
 function warmState(port: MemoryStatePort, over: Record<string, unknown> = {}): void {
   port.store.set(deviceStateKey(WORKSPACE, DEVICE), JSON.stringify({
     v: 1, deviceId: DEVICE, workspaceId: WORKSPACE,
@@ -142,11 +142,11 @@ function seededNode(tree: TreeDoc, rel: string): string {
 }
 
 /**
- * A live, published attachment node whose reference CLAIMS `bytes`.
+ * A live, published attachment node whose reference claims `bytes`.
  *
  * The size rides in the tree, so a classification can talk about gigabytes
- * without any test ever allocating one — which is exactly why the first-sync
- * modal can tell the user what 3 GB means before it starts.
+ * without any test allocating one, which is also why the first-sync modal can
+ * tell the user what 3 GB means before it starts.
  */
 function blobNode(tree: TreeDoc, rel: string, bytes: number): string {
   const i = rel.lastIndexOf('/');
@@ -161,7 +161,7 @@ function mutations(vault: FakeVault): number {
   ).length;
 }
 
-// ================================================================ step 7
+// ================================================================ classification
 
 test('classification sorts every path and node into the four buckets and touches nothing', async () => {
   const h = makeHarness();
@@ -185,14 +185,12 @@ test('classification sorts every path and node into the four buckets and touches
   assert.deepEqual(result.buckets.upload, [`${SHARE}/mine.md`, `${SHARE}/notes/also mine.md`]);
   assert.deepEqual(result.buckets.pending, [unpublished]);
 
-  // The classification runs BEFORE the confirmation, so at the moment the user
-  // is asked, nothing whatsoever has been done to their vault (I2).
+  // The classification runs before the confirmation, so at the moment the user
+  // is asked, nothing has been done to their vault.
   //
-  // CHANGED IN P2-e: `stat` joins the allowed reads. §7.5 requires the modal to
-  // state the byte total of the local files about to be uploaded, and `list()`
-  // reports paths and kinds and no sizes — so one `stat` per upload candidate is
-  // the only way to answer it. It is a READ: the property this assertion is about
-  // is unchanged, and it is now also asserted directly.
+  // `stat` is an allowed read: the modal states the byte total of the local
+  // files about to be uploaded, and `list()` reports paths and kinds but no
+  // sizes, so one `stat` per upload candidate is the only way to answer it.
   assert.equal(h.confirms.length, 1);
   assert.equal(mutations(h.vault), 0, 'a plan is not a mutation');
   const reads = new Set(['list', 'exists', 'listDir', 'stat']);
@@ -251,12 +249,12 @@ async function realBlobNode(
   return tree.createNode({ k: 'b', d, n, s: 1, b: `${sha}:${length}:-` }, NOW);
 }
 
-// ⚠ B25/B30. The modal's honesty rests entirely on this: `classify` splitting on
-// a different rule from the one `materialize` applies makes its counts a guess,
-// and the user is told 412 attachments will arrive while 40 do. So both sides ask
-// the SAME pure predicate, in the SAME ascending byte order — and this test runs
-// a real reconcile pass over the same tree and the same store to prove it, rather
-// than asserting the arithmetic twice.
+// The modal's honesty rests on this: `classify` splitting on a different rule
+// from the one `materialize` applies would make its counts a guess, and the user
+// would be told 412 attachments will arrive while 40 do. So both sides ask the
+// same pure predicate, in the same ascending byte order, and this test runs a
+// real reconcile pass over the same tree and store to prove it, rather than
+// asserting the arithmetic twice.
 test('B25: the download split is the predicate the pass will actually apply', async () => {
   const blobs = new FakeBlobs();
   const limits = {
@@ -408,15 +406,12 @@ test('a path already declined is never offered for upload again', async () => {
   assert.deepEqual(result.buckets.upload, []);
 });
 
-// CHANGED IN P2-c. This test used to assert that `diagram.png` was NOT offered
-// for upload, because P1 shared markdown only and `classify` hardcoded
-// `validateRel(d, n, 'f')`. P2 shares attachments, so an image under the share is
-// now a `'b'` node the user is told about — dropping it on the floor is exactly
-// what spec §7.5 names as the bug this hardcoded kind caused. The refusal the
-// test is really about is still asserted, with a path P2 also refuses.
+// An image under the share is a `'b'` node the user is told about, so `classify`
+// must validate each path with the kind it derives, never as markdown. The
+// refusal is asserted with a path refused in both kinds.
 test('a local file the path filter rejects is never offered for upload', async () => {
   const h = makeHarness();
-  h.vault.seed(`${SHARE}/setup.exe`, 'f', 'MZ');             // §2.3: refused in both kinds
+  h.vault.seed(`${SHARE}/setup.exe`, 'f', 'MZ');             // refused in both kinds
   h.vault.seed(`${SHARE}/diagram.png`, 'f', 'binary');
   h.vault.seed(`${SHARE}/notes.md`, 'f', 'fine');
 
@@ -429,7 +424,7 @@ test('a local file the path filter rejects is never offered for upload', async (
   );
 });
 
-// ================================================================ I3 — step 4
+// ================================================================ an unsynced tree
 
 test('a tree that never syncs yields read-only, zero mutations and zero tree writes (I3)', async () => {
   const h = makeHarness({ synced: false });
@@ -464,7 +459,7 @@ test('a connect attempt that THROWS is a failure to sync, never a licence to boo
 });
 
 test('the share-relative path is taken by segment count, not by string length', async () => {
-  // SD-5. `fold` is `toLowerCase` on an NFC string, and case mapping is not
+  // `fold` is `toLowerCase` on an NFC string, and case mapping is not
   // length-preserving: `İstanbul` (8) folds to the same key as `i̇stanbul` (9).
   // Slicing `root.length + 1` characters off the real disk path therefore lands
   // one character short and produces `/note.md`, which no filter recognises and
@@ -518,7 +513,7 @@ test('a future schema is never retried on reconnect', async () => {
   assert.deepEqual(h.reconciles, []);
 });
 
-// ================================================================ steps 1-2
+// ================================================================ device state and snapshot
 
 test('device state written by another device cold-starts', async () => {
   const h = makeHarness();
@@ -579,7 +574,7 @@ test('a corrupt local snapshot does not abort boot', async () => {
   assert.ok(h.notices.some((n) => n.toLowerCase().includes('snapshot')), h.notices.join('|'));
 });
 
-// ================================================================ step 8
+// ================================================================ confirmation
 
 test('declining the upload bucket routes every path to declinedPaths', async () => {
   const h = makeHarness({ decision: { proceed: true, shareLocalFiles: false } });
@@ -678,7 +673,7 @@ test('a file bound to a live node the tree has since moved is never offered for 
   assert.equal(result.outcome, 'ready');
 });
 
-// ================================================================ steps 9-10
+// ================================================================ ready, reconcile, replay
 
 test('the phase reaches ready before the bootstrap reconcile, and events replay after it', async () => {
   const order: string[] = [];
@@ -729,7 +724,7 @@ test('a throwing reconcile does not wedge the boot', async () => {
   assert.ok(h.boot.lastFailure instanceof Error);
 });
 
-// ================================================================ §4.6 reconnect
+// ================================================================ reconnect
 
 test('a read-only client that later syncs runs steps 6-10 without re-asking', async () => {
   let synced = false;
@@ -794,7 +789,7 @@ test('a client whose reconciler is still paused reports read-only, never ready',
   assert.deepEqual(h.reconciles, ['bootstrap'], 'the pass still ran and reported for itself');
 });
 
-// ================================================================ step 5
+// ================================================================ founder claim
 
 test('the founder claim is taken when the workspace is empty', async () => {
   const h = makeHarness();
@@ -832,15 +827,13 @@ test('an already-claimed workspace is not re-claimed, and the loser waits for no
 });
 
 test('the loser waits for the founder\'s LAST node, not its first', async () => {
-  // Regression for the structural end-to-end suite's case 75b, where two clients
-  // first-join one empty workspace at the same moment and the loser was minting
-  // a rival node for every file whose node had not landed yet ("A minted 24
-  // nodes for 20 files"). A founder publishes one node per file and each is its
-  // own transaction, so they arrive as a BURST spread over several ticks — and a
-  // wait that ends on the first of them classifies against a tree that is still
-  // being filled in. Adoption merges by fold(relPath), which can only match a
-  // node that has already arrived, so waking early is not a slower merge: it is
-  // a duplicate.
+  // Two clients first-join one empty workspace at the same moment (the
+  // end-to-end suite's 75b). A founder publishes one node per file and each is
+  // its own transaction, so they arrive as a burst spread over several ticks, and
+  // a wait that ends on the first of them classifies against a tree that is
+  // still being filled in. Adoption merges by fold(relPath), which can only match
+  // a node that has already arrived, so waking early is not a slower merge: it
+  // is a duplicate.
   const names = ['alpha.md', 'beta.md', 'gamma.md', 'delta.md'];
   const h = makeHarness();
   for (const name of names) h.vault.seed(`${SHARE}/${name}`, 'f', `body of ${name}`);
@@ -889,7 +882,7 @@ test('a founder wait that times out proceeds anyway', async () => {
   });
   h.vault.seed(`${SHARE}/mine.md`, 'f', 'local');
 
-  // Raced against a real timer: an UNBOUNDED wait for a founder who never
+  // Raced against a real timer: an unbounded wait for a founder who never
   // publishes leaves the plugin wedged in `boot` for ever, with every user event
   // piling up in the pending queue and nothing on screen to explain it.
   const running = boot.run();
@@ -903,7 +896,7 @@ test('a founder wait that times out proceeds anyway', async () => {
   assert.deepEqual(result.buckets.upload, [`${SHARE}/mine.md`]);
 });
 
-// ================================================================ 75: double founder
+// ================================================================ double founder
 
 test('75: two clients with the same 100 files MERGE rather than duplicating', async () => {
   const names: string[] = [];
@@ -923,7 +916,7 @@ test('75: two clients with the same 100 files MERGE rather than duplicating', as
   }
   assert.equal(a.tree.size(), 100);
 
-  // --- client B holds the SAME 100 files and joins while partitioned: its tree
+  // --- client B holds the same 100 files and joins while partitioned: its tree
   // is empty, so it takes the founder claim too. The partition then heals.
   const b = makeHarness({ deps: { founderWaitCapMs: 20 } });
   for (const name of names) b.vault.seed(`${SHARE}/${name}`, 'f', `body of ${name}`);
@@ -973,24 +966,19 @@ test('Bootstrap.ts imports no obsidian and calls nothing irreversible', () => {
   assert.equal(source.includes("from 'obsidian'"), false, 'no obsidian import');
 });
 
-// ------------------------------------- §7.5: the upload bucket the modal promised
+// ------------------------------------- the upload bucket the modal promised
 
 /**
- * ⚠ The download side has been split by the memory cap since B25/B30. The UPLOAD
- * side never was, and the consequence is worse than a wrong number.
- *
- * `classify` filtered upload candidates by kind, by `validateRel`, by the declined
- * list and by whether the tree already claims the path — and by no size test at
- * all — while it already had a `stat` on every one of them. So the modal counted
- * a 200 MB screen recording as something that "can be uploaded to this workspace",
- * the user agreed, and the publish queue then hit the device cap and RETRACTED it:
- * the node tombstoned, the binding dropped, the path recorded as oversized, and a
- * notice saying the opposite of what the modal had just said.
+ * The upload side is split by the device cap, as the download side is. Counting
+ * an oversized file as something that "can be uploaded to this workspace" is
+ * worse than a wrong number: the user agrees, the publish queue hits the device
+ * cap and retracts it (node tombstoned, binding dropped, path recorded as
+ * oversized), and a notice says the opposite of what the modal just said.
  *
  * Device arm only, and `serverCap` is null by construction: `limits()` has exactly
  * one production caller and bootstrap is not it. A first-join modal must not need
  * the network to count local files, and a server ceiling that is not knowable here
- * is never a small one (I2).
+ * is never a small one.
  */
 test('the upload count splits on the device cap, so the modal cannot promise a tombstone', async () => {
   const h = makeHarness({ deps: { memoryCapBytes: () => 1_000 } });
@@ -1028,9 +1016,9 @@ test('a first sync with nothing over the device cap reports an empty bucket', as
   assert.deepEqual(b.uploadAttachmentsTooLarge, { count: 0, bytes: 0 });
 });
 
-// I2, on the one read this count depends on. A `stat` that could not look is not
-// evidence that the file is huge, and refusing on it would hide a perfectly
-// shareable file from the only list the user gets to see.
+// Absence of evidence, on the one read this count depends on: a `stat` that
+// could not look is not evidence that the file is huge, and refusing on it would
+// hide a shareable file from the only list the user gets to see.
 test('a file whose size could not be read is counted as shareable, not as too large', async () => {
   const h = makeHarness({ deps: { memoryCapBytes: () => 1_000 } });
   h.vault.seedBinary(`${SHARE}/scan.png`, new Uint8Array(64));

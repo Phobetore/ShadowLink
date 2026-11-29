@@ -3,10 +3,10 @@
 // real-network `DocPort` the structural end-to-end suite hands to the reconciler
 // and the publish queue.
 //
-// This is deliberately NOT y-websocket: the suite needs to cut and restore a
-// single client's link on demand (spec §10 Group C's partitions), and it needs a
-// `synced` flag that reports a GENUINE sync rather than a timeout (invariant I4).
-// Both are two lines here and a fight with a reconnect loop there.
+// This is deliberately not y-websocket: the suite needs to cut and restore a
+// single client's link on demand to simulate partitions, and it needs a `synced`
+// flag that reports a genuine sync rather than a timeout. Both are two lines here
+// and a fight with a reconnect loop there.
 
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
@@ -17,7 +17,7 @@ import * as decoding from 'lib0/decoding';
 const MESSAGE_SYNC = 0;
 
 /**
- * Deliberately a REF'd timer. An unref'd one does not hold the event loop open,
+ * Deliberately a ref'd timer. An unref'd one does not hold the event loop open,
  * so a moment where the only pending work is a `sleep` lets Node exit the whole
  * run silently, mid-suite, with a success code.
  */
@@ -34,23 +34,21 @@ function socketOf(ws) {
 }
 
 /**
- * Close a socket ABORTIVELY — an RST, never a FIN.
+ * Close a socket abortively: an RST, never a FIN.
  *
  * The side that closes gracefully keeps its ephemeral port in TIME_WAIT for two
  * minutes. One full run of this suite opens ~6,300 sockets (three clients times
- * one content-doc room each, across twenty seeds of test 72) and Windows hands
- * out 16,384 ephemeral ports, so two runs inside one TIME_WAIT window are
- * already enough to exhaust the range. What that looks like is not an error: the
- * next `connect()` simply never completes, `waitSync` reports a timeout,
- * `openHeadless` truthfully answers "not synced", and some test in the second
- * half of the suite fails an assertion about convergence for a reason that has
- * nothing to do with the code under test — a different test each run, which is
- * exactly the flake this suite had.
+ * one content-doc room each, across the twenty seeds of the three-client
+ * convergence scenario) and Windows hands out 16,384 ephemeral ports, so two runs
+ * inside one TIME_WAIT window exhaust the range. That is not an error: the next
+ * `connect()` never completes, `waitSync` reports a timeout, and a different
+ * convergence assertion fails each run for a reason unrelated to the code under
+ * test.
  *
  * An RST releases the port immediately. Nothing is given up by it: every caller
  * here is either simulating a partition (where losing whatever was in flight is
- * the point) or tearing a client down at the end of a case, and `terminate()` —
- * what this replaces — is an abrupt close already.
+ * the point) or tearing a client down at the end of a case, and `terminate()` is
+ * an abrupt close already.
  */
 function abort(ws) {
   const socket = socketOf(ws);
@@ -72,9 +70,9 @@ function abort(ws) {
 /**
  * One document's link to the server.
  *
- * `synced` flips only when the server answers our SyncStep1 with a SyncStep2 —
- * that is the same event `WebsocketProvider` reports, and it is what invariant I4
- * requires callers to branch on. A timeout leaves it false.
+ * `synced` flips only when the server answers our SyncStep1 with a SyncStep2,
+ * the same event `WebsocketProvider` reports, and what callers must branch on.
+ * A timeout leaves it false.
  */
 export class DocLink {
   constructor(url, doc) {
@@ -147,7 +145,7 @@ export class DocLink {
   /**
    * Await the round trip. A SyncStep1 sent after our updates is answered with a
    * SyncStep2 only once the server has processed everything that preceded it on
-   * the same socket, so the reply is a genuine acknowledgement (invariant I17).
+   * the same socket, so the reply is a genuine acknowledgement.
    */
   async flush(ms) {
     if (!this.connected) return false;
@@ -219,9 +217,9 @@ export class DocLink {
 }
 
 /**
- * `DocPort` (spec §4.0) over real WebSockets to the real server.
+ * `DocPort` over real WebSockets to the real server.
  *
- * Connections are POOLED per room: a note's content doc is opened by the
+ * Connections are pooled per room: a note's content doc is opened by the
  * materializer, by `adopt` and by the publish queue, sometimes several times in
  * one pass, and a socket per call would make the 200-operation convergence test
  * a socket storm rather than a convergence test. `close` therefore releases the
@@ -266,7 +264,7 @@ export class WsDocPort {
 
     const synced = await entry.link.waitSync(this.syncTimeoutMs);
     if (!synced) {
-      // Never hand back a document we could not prove we synced (I4). Drop the
+      // Never hand back a document we could not prove we synced. Drop the
       // connection so the next attempt starts clean rather than inheriting a
       // half-open socket.
       entry.link.destroy();
@@ -280,7 +278,7 @@ export class WsDocPort {
     const entry = this.rooms.get(handle.room);
     if (entry === undefined) return false;
     const ytext = entry.doc.getText('content');
-    if (ytext.length !== 0) return false;               // I5
+    if (ytext.length !== 0) return false;
     ytext.insert(0, text);
     return true;
   }

@@ -1,24 +1,23 @@
 // src/sync/ObsidianBlobPort.test.ts
 //
-// The port that moves attachment bytes, against the REAL server routes and the
-// REAL content-addressed store — mounted in this process rather than spawned, so
+// The port that moves attachment bytes, against the real server routes and the
+// real content-addressed store, mounted in this process rather than spawned so
 // the limits can be set to numbers a test can reach and the whole thing still
 // runs under plain `npm test`. Node stands in for `requestUrl`, so whether the
 // real one lets these requests out at all is only proved inside Obsidian.
 //
-// Testing this against a mock would be close to pointless. Every interesting
-// behaviour here is a negotiation with the other end: a resume offset the server
-// reports, a 409 that says "you are not where you think you are", a 422 that only
-// the server can discover, a status the client has to tell apart from four others
-// that look the same from a distance. A mock would agree with whatever this file
-// believes, which is exactly the failure mode `fakes.ts` warns about.
+// Not a mock, because every interesting behaviour here is a negotiation with the
+// other end: a resume offset the server reports, a 409 that says "you are not
+// where you think you are", a 422 that only the server can discover, a status the
+// client has to tell apart from four others. A mock would agree with whatever
+// this file believes, which is the failure mode `fakes.ts` warns about.
 //
 // The distinctions being pinned, because collapsing any of them is a data-loss
 // bug rather than a cosmetic one:
 //
-//   has   throws for "I could not ask", and answers false ONLY for a real 404
+//   has   throws for "I could not ask", and answers false only for a real 404
 //   put   false for 413/507/422 (tell the user), throws for transport (retry)
-//   get   null for everything, digest-verified BEFORE it returns a single byte
+//   get   null for everything, digest-verified before it returns a single byte
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -101,7 +100,7 @@ async function withPort(
 
   const requests: Harness['requests'] = [];
   const port = new ObsidianBlobPort({
-    // Deliberately the WEBSOCKET url: the plugin holds one server URL, and the
+    // Deliberately the websocket url: the plugin holds one server URL, and the
     // blob routes ride the same host and port. Converting it here is what keeps
     // "one port, one URL, one key" true for a self-hoster.
     serverUrl: `ws://127.0.0.1:${listenPort}/`,
@@ -206,7 +205,7 @@ test('put recomputes the digest itself and refuses to send bytes under a wrong n
 
 test('a 422 from the server is a refusal, not a transport failure', async () => {
   // The client verified its own bytes, so the only way to reach a 422 is for the
-  // store to already hold a prefix that is NOT this object's. That is exactly the
+  // store to already hold a prefix that is not this object's. That is exactly the
   // case both-ends-verify exists for: the client's own check cannot see it.
   await withPort({}, async ({ port, store }) => {
     const data = bytes(8000, 11);
@@ -228,7 +227,7 @@ test('get verifies the digest before returning, and returns nothing when it fail
     const hash = sha256(data);
     await port.put(hash, data);
 
-    // Same LENGTH, different bytes: only a digest check catches this, which is
+    // Same length, different bytes: only a digest check catches this, which is
     // the difference between a broken fetch and a corrupt file in the vault.
     const damaged = data.slice();
     damaged[0] ^= 0xff;
@@ -355,7 +354,7 @@ test('has answers false ONLY for a definite 404, and throws for anything else', 
 
   // A wrong key is 401: "I could not ask". Answering `false` there would mean a
   // deletion pass reading "the server does not have your bytes" from a typo in a
-  // setting, and trashing the local copy on the strength of it (I2).
+  // setting, and trashing the local copy on the strength of it.
   await withPort({ serverKey: 'sk_wrong' }, async ({ port }) => {
     await assert.rejects(port.has(ABSENT), (err: unknown) => {
       assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
@@ -431,10 +430,10 @@ test('a dead server throws from has and returns null from get — never false, n
     assert.equal(blobFailureReason(err), 'the server could not be reached');
     return true;
   });
-  // MATCHED, like every sibling above. A bare `assert.rejects` here is satisfied by
-  // any rejection at all — a TypeError raised before a request was ever attempted
-  // included — so it would go on passing if `limits()` stopped reaching the network.
-  // The failure this setup injects is a dead socket, which `send()` wraps.
+  // Matched, like every sibling above: a bare `assert.rejects` is satisfied by any
+  // rejection, a TypeError raised before a request was ever attempted included, so
+  // it would go on passing if `limits()` stopped reaching the network. The failure
+  // injected here is a dead socket, which `send()` wraps.
   await assert.rejects(port.limits(), (err: unknown) => {
     assert.ok(err instanceof BlobTransport, `got ${String(err)}`);
     return true;

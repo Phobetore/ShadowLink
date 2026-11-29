@@ -6,13 +6,11 @@ import { loadConfig } from '../config.js';
 test('loadConfig returns defaults when no env vars set', () => {
   const cfg = loadConfig({});
   assert.equal(cfg.port, 4000);
-  // 100, not the 700 this setting carried while nothing read it: the client holds
-  // a whole attachment in memory to hash it, and Obsidian mobile offers neither a
-  // streaming binary write nor an incremental digest, so 700 MB is a number no
-  // client on the far end could honour (spec §7.4).
+  // The client holds a whole attachment in memory to hash it, and Obsidian mobile
+  // offers neither a streaming binary write nor an incremental digest.
   assert.equal(cfg.maxFileSizeMb, 100);
-  // 10 GB, not unlimited: `incoming/` counts against this, and a store with no
-  // ceiling fills the volume DocHub writes its snapshots to. 0 still means unlimited.
+  // Not unlimited: `incoming/` counts against this, and a store with no ceiling
+  // fills the volume DocHub writes its snapshots to. 0 means unlimited.
   assert.equal(cfg.maxTotalStorageGb, 10);
   assert.equal(cfg.incompleteUploadTtlHours, 24);
   assert.equal(cfg.maxBlobConcurrency, 6);
@@ -47,10 +45,9 @@ test('MAX_TOTAL_STORAGE_GB = 0 still means unlimited', () => {
 });
 
 test('a setting that is not a number is refused rather than silently disabled', () => {
-  // `parseInt('unlimited')` is NaN, and every comparison against NaN is false —
-  // so a typo in MAX_FILE_SIZE_MB would not raise the cap, it would REMOVE it,
-  // and the server would accept a 4 GB upload while its own settings said 100 MB.
-  // The same class of typo in MAX_CONNECTIONS_PER_IP removes that ceiling too.
+  // `parseInt('unlimited')` is NaN, and every comparison against NaN is false, so
+  // a typo in MAX_FILE_SIZE_MB would remove the cap rather than raise it, and the
+  // same typo in MAX_CONNECTIONS_PER_IP would remove that ceiling.
   for (const key of [
     'PORT', 'MAX_FILE_SIZE_MB', 'MAX_TOTAL_STORAGE_GB', 'INCOMPLETE_UPLOAD_TTL_HOURS',
     'MAX_BLOB_CONCURRENCY', 'BLOB_CHUNK_BYTES', 'BLOB_ORPHAN_TTL_DAYS',

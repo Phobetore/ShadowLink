@@ -1,18 +1,18 @@
 // src/sync/MuxRoom.test.ts
 //
-// The y-websocket protocol inside a mux frame (P3 spec §2, §9 slice 2).
+// The y-websocket protocol inside a mux frame.
 //
-// Two claims are worth more than the rest, and both are about NOT weakening
+// Two claims are worth more than the rest, and both are about not weakening
 // something that already works:
 //
-//  * the payload is BYTE-IDENTICAL to what a `WebsocketProvider` writes. If it
+//  * the payload is byte-identical to what a `WebsocketProvider` writes. If it
 //    drifts, the server relays it happily — `DocHub` does not read a payload —
 //    and the damage shows up as a mixed fleet that silently fails to converge.
 //    So the handshake is compared against a hand-built y-websocket message here,
 //    and against the real server in the structural suite.
 //
-//  * `ProviderAck` is RE-HOSTED, not re-implemented. Its own header calls a
-//    premature confirmation permanent content loss rather than a retry (I17), and
+//  * `ProviderAck` is re-hosted, not re-implemented. Its own header calls a
+//    premature confirmation permanent content loss rather than a retry, and
 //    its whole argument is "frames on one socket are processed in order". On the
 //    mux that sentence becomes literally true across rooms, so the tests below ask
 //    for the same three lies it was built to refuse: a reply owed to the
@@ -40,7 +40,7 @@ interface Peer {
   room: MuxRoom;
   doc: Y.Doc;
   text(): string;
-  /** Run the link's OWN pending backoff timer, which is how it really comes back. */
+  /** Run the link's own pending backoff timer, which is how it really comes back. */
   reconnect(): void;
   destroy(): void;
 }
@@ -130,7 +130,7 @@ test('the local awareness state is broadcast on connect, as the provider does', 
 
 test('a room only syncs on a genuine SyncStep2 — never on the link being up (I3/I4)', () => {
   const mux = new FakeMux();
-  // Cut the room BEFORE anybody connects: the socket comes up, the handshake goes
+  // Cut the room before anybody connects: the socket comes up, the handshake goes
   // nowhere, and the room must stay unsynced.
   mux.cut('_tree');
   const client = peer(mux);
@@ -175,8 +175,8 @@ test('a client joining a room with history downloads it on the handshake', () =>
 });
 
 test('a peer answering our Step1 from a DIVERGENT state merges, it does not double', () => {
-  // The failure I4 exists for, expressible per room: the client has local history
-  // the server has never seen, and the server has history the client has not.
+  // The doubled-document case, per room: the client has local history the server
+  // has never seen, and the server has history the client has not.
   const mux = new FakeMux();
   const doc = new Y.Doc();
   doc.getText('content').insert(0, 'local only');
@@ -206,11 +206,11 @@ test('a peer answering our Step1 from a DIVERGENT state merges, it does not doub
 });
 
 test('an update that came off the wire is never echoed back', () => {
-  // ⚠ Without the origin guard this is not a loop that hangs — the server applies
+  // Without the origin guard this is not a loop that hangs — the server applies
   // a duplicate update, produces no new struct, and broadcasts nothing — it is
   // every remote edit costing a second frame, on every peer, for ever. At the
   // 2,000 live rooms this design is for, that is the traffic the mux exists to
-  // remove, spent back. Found by a mutation probe: the guard survived deletion.
+  // remove, spent back.
   const mux = new FakeMux();
   const ann = peer(mux);
   const bob = peer(mux);
@@ -247,8 +247,8 @@ test('a frame for another room never reaches this room\'s document', () => {
 // ---------------------------------------------------------------- partition
 
 test('ONE room can be cut while another on the SAME socket keeps working', () => {
-  // The sentence the whole fake exists to be able to say, and the shape every
-  // later slice's failure lives in: a live link is not evidence about a room.
+  // The sentence the whole fake exists to be able to say: a live link is not
+  // evidence about a room.
   const mux = new FakeMux();
   const doc = new Y.Doc();
   const other = new Y.Doc();
@@ -343,11 +343,11 @@ test('the link dropping unsyncs the room, and reconnect re-handshakes it (I24)',
 });
 
 test('a socket that is CLOSED but has not yet fired its close event is not synced', async () => {
-  // ⚠ The window `WebsocketProvider` leaves open, made reachable. `terminate()`
+  // The window `WebsocketProvider` leaves open, made reachable. `terminate()`
   // moves `readyState` to CLOSED in this tick and delivers the close event on a
   // later one; a `synced` that is only a latched flag answers "yes, current"
-  // about a connection that is already gone. Found by the structural reconnect
-  // case, pinned here because racing a real socket is not a test.
+  // about a connection that is already gone. Pinned here because racing a real
+  // socket is not a test.
   const mux = new FakeMux();
   const client = peer(mux);
   try {
@@ -422,9 +422,9 @@ test('flush confirms only on a round trip the server actually answered', async (
 });
 
 test('flush is FALSE when the room is not being answered, even with the link up', async () => {
-  // I17's whole point: a confirmation is a claim the WORKSPACE holds the content,
-  // and a node whose `s` is set is never offered for publication again. A live
-  // socket carrying 1,999 healthy rooms says nothing about this one.
+  // A confirmation is a claim the workspace holds the content, and a node whose
+  // `s` is set is never offered for publication again. A live socket carrying
+  // 1,999 healthy rooms says nothing about this one.
   const mux = new FakeMux();
   const client = peer(mux);
   try {
@@ -467,17 +467,15 @@ test('a flush that spans a reconnect FAILS — the new socket answers a differen
 });
 
 test('a flush inside the reconnect handshake\'s own window is not confirmed by its reply', async () => {
-  // ⚠ THE ~1 RTT WINDOW, ON A ROOM THAT OWNS ITS SUBSCRIPTION. `ProviderAck` seeds
+  // The ~1 RTT window, on a room that owns its subscription. `ProviderAck` seeds
   // `unanswered` at one because the room writes a SyncStep1 the moment a connection
   // comes up; a flush entering before that reply lands would otherwise compute a
-  // target the HANDSHAKE's answer satisfies, and that answer was generated before
+  // target the handshake's answer satisfies, and that answer was generated before
   // the server read the edit the flush exists to prove.
   //
-  // Unreachable against a fake that answers synchronously, which is why it went
-  // unpinned at this level and a mutation dropping the seed to zero survived the
-  // whole file. Holding the room across the reconnect is what opens the window:
-  // the handshake's question and the flush's are both in flight, and the one reply
-  // delivered by hand is the handshake's.
+  // A fake that answers synchronously never opens this window; holding the room
+  // across the reconnect does. The handshake's question and the flush's are both
+  // in flight, and the one reply delivered by hand is the handshake's.
   const mux = new FakeMux();
   const client = peer(mux);
   try {
@@ -494,7 +492,7 @@ test('a flush inside the reconnect handshake\'s own window is not confirmed by i
     const state = watch(flush);
     await tick();
 
-    client.room.onPayload(step2Frame());        // the HANDSHAKE's reply, and only it
+    client.room.onPayload(step2Frame());        // the handshake's reply, and only it
     await tick();
     assert.equal(
       state.done, false,
@@ -519,11 +517,9 @@ test('a destroyed room flushes false and stops writing, having said goodbye exac
   const before = socket.sent.length;
   client.room.destroy();
 
-  // ⚠ ONE frame, and it is the LEAVE. Destroying a room used to write nothing at
-  // all, which is precisely why the server went on relaying it: `unsubscribe()`
-  // deleted a client-side map entry and the wire heard nothing. The claim this
-  // case has always made — a destroyed room stops writing — is about everything
-  // AFTER the goodbye.
+  // One frame, and it is the leave: without it the server would go on relaying
+  // the room to a client that no longer wants it. "A destroyed room stops
+  // writing" is about everything after the goodbye.
   assert.equal(socket.sent.length, before + 1, 'destroy did not leave the room');
   assert.deepEqual(
     { room: socket.sent[before]?.room, len: socket.sent[before]?.payload.byteLength },
@@ -584,7 +580,7 @@ test('a probe writes an awareness frame the SERVER will answer', () => {
   // The link has no protocol, so proof of life has to come from a room. This is
   // y-protocols' own 15-second heartbeat, on the link's schedule instead of one
   // interval per room — and `DocHub` broadcasts an awareness update to every
-  // connection on the room INCLUDING the sender, which is what makes it an echo.
+  // connection on the room including the sender, which is what makes it an echo.
   const mux = new FakeMux();
   const clock = { t: 1_000_000 };
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
@@ -629,18 +625,15 @@ test('a probe writes an awareness frame the SERVER will answer', () => {
 // ---------------------------------------------------------------- the stall
 
 test('a flush the room cannot get answered recycles the link instead of stalling forever', async () => {
-  // ⚠ MEASURED, and this is the repair for it. `ProviderAck` identifies an answer
-  // positionally, so a question whose frame is dropped after it leaves this
-  // process leaves the count permanently short of its own target: one lost
-  // acknowledgement then disabled `flush()` for that room for ever. Measured with
-  // a per-room partition: one flush lost, then six consecutive flushes on a
-  // HEALED, converged, connected room returned [false,false,false,false,false,
-  // false], while another room on the same socket returned true throughout.
+  // `ProviderAck` identifies an answer positionally, so a question whose frame is
+  // dropped after it leaves this process leaves the count permanently short of
+  // its own target: unrepaired, one lost acknowledgement disables `flush()` for
+  // that room for ever, even once it is healed, converged and connected.
   //
-  // The counters cannot be cleared in place — a reply to the old question could
-  // still arrive and confirm a flush whose bytes the server never saw, which I17
-  // calls permanent content loss. A NEW SOCKET has no such replies in flight, so
-  // the repair is a reconnect.
+  // The counters cannot be cleared in place: a reply to the old question could
+  // still arrive and confirm a flush whose bytes the server never saw, which is
+  // permanent content loss. A new socket has no such replies in flight, so the
+  // repair is a reconnect.
   const mux = new FakeMux();
   const client = peer(mux);
   try {
@@ -665,19 +658,15 @@ test('a flush the room cannot get answered recycles the link instead of stalling
 });
 
 test('a room the server has stopped serving does not turn every retry into a reconnect', async () => {
-  // The stall repair is gated on a room that WAS synced, and reported once per
+  // The stall repair is gated on a room that was synced, and reported once per
   // socket. Without both, a room the server will never answer would bounce the
   // vault's socket on every retry — which at 2,000 rooms is a worse failure than
   // the one being repaired.
   //
-  // ⚠ AND THEN IT HEALS, which is the half this test used to stop one step short
-  // of. Declining the report must not SPEND it: `server/mux.js` drops a room's
-  // first frame in three named places and every one of them heals on its own — a
-  // slot frees, a disk clears — so a room whose handshake was lost has to be able
-  // to ask for the repair once it can be repaired. Measured before the fix: cut
-  // before the handshake, healed with the socket never moving, room synced,
-  // documents converged, a neighbour flushing true, and twelve consecutive
-  // flushes returning false with zero recycles.
+  // And then it heals. Declining the report must not spend it: `server/mux.js`
+  // drops a room's first frame in three named places and every one of them heals
+  // on its own — a slot frees, a disk clears — so a room whose handshake was lost
+  // has to be able to ask for the repair once it can be repaired.
   const mux = new FakeMux();
   const client = peer(mux);
   try {
@@ -711,13 +700,12 @@ test('a room the server has stopped serving does not turn every retry into a rec
 });
 
 test('a room cut AFTER its handshake reports unsynced once something asks it (I24)', async () => {
-  // ⚠ THE CLAIM, NARROWED TO WHAT IS TRUE. "A live link is not evidence about a
-  // room" holds outright only for a room cut BEFORE its handshake. Cut AFTER one,
-  // `_synced` is latched per connection and the link is up, so the room went on
-  // reporting `synced === true` while the server held none of its bytes —
-  // probed, with the local document 35 characters ahead and the server's empty.
+  // "A live link is not evidence about a room" holds outright only for a room cut
+  // before its handshake. Cut after one, `_synced` is latched per connection and
+  // the link is up, so the room goes on reporting `synced === true` while the
+  // server holds none of its bytes.
   //
-  // What makes the sentence true is a QUESTION. `flush()` is that question: it
+  // What makes the sentence true is a question. `flush()` is that question: it
   // returns false, reports the stall, the link gets a fresh socket, and the room
   // then fails its re-handshake while every other room on the same socket
   // completes theirs.
@@ -764,10 +752,10 @@ test('a room cut AFTER its handshake reports unsynced once something asks it (I2
 // ------------------------------------------------- the external subscription
 
 /**
- * A room riding a subscription an OWNER holds — the mode that lets a subscription
+ * A room riding a subscription an owner holds — the mode that lets a subscription
  * outlive the document built over it.
  *
- * The owner deliberately does NOT forward `onOpen` to the room. That is the whole
+ * The owner deliberately does not forward `onOpen` to the room. That is the whole
  * shape of the mode: the link says the connection is up, and the owner decides when
  * the room may handshake, because in production it has bytes to put into the
  * document first and a state vector taken before that would ask the server for
@@ -820,14 +808,13 @@ function externalPeer(mux: FakeMux, roomName = 'n_x'): Owner {
 }
 
 /**
- * SyncStep1 frames this client wrote for `room` — QUESTIONS, and nothing else.
+ * SyncStep1 frames this client wrote for `room`: questions, and nothing else.
  *
- * ⚠ The outer tag is not enough, and reading it alone is how the first version of
- * these cases lied to itself. `DocHub` writes its own SyncStep1 the first time a
+ * The outer tag is not enough. `DocHub` writes its own SyncStep1 the first time a
  * socket names a room and the client answers with a SyncStep2, which carries the
- * same outer tag: a filter on `MESSAGE_SYNC` counts that ANSWER as though this
- * client had asked something. Answering is not asking, and I17 is entirely about
- * the difference.
+ * same outer tag: a filter on `MESSAGE_SYNC` counts that answer as though this
+ * client had asked something. Answering is not asking, and confirming a flush
+ * depends on the difference.
  */
 function step1sFor(socket: FakeMuxSocket, room: string): number {
   return socket.sent.filter(
@@ -837,7 +824,7 @@ function step1sFor(socket: FakeMuxSocket, room: string): number {
   ).length;
 }
 
-/** A real SyncStep2, encoded as the server encodes one: an answer to SOME question. */
+/** A real SyncStep2, encoded as the server encodes one: an answer to some question. */
 function step2Frame(): Uint8Array {
   const enc = encoding.createEncoder();
   encoding.writeVarUint(enc, MESSAGE_SYNC);
@@ -857,7 +844,7 @@ function watch(promise: Promise<boolean>): { done: boolean; value: boolean | nul
 }
 
 test('a room handed a subscription takes NONE of its own', () => {
-  // ⚠ Two claims, and the first is structural: `MuxLink.subscribe` throws on a
+  // Two claims, and the first is structural: `MuxLink.subscribe` throws on a
   // duplicate room, so a room that subscribed here would not have been constructed
   // at all and this test dies at its own fixture. The count is the second: the
   // link's map holds the owner's one entry, written once for the room's whole life,
@@ -873,12 +860,12 @@ test('a room handed a subscription takes NONE of its own', () => {
 });
 
 test('a room handed a subscription writes NO leave when it is destroyed', () => {
-  // ⚠ The property the mode exists for. `unsubscribe()` tells the SERVER to stop
+  // The property the mode exists for. `unsubscribe()` tells the server to stop
   // relaying, and a room being evicted back to its owner is still a room this
   // client wants every frame for. Leaving here would make eviction a wire event,
   // and the frames between the leave and the next subscribe would be gone with
-  // nothing counting them. Default mode still leaves exactly once — the case above
-  // pins that, and the pair is the discriminator.
+  // nothing counting them. Default mode still leaves exactly once (pinned
+  // earlier in this file), and the pair is the discriminator.
   const mux = new FakeMux();
   const owner = externalPeer(mux);
   try {
@@ -921,10 +908,10 @@ test('a room handed a subscription handshakes when the OWNER says so, and not be
 });
 
 test('a room hydrating onto a wire that is already asking writes no second question (I17)', () => {
-  // ⚠ THE SEAM. Two SyncStep1s on one wire are indistinguishable coming back:
-  // `ProviderAck` identifies an answer positionally. The outstanding question is
-  // the same question — same state vector, same ordered socket — so its answer is a
-  // valid answer for this document, and asking again buys nothing while costing the
+  // Two SyncStep1s on one wire are indistinguishable coming back: `ProviderAck`
+  // identifies an answer positionally. The outstanding question is the same
+  // question — same state vector, same ordered socket — so its answer is a valid
+  // answer for this document, and asking again buys nothing while costing the
   // ack any way of telling the two replies apart.
   const mux = new FakeMux();
   const owner = externalPeer(mux);
@@ -939,12 +926,12 @@ test('a room hydrating onto a wire that is already asking writes no second quest
       'a second question went onto a wire that was already carrying one',
     );
     // Presence is not a question and is not gated: skipping it would make this
-    // client invisible to every peer for the life of the connection (I27's half).
+    // client invisible to every peer for the life of the connection.
     assert.equal(
       socket.sent.filter((f) => f.payload[0] === MESSAGE_AWARENESS).length, 1,
       'the room went silent about its own cursor',
     );
-    // And the room still ANSWERS: the server asks its own SyncStep1 the first time
+    // And the room still answers: the server asks its own SyncStep1 the first time
     // this socket names the room, and a room that stopped replying to that would
     // never upload a byte. The gate is on questions, not on the protocol.
     assert.equal(
@@ -960,13 +947,13 @@ test('a room hydrating onto a wire that is already asking writes no second quest
 });
 
 test('a flush on a room that hydrated mid-question waits for its OWN answer (I17)', async () => {
-  // ⚠ THE FAILURE THIS UNIT EXISTS TO MAKE UNREPRESENTABLE, driven end to end.
+  // The failure this unit exists to make unrepresentable, driven end to end.
   // Two questions are on the wire that this room did not ask — the owner's cold
   // handshake, and a timed-out flush's SyncStep1 that will still be answered — and
-  // the flush's own question is PARKED, so the server has not read the edit yet.
-  // Seeded with one, the second stale reply meets the target and the publish is
-  // recorded as confirmed: `s` is set on the node and nothing offers it again.
-  // `ProviderAck`'s header calls that permanent content loss rather than a retry.
+  // the flush's own question is parked, so the server has not read the edit yet.
+  // Seeded with one, the second stale reply would meet the target and the publish
+  // would be recorded as confirmed: `s` set on the node and nothing offering it
+  // again, which is permanent content loss rather than a retry.
   const mux = new FakeMux();
   const owner = externalPeer(mux);
   try {
@@ -989,7 +976,7 @@ test('a flush on a room that hydrated mid-question waits for its OWN answer (I17
     await tick();
     assert.equal(state.done, false, 'the second reply owed to the owner confirmed this flush');
 
-    mux.release('n_x');                          // and now the server answers OURS
+    mux.release('n_x');                          // and now the server answers ours
     assert.equal(await flush, true, 'the flush\'s own answer did not confirm it');
   } finally {
     owner.destroy();

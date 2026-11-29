@@ -1,28 +1,26 @@
 // src/sync/one-doc-per-room.test.ts
-// P3 slice 3's definition of done: "a test asserts two docs for one room is
-// UNCONSTRUCTIBLE" — the S10 defect class, named in the spec at §1.1 and §5.2.
+// Two documents for one room must be unconstructible, not merely absent.
 //
-// ⚠ ABSENT AND UNCONSTRUCTIBLE ARE DIFFERENT CLAIMS, and only the second is worth
-// making. "No caller builds a second document today" is a fact about today, and
-// the way it stops being true is not malice: it is somebody adding a consumer that
-// needs a note's text, writing the two obvious lines — `new Y.Doc()`, connect it to
+// "No caller builds a second document today" is a fact about today, and the way
+// it stops being true is not malice: it is somebody adding a consumer that needs a
+// note's text, writing the two obvious lines — `new Y.Doc()`, connect it to
 // `n_<id>` — and shipping something that works perfectly in every test, because
 // each document is internally consistent and the two only disagree about what a
-// PEER would receive. That is exactly how the split got here.
+// peer would receive.
 //
-// So the claim is held by four locks, each of which fails on its own:
+// So the claim is held by locks, each of which fails on its own:
 //
-//  1. NO SHIPPED CONSUMER CAN BUILD ONE. `new Y.Doc()` appears in shipped source
-//     in two places, both allowlisted below with what they are.
-//  2. NO SHIPPED CONSUMER CAN BUILD A CONNECTION EITHER, so "bypass the registry
+//  1. No shipped consumer can build one. `new Y.Doc()` appears in shipped source
+//     only in the files allowlisted below, each with what it is.
+//  2. No shipped consumer can build a connection either, so "bypass the registry
 //     and talk to the server directly" is also default-denied.
-//  3. NO PORT ACCEPTS A DOCUMENT. Both consumer-facing entry points take a room
-//     NAME and nothing else, so there is no expressible call that introduces a
-//     second one — this is the lock that would have caught the shape the session
-//     used to have, where the caller supplied the document.
-//  4. AND THE SHIPPED TRANSPORT REFUSES ANYWAY. `MuxLink.subscribe` throws on a
+//  3. No port accepts a document. Both consumer-facing entry points take a room
+//     name and nothing else, so there is no expressible call that introduces a
+//     second one.
+//  4. And the shipped transport refuses anyway. `MuxLink.subscribe` throws on a
 //     room that is already subscribed, so a second document for a live room could
-//     not be connected even if the three locks above were picked.
+//     not be connected even if the locks above were picked.
+//  5. Only a room's owner takes it onto the link (see `MAY_SUBSCRIBE`).
 //
 // Plus the behaviour the locks exist to protect, driven over the real registry,
 // the real ports and the real `MuxLink`/`MuxRoom` against `FakeMux`: the two
@@ -72,16 +70,14 @@ function relativeTo(file: string): string {
 }
 
 /**
- * Source with its comments and string literals blanked out, so the two scans
- * below are about CODE.
+ * Source with its comments and string literals blanked out, so the scans below
+ * are about code.
  *
  * `banned-calls.test.ts` solves the same problem the other way, by assembling its
  * needles from fragments and never spelling them in prose. That works for a needle
- * nobody needs to write down; it does not work here, because the whole subject of
- * this slice is a construction the comments have to be able to NAME — the sentence
- * "it used to be `new Y.Doc()` two lines above the connect" is the most useful
- * thing in `WorkspaceSession.ts`'s header and a scan that tripped on it would
- * simply be deleted by the next person.
+ * nobody needs to write down; it does not work here, because comments have to be
+ * able to name `new Y.Doc()`, and a scan that tripped on them would simply be
+ * deleted by the next person.
  *
  * Characters are replaced with spaces rather than removed, so an offset in the
  * result is an offset in the file.
@@ -130,45 +126,46 @@ function code(source: string): string {
 /**
  * Where a `Y.Doc` may be constructed in shipped source, and what each one is.
  *
- * Default-deny, on `banned-calls.test.ts`'s own precedent: a new entry has to be
- * justified here, in the file whose whole subject is why a second document for one
- * room is a content-loss bug, rather than merely not resembling anything anybody
- * thought to ban.
+ * Default-deny, as in `banned-calls.test.ts`: a new entry has to be justified
+ * here, in the file whose whole subject is why a second document for one room is a
+ * content-loss bug, rather than merely not resembling anything anybody thought to
+ * ban.
  */
 const MAY_BUILD_A_DOC: Record<string, string> = {
-  // The registry itself. This is the ONE document a room ever has, and the
+  // The registry itself. This is the one document a room ever has, and the
   // refcount is what decides when it goes.
   'src/sync/RoomRegistry.ts': 'the one document per room',
-  // The STRUCTURAL document, which is not a room's content document at all: it is
+  // The structural document, which is not a room's content document at all: it is
   // `_tree`, it holds no note text, and it is handed to the tree's transport by
   // the plugin rather than acquired per room.
   'src/tree/TreeDoc.ts': 'the structural tree document, which holds no note text',
   // The test doubles, which this scan sees because they live under `src/` and are
   // not named `.test.ts` — the same reason `banned-calls.test.ts` has an entry for
-  // them. `FakeMux`'s documents are the SERVER's copy of a room, which is the one
+  // them. `FakeMux`'s documents are the server's copy of a room, which is the one
   // thing that is supposed to be a second document.
   'src/sync/fakes.ts': 'the fake SERVER\'s own copy of a room',
-  // P3 slice 4, the cold tier. A TRANSIENT, NEVER-CONNECTED document built from
-  // the ledger's own bytes so a closed room's history can be compacted (I26), and
-  // destroyed in the same synchronous call — so there is at most one alive at a
-  // time and no lease, port or subscription can ever reach it. It is not a room's
-  // document in any sense that matters: nothing can write into it, nothing sends
-  // from it, and the only thing that leaves it is an encoding of bytes the ledger
-  // already held. The registry's remains the only document a lease can reach.
+  // The cold tier. A transient, never-connected document built from the ledger's
+  // own bytes so a closed room's history can be compacted, and destroyed in the
+  // same synchronous call — so there is at most one alive at a time and no lease,
+  // port or subscription can ever reach it. Nothing can write into it, nothing
+  // sends from it, and the only thing that leaves it is an encoding of bytes the
+  // ledger already held. The registry's remains the only document a lease can
+  // reach.
   'src/sync/RoomLedger.ts':
     'a transient never-connected document built from the ledger\'s own bytes for '
     + 'cold compaction, destroyed in the same call',
 };
 
 /**
- * Files whose construction count is pinned EXACTLY, and why one is not enough.
+ * Files whose construction count is pinned exactly, because the allowlist alone
+ * is not enough.
  *
  * `RoomLedger` answers a SyncStep1 for an unknown or empty room from a constant —
  * `EMPTY_UPDATE`, which is what an empty document encodes to. Answering it from
  * `new Y.Doc()` instead would be two lines that work perfectly, pass every
- * behavioural test in this file, and reintroduce the S10 shape one throwaway
- * document at a time. The allowlist entry above cannot see that, because the file
- * is already allowed to build one; the COUNT can.
+ * behavioural test in this file, and bring back two documents for one room, one
+ * throwaway at a time. The allowlist entry above cannot see that, because the file
+ * is already allowed to build one; the count can.
  */
 const HOW_MANY_DOCS: Record<string, number> = {
   'src/sync/RoomLedger.ts': 1,
@@ -224,7 +221,7 @@ test('the allowlist names only files that are actually shipped', () => {
 // ================================================================ lock 2
 
 /**
- * Where a room's CONNECTION may be constructed, and what each one is.
+ * Where a room's connection may be constructed, and what each one is.
  *
  * Lock 1 alone is not enough: a consumer that reached the registry for its
  * document and then opened its own second connection to the same room would have
@@ -260,9 +257,8 @@ test('only a RoomTransport may open a room (S10, unconstructible)', () => {
 // ================================================================ lock 3
 
 test('neither consumer port can be HANDED a document', () => {
-  // The shape, at runtime, on the shipped objects. This is the lock that names
-  // the defect's actual mechanism: the session used to build the document and pass
-  // it in, so a second one was one line of ordinary-looking code away.
+  // The shape, at runtime, on the shipped objects. A port that accepted a
+  // document would put a second one a single line of ordinary-looking code away.
   const registry = new RoomRegistry(new MuxRoomTransport(new MuxLink({
     serverUrl: 'ws://host:1234', serverKey: 'sk', workspaceId: 'ws-1',
     openSocket: new FakeMux().openSocket,
@@ -301,8 +297,7 @@ test('neither consumer port can be HANDED a document', () => {
 test('the shipped link REFUSES a second subscription for a room', () => {
   // Belt and braces, and it is the shipped guard rather than one written for this
   // test: even with a second document in hand, connecting it to a room this client
-  // already holds throws. `MuxLink.subscribe` has always done this; what slice 3
-  // changes is that note rooms are now on that link, so it now guards them.
+  // already holds throws. Note rooms go over that link, so it guards them.
   const mux = new FakeMux();
   const link = new MuxLink({
     serverUrl: 'ws://host:1234', serverKey: 'sk', workspaceId: 'ws-1',
@@ -328,26 +323,24 @@ test('the shipped link REFUSES a second subscription for a room', () => {
 // ================================================================ lock 5
 
 /**
- * Where a room may be TAKEN ONTO THE LINK, and what each one is.
+ * Where a room may be taken onto the link, and what each one is.
  *
- * ⚠ THIS IS THE LOCK SLICE 4 ADDS, and it is about a lifetime rather than a
- * count. From this slice a room's subscription outlives the document built over
- * it: `LiveRoom` takes it once when the roster first hears the name and gives it
- * back once when the roster is finished, and hydrating or evicting touches
- * neither. That is what makes `MuxLink`'s `handler === undefined` branch —
- * `MuxLink.ts:1050`, which drops a frame and counts it `droppedNoHandler` —
- * unreachable for a room between the two.
+ * This lock is about a lifetime rather than a count. A room's subscription
+ * outlives the document built over it: `LiveRoom` takes it once when the roster
+ * first hears the name and gives it back once when the roster is finished, and
+ * hydrating or evicting touches neither. That is what makes `MuxLink`'s
+ * `handler === undefined` branch, which drops a frame and counts it
+ * `droppedNoHandler`, unreachable for a room between the two.
  *
  * The way it stops being true is not malice either. It is somebody adding a
  * consumer that needs a room and writing the two obvious lines: `link.subscribe`,
  * then build something over it. That works perfectly, and the frames it loses are
  * the ones that land in the window where the room was unsubscribed — a user's
  * keystrokes, arriving for a room this client is in the middle of rebuilding, with
- * nothing counting them. Slice 3 had exactly that window every time a note was
- * closed and reopened; it was invisible because a document that misses a frame is
+ * nothing counting them, and invisible because a document that misses a frame is
  * still internally consistent.
  *
- * `MuxRoom` is on the list for its DEFAULT mode, which is `_tree`'s and the
+ * `MuxRoom` is on the list for its default mode, which is `_tree`'s and the
  * compatibility route's: a room that owns its own subscription. Its
  * external-subscription mode subscribes to nothing, which is the mode `LiveRoom`
  * hands it.
@@ -459,8 +452,7 @@ test('the session and the queue hold ONE document, ONE room and ONE socket', asy
   try {
     // The editor's side.
     const bound = s.providers.connect(room);
-    // The headless side, in the same instant — the state that used to be two
-    // documents, two sockets and two handshakes.
+    // The headless side, in the same instant.
     const opened = await s.docs.openHeadless(room);
 
     const third = s.registry.acquire(room);
@@ -478,7 +470,8 @@ test('the session and the queue hold ONE document, ONE room and ONE socket', asy
     assert.equal(bound.doc.getText('content').toString(), 'seeded from the file');
     assert.equal(s.mux.text(room), 'seeded from the file', 'and it reached the server');
 
-    // And the reverse: I5's guard, asked of the one document that exists.
+    // And the reverse: the guard against seeding a note twice, asked of the one
+    // document that exists.
     assert.equal(await s.docs.insertIfEmpty(opened.handle, 'and again'), false);
     assert.equal(bound.doc.getText('content').toString(), 'seeded from the file',
       'nothing was concatenated');
@@ -491,7 +484,7 @@ test('the session and the queue hold ONE document, ONE room and ONE socket', asy
 });
 
 test('the cursor the session sets goes out on the room the registry opened', async () => {
-  // ⚠ THE AWARENESS HAS TO BE THE REGISTRY'S TOO, and a registry that owned the
+  // The awareness has to be the registry's too, and a registry that owned the
   // document while the transport built its own `Awareness` would look perfectly
   // healthy: `lease.awareness` exists, `setLocalStateField` succeeds, and the
   // object it wrote into is one nothing sends. The session hands exactly this
@@ -572,9 +565,8 @@ test('the census never exceeds one, through an adversarial interleaving', async 
 });
 
 test('a room the session closes and reopens is one document at a time', async () => {
-  // The commonest event in the product — a leaf switch — and the one the split
-  // used to be reachable through: the session releasing while the queue is still
-  // publishing, then coming back.
+  // The commonest event in the product, a leaf switch: the session releasing
+  // while the queue is still publishing, then coming back.
   const room = 'n_dddddddddddddddddddddd';
   const s = stack();
   try {
@@ -600,14 +592,12 @@ test('a room the session closes and reopens is one document at a time', async ()
 });
 
 test('a room the last borrower releases stops being relayed to this client', async () => {
-  // ⚠ THE FAN-OUT LEAK, pinned. `MuxLink.unsubscribe()` used to delete a
-  // client-side map entry and put nothing on the wire, so the server kept this
-  // client registered in every room it had ever opened for the life of the vault
-  // socket. Measured against a real server before the leave existed: 20 frames
-  // arriving for a departed room after 20 peer edits, silently dropped
-  // client-side and counted NOWHERE — `droppedInbound` read 0 throughout, because
-  // a straggler for a room we once subscribed is deliberately not evidence of
-  // anything. It grows with every note opened in a session.
+  // The fan-out leak. Releasing the last borrower has to put a leave on the wire;
+  // without one the server keeps this client registered in every room it has ever
+  // opened for the life of the vault socket, and the frames that keep arriving
+  // are dropped client-side and counted nowhere — `droppedInbound` does not count
+  // them, because a straggler for a room we once subscribed is deliberately not
+  // evidence of anything. The cost grows with every note opened in a session.
   const room = 'n_eeeeeeeeeeeeeeeeeeeeee';
   const keep = 'n_ffffffffffffffffffffff';
   const s = stack();

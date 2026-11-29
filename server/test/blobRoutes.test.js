@@ -1,5 +1,5 @@
 // server/test/blobRoutes.test.js
-// The five blob routes (spec §6.3), over real HTTP against a real `BlobStore`.
+// The five blob routes, over real HTTP against a real `BlobStore`.
 //
 // The router is mounted on its own `http.createServer` here rather than on the
 // spawned server process: no process is spawned, so this stays in the default
@@ -9,8 +9,8 @@
 // restart and the relay-under-load case.
 //
 // The status codes are the subject. The client branches on all of them and they
-// mean genuinely different things — 413 too large, 507 quota exhausted, 422
-// digest mismatch, 404 not stored, 503 busy, everything else transport — and only
+// mean different things (413 too large, 507 quota exhausted, 422 digest
+// mismatch, 404 not stored, 503 busy, everything else transport), and only
 // 404 is a statement about the bytes. Collapsing any two of them is how "the
 // network was down" becomes "the file was deleted".
 
@@ -140,7 +140,7 @@ async function put(port, ws, hash, buf, chunkSize = buf.length) {
   return last;
 }
 
-// ------------------------------------------------------------------- auth (C4)
+// ------------------------------------------------------------------- auth
 
 test('every route refuses a missing, malformed or wrong bearer token with 401', async () => {
   await withRoutes({}, async ({ port }) => {
@@ -186,7 +186,7 @@ test('an unauthenticated PATCH stores nothing at all', async () => {
 
 test('auth is decided before the route is, and before the body is touched', async () => {
   await withRoutes({}, async ({ port, routes }) => {
-    // Ordering, over the wire: a request that is BOTH unauthenticated and
+    // Ordering, over the wire: a request that is both unauthenticated and
     // malformed must answer 401. A 400 here would mean the router had already
     // begun parsing on behalf of an unauthenticated peer.
     const both = await call(port, {
@@ -242,7 +242,7 @@ test('a path shape that is not a blob route is 404, not a crash', async () => {
       '/blob/',
       `/blob/${WS}`,
       `/blob/${WS}/${'a'.repeat(64)}/extra`,
-      // Resolves OUT of the blob namespace, so it is not a blob route at all and
+      // Resolves out of the blob namespace, so it is not a blob route at all and
       // never becomes a path component. Traversal is refused by normalization, not
       // by a filter that has to anticipate every spelling of "..".
       `/blob/../${'a'.repeat(64)}`,
@@ -257,7 +257,7 @@ test('a path shape that is not a blob route is 404, not a crash', async () => {
   });
 });
 
-// ------------------------------------------------------------- round trip (C1)
+// ------------------------------------------------------------- round trip
 
 test('PATCH, HEAD and GET round-trip an object byte-identically', async () => {
   await withRoutes({}, async ({ port }) => {
@@ -367,7 +367,7 @@ test('404 is the only answer that is about the bytes, and it is never a delete',
   });
 });
 
-// -------------------------------------------------------------- resume (C2)
+// -------------------------------------------------------------- resume
 
 test('HEAD ?partial=1 reports the resume offset, and PATCH continues from it', async () => {
   await withRoutes({}, async ({ port }) => {
@@ -459,7 +459,7 @@ test('a self-contradictory content-range or content-length is 400', async () => 
       assert.equal(res.status, 400, `${JSON.stringify(headers)} must be refused`);
     }
 
-    // The two framings are checked BEFORE the body is written, so a request that
+    // The two framings are checked before the body is written, so a request that
     // contradicts itself leaves the partial untouched rather than appending
     // whatever arrived and calling the difference the client's problem.
     const short = await call(port, {
@@ -474,7 +474,7 @@ test('a self-contradictory content-range or content-length is 400', async () => 
   });
 });
 
-// ------------------------------------------------------------ verification (C3)
+// ------------------------------------------------------------ verification
 
 test('bytes that do not hash to the URL sha are 422 and leave nothing behind', async () => {
   await withRoutes({}, async ({ port, store }) => {
@@ -510,7 +510,7 @@ test('bytes that do not hash to the URL sha are 422 and leave nothing behind', a
   });
 });
 
-// -------------------------------------------------------------- limits (C5)
+// -------------------------------------------------------------- limits
 
 test('an object over the per-file cap is 413 and never lands', async () => {
   await withRoutes({ store: { maxFileBytes: 4096 } }, async ({ port, store }) => {
@@ -609,7 +609,7 @@ test('the same hash in another workspace is a separate object', async () => {
   });
 });
 
-// ------------------------------------------------------------ concurrency (C10)
+// ------------------------------------------------------------ concurrency
 
 test('transfers over the workspace cap are 503 with a Retry-After', async () => {
   await withRoutes({ routes: { maxConcurrency: 3, retryAfterSeconds: 4 } }, async ({ port }) => {
@@ -723,22 +723,21 @@ test('one connection cannot take more than its share of the workspace', async ()
 });
 
 test('a GET aborted while the store is being consulted releases its slot', async () => {
-  // The cap counts CONCURRENT transfers (spec §6.4). A slot taken and never given
-  // back turns it into a count of HISTORY instead, and once a workspace has
-  // accumulated `maxConcurrency` of them every later GET and PATCH in that share
-  // answers 503 until the process is restarted. Nothing clears it — while HEAD,
-  // which never acquires, keeps cheerfully reporting the bytes are present.
+  // The cap counts concurrent transfers. A slot taken and never given back makes
+  // it count past ones instead, and once a workspace has accumulated
+  // `maxConcurrency` of them every later GET and PATCH in that share answers 503
+  // until the process is restarted, while HEAD, which never acquires, keeps
+  // reporting the bytes are present.
   await withRoutes({ routes: { maxConcurrency: 1 } }, async ({ port, store }) => {
     const buf = bytes(600);
     const hash = sha256(buf);
     assert.equal((await put(port, WS, hash, buf)).status, 201);
 
-    // Park `stat`, which is the one window `getBlob` has: after the request has
-    // been dispatched and before `acquire()` hands out a slot. `res` emits its
-    // one and only 'close' in there, while the listeners that would release the
-    // slot do not exist yet — and an EventEmitter does not replay a fired event
-    // for a listener that arrives late. Gating rather than racing `fs.stat`
-    // makes the window infinite, so this is deterministic rather than timing.
+    // Park `stat`, the one window `getBlob` has: after dispatch and before
+    // `acquire()` hands out a slot. `res` emits its only 'close' in there, before
+    // the listeners that would release the slot exist, and an EventEmitter does
+    // not replay a fired event. Gating rather than racing `fs.stat` makes the
+    // window infinite, so this is deterministic rather than timing.
     const realStat = store.stat.bind(store);
     let open;
     const gate = new Promise((r) => { open = r; });
@@ -769,11 +768,10 @@ test('a GET aborted while the store is being consulted releases its slot', async
 });
 
 test('GETs pipelined onto a socket that dies take no slot with them', async () => {
-  // The same leak, one step further out. For a PIPELINED second response Node
-  // never marks `res` destroyed and never fires 'close' on it at all, so the
-  // response object alone cannot tell you the peer is gone — only the socket
-  // can. Two GETs written in one packet and then a reset therefore leak a slot
-  // apiece unless the guard consults `req.socket` as well.
+  // The same leak, one step further out. For a pipelined second response Node
+  // never marks `res` destroyed and never fires 'close' on it, so only the socket
+  // can tell the peer is gone. Two GETs written in one packet and then a reset
+  // leak a slot apiece unless the guard consults `req.socket` as well.
   await withRoutes({ routes: { maxConcurrency: 1 } }, async ({ port, store }) => {
     const buf = bytes(600);
     const hash = sha256(buf);
@@ -814,8 +812,8 @@ test('an aborted PATCH releases its slot, because its finally covers the whole b
   // body inside `try { … } finally { release(); }`, so every exit releases;
   // `getBlob` hands the response to `stream.pipe` and outlives its own function
   // call, so no `finally` can guard it and the check has to be explicit. This
-  // test passes before and after that fix — it is here so that deleting PATCH's
-  // `finally`, or "unifying" the two paths onto the weaker one, reddens.
+  // test fails if PATCH's `finally` is deleted, or if both paths are moved onto
+  // the weaker shape.
   await withRoutes({ routes: { maxConcurrency: 1 } }, async ({ port }) => {
     const transfer = slowPatch(port, `/blob/${WS}/${sha256(bytes(4000, 1))}`, 4000);
     await new Promise((r) => { setTimeout(r, 150); });

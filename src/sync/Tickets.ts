@@ -1,20 +1,19 @@
 // src/sync/Tickets.ts
-// Single-shot, TTL-bounded echo suppression (spec §4.1/§4.3).
+// Single-shot, TTL-bounded echo suppression.
 //
 // When the reconciler mutates the vault, Obsidian fires the corresponding vault
 // event. Without a ticket the watcher would read that event as a user action and
 // write it straight back into the tree. A ticket is an expectation armed just
 // before the mutation and consumed by the echo.
 //
-// The design is constrained almost entirely by invariant I9: tickets are an
-// OPTIMIZATION, never the correctness mechanism. Handlers never mute, and they
-// are idempotent with or without a ticket. Two consequences follow, and both are
-// enforced here rather than left to callers:
+// Tickets are an optimization, never the correctness mechanism: handlers never
+// mute, and they are idempotent with or without a ticket. Two consequences
+// follow, and both are enforced here rather than left to callers:
 //
-//  - SINGLE-SHOT. One `arm` swallows exactly one echo. A ticket that could absorb
+//  - Single-shot. One `arm` swallows exactly one echo. A ticket that could absorb
 //    a second event would silently eat a real user action that happened to touch
-//    the same path — the exact failure mode a global `applyingRemote` flag has.
-//  - TTL-BOUNDED. A mutation whose echo never arrives (the OS coalesced it, the
+//    the same path, the failure mode a global `applyingRemote` flag has.
+//  - TTL-bounded. A mutation whose echo never arrives (the OS coalesced it, the
 //    app was closed, the write failed) must not leave a trap armed indefinitely.
 //
 // Matching is on `fold(path)`, because the echo comes back from a filesystem that
@@ -26,11 +25,11 @@ import { fold } from '../tree/paths.ts';
 import { TICKET_TTL_MS } from '../tree/constants.ts';
 
 /**
- * `'modify'` is armed alongside every plugin-initiated BINARY write (spec §3.3).
- * There is no in-place write for a note — the CRDT owns those bytes — so it is an
+ * `'modify'` is armed alongside every plugin-initiated binary write. There is no
+ * in-place write for a note (the CRDT owns those bytes), so it is an
  * attachment-only expectation, and like every other ticket it is an optimization:
- * `onModify` (P2-d) is idempotent with or without one, and a modify echo that
- * finds no ticket lands on the "the tree already agrees" rule and does nothing.
+ * `onModify` is idempotent with or without one, and a modify echo that finds no
+ * ticket lands on the "the tree already agrees" rule and does nothing.
  */
 export type TicketOp = 'create' | 'rename' | 'delete' | 'modify';
 
@@ -90,7 +89,7 @@ export class Tickets {
       this.store.delete(key);
       return false;
     }
-    bucket.splice(0, i + 1);            // drop the expired prefix AND the claimed ticket
+    bucket.splice(0, i + 1);            // drop the expired prefix and the claimed ticket
     if (bucket.length === 0) this.store.delete(key);
     return true;
   }

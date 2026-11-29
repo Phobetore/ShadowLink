@@ -1,50 +1,43 @@
 // src/sync/MuxRoom.ts
-// One room's y-websocket protocol, riding one subscription on a `MuxLink`
-// (P3 spec §1.1, §2 "Per-room handshake").
+// One room's y-websocket protocol, riding one subscription on a `MuxLink`.
 //
-// WHAT THIS IS. A faithful port of `y-websocket`'s message handling — the same
-// four message tags, the same handshake on connect, the same "reply only if the
-// encoder grew" rule — with the socket replaced by a room subscription. The
-// payload inside a frame is therefore BYTE-IDENTICAL to what a `WebsocketProvider`
-// would have written on its own socket, which is what lets the server relay it
-// through an unmodified `DocHub`, and what lets a mux client and a legacy
-// per-room client share one document (structural case 79b).
+// A port of `y-websocket`'s message handling — the same four message tags, the
+// same handshake on connect, the same "reply only if the encoder grew" rule — with
+// the socket replaced by a room subscription. The payload inside a frame is
+// therefore byte-identical to what a `WebsocketProvider` would have written on its
+// own socket, which is what lets the server relay it through an unmodified
+// `DocHub`, and what lets a mux client and a legacy per-room client share one
+// document.
 //
-// WHAT IS DELIBERATELY ABSENT, and each absence is the point of the mux:
+// Deliberately absent, because the link does each of these once for the vault:
 //
-//  * no reconnect loop — the link has ONE, for the whole vault;
-//  * no `process.on('exit')` handler — y-websocket registers one PER PROVIDER,
-//    which at 2,000 rooms is 2,000 exit handlers. Spec §Rejected 11 refused the
-//    `WebSocketPolyfill` shim over exactly this class of per-room residue;
+//  * no reconnect loop — the link has one;
+//  * no `process.on('exit')` handler — y-websocket registers one per provider,
+//    which at 2,000 rooms is 2,000 exit handlers;
 //  * no BroadcastChannel — `disableBc: true` is what every shipped provider
-//    already passes;
+//    passes;
 //  * no 30-second "no message received" watchdog that closes the socket. One
 //    quiet room may not drop a socket that 1,999 other rooms are using. Liveness
-//    is the link's business and only the link's — and the link now HAS that
-//    business (`MuxLink.armIdleWatch`). When this file was written the sentence
-//    was a promise nobody had kept, and a half-open socket reported
-//    `synced === true` for as long as anyone cared to watch. What a room owes the
+//    is the link's business only (`MuxLink.armIdleWatch`); what a room owes the
 //    link is `onProbe`: something the server will answer, on demand.
 //
-// TWO MODES, and the second one exists so a subscription can outlive the document
-// built over it. By DEFAULT the room subscribes in its constructor and leaves in
-// `destroy()`, which is every caller today and is what `MuxRoomTransport` and
-// `TreeTransport` build. Given `options.subscription` it rides a subscription an
-// OWNER holds: it subscribes to nothing, leaves nothing, handshakes only when the
-// owner calls `onLinkOpen()`, and the four link callbacks are public so the owner
-// can route frames to its own bookkeeping and to this tier from the one handler the
-// link holds. The reason is a frame nobody would count: unsubscribing to rebuild a
-// room around a fresh document leaves the link with no handler for it, and
-// `MuxLink`'s `handler === undefined` branch drops whatever lands in that window.
+// Two modes. By default the room subscribes in its constructor and leaves in
+// `destroy()`, which is what `TreeTransport` builds. Given `options.subscription`
+// it rides a subscription an owner holds: it subscribes to nothing, leaves
+// nothing, handshakes only when the owner calls `onLinkOpen()`, and the four link
+// callbacks are public so the owner can route frames to its own bookkeeping and to
+// this tier from the one handler the link holds. That mode lets a subscription
+// outlive the document built over it: unsubscribing to rebuild a room around a
+// fresh document leaves the link with no handler for it, and `MuxLink` drops
+// whatever lands in that window.
 //
-// THE ACKNOWLEDGEMENT, which is the part with teeth. `ProviderAck`'s guarantee is
-// "frames on one socket are delivered and processed in order, so a SyncStep1
-// written after our updates can only be answered once the server has applied
-// them". On the mux that stops being an argument about one document and becomes
-// literally true across every room on the socket, because there IS one socket.
-// `RoomSocketView` is what lets the shipped, unmodified `ProviderAck` sit on a
-// room; I17 says a premature confirmation is permanent content loss rather than
-// a retry, so this had to be a re-hosting and not a re-implementation.
+// The acknowledgement. `ProviderAck`'s guarantee is "frames on one socket are
+// delivered and processed in order, so a SyncStep1 written after our updates can
+// only be answered once the server has applied them". On the mux that holds across
+// every room on the socket, because there is one socket. `RoomSocketView` is what
+// lets the unmodified `ProviderAck` sit on a room. A confirmation that comes before
+// the server has the bytes is permanent content loss rather than a retry, so this
+// is a re-hosting and not a re-implementation.
 //
 // No `obsidian` import, no node builtins.
 
@@ -73,30 +66,29 @@ type SyncHandler = (isSynced: boolean) => void;
 type StatusHandler = (event: { status: string }) => void;
 
 /**
- * A subscription this room RIDES rather than owns, and the owner's count of the
+ * A subscription this room rides rather than owns, and the owner's count of the
  * questions already on it.
  *
- * ⚠ WHY A ROOM WOULD NOT OWN ITS OWN SUBSCRIPTION. A subscription that outlives the
- * document built over it is what makes hydrating a cold room lossless. The
- * alternative — unsubscribe, then subscribe again around the new document — leaves
- * a window in which the link holds no handler for the room, and `MuxLink`'s
- * `handler === undefined` branch drops whatever lands in it. That frame is a user's
- * keystroke and nothing counts it. So the owner subscribes once, for the room's
- * whole life, and hands the same subscription to each tier in turn.
+ * Why the room does not own it: a subscription that outlives the document built
+ * over it is what makes hydrating a cold room lossless. Unsubscribing and
+ * subscribing again around the new document leaves a window in which the link
+ * holds no handler for the room, and `MuxLink` drops whatever lands in it, which
+ * can be a user's keystroke. So the owner subscribes once, for the room's whole
+ * life, and hands the same subscription to each tier in turn.
  *
- * ⚠ AND WHY THE COUNT COMES WITH IT. The room is no longer the only thing writing
- * SyncStep1s on this wire: the owner asks its own while the room is cold. Two
- * questions on the wire and one in the ack is I17's premature confirmation — the
- * cold answer flips `synced` and retires a flush's target that the server met
- * before it saw the edits that flush exists to prove. `outstandingStep1s()` is the
- * owner's honest number, and it is a NUMBER because a re-hydrate can happen with a
- * timed-out flush's question still in flight, which is two, and no flag says two.
+ * Why the count comes with it: the room is not the only writer of SyncStep1s on
+ * this wire, because the owner asks its own while the room is cold. Two questions
+ * on the wire and one in the ack is a premature confirmation — the cold answer
+ * flips `synced` and retires a flush's target that the server met before it saw
+ * the edits that flush exists to prove. `outstandingStep1s()` is a number and not
+ * a flag because a re-hydrate can happen with a timed-out flush's question still
+ * in flight, which makes two.
  */
 export interface MuxRoomCarrier {
   /** The owner's subscription. Neither taken nor released by this room. */
   sub: MuxSubscription;
   /**
-   * SyncStep1 frames written on the CURRENT connection and not yet answered,
+   * SyncStep1 frames written on the current connection and not yet answered,
    * counted by the owner, which sees every frame in both directions.
    */
   outstandingStep1s(): number;
@@ -108,9 +100,9 @@ export interface MuxRoomOptions {
   flushTimeoutMs?: number;
   /**
    * Ride a subscription somebody else owns. With it this room subscribes to
-   * nothing, leaves nothing, and handshakes only when the owner says so — the four
-   * link callbacks below are public for exactly that. Without it the room owns its
-   * subscription, which is every caller today.
+   * nothing, leaves nothing, and handshakes only when the owner says so — the
+   * room's four link callbacks are public for exactly that. Without it the room
+   * owns its subscription.
    */
   subscription?: MuxRoomCarrier;
 }
@@ -138,11 +130,11 @@ export class MuxRoom {
   /**
    * The per-room socket view handed to `ProviderAck`, rebuilt on every connect.
    *
-   * ⚠ Rebuilt, never reused. `ProviderAck.attach` compares object identity to
-   * decide whether the socket changed, and bumps its `epoch` when it did — and
-   * `epoch` is the counter that makes a flush spanning a reconnect FAIL instead
-   * of counting the new socket's frames as answers to the old one's question. A
-   * view that survived a reconnect would silently disable that.
+   * Rebuilt, never reused: `ProviderAck.attach` compares object identity to decide
+   * whether the socket changed, and bumps its `epoch` when it did. `epoch` is what
+   * makes a flush spanning a reconnect fail instead of counting the new socket's
+   * frames as answers to the old one's question; a view that survived a reconnect
+   * would silently disable that.
    */
   private view: RoomSocketView | null = null;
 
@@ -179,19 +171,16 @@ export class MuxRoom {
     this.flushTimeoutMs = options.flushTimeoutMs ?? FLUSH_TIMEOUT_MS;
     this.carrier = options.subscription;
 
-    // ⚠ `subscribe` fires `onOpen` SYNCHRONOUSLY when the link is already up,
-    // which is the right contract — a room that joined a live link must
-    // handshake at once, not on the next reconnect — but it lands inside the
-    // assignment to `this.subscription`, before that field, `this.ack` and the
-    // document listeners exist. So the first one is deferred to the end of this
-    // constructor rather than dropped.
+    // `subscribe` fires `onOpen` synchronously when the link is already up — a
+    // room that joined a live link must handshake at once, not on the next
+    // reconnect — but that lands inside the assignment to `this.subscription`,
+    // before that field, `this.ack` and the document listeners exist. So the first
+    // one is deferred to the end of this constructor rather than dropped.
     //
-    // ⚠ AND IN EXTERNAL MODE THERE IS NO DANCE, because there is no `subscribe`
-    // to fire it. The owner already holds the subscription, already has the
-    // handler registered, and calls `onLinkOpen()` when IT is ready — after it has
-    // hydrated the document, which is the whole reason the deferred open exists
-    // here. A room that handshook from its own constructor in that mode would ask
-    // the server for a state vector taken before the ledger was applied.
+    // In external mode there is no `subscribe` to fire it. The owner calls
+    // `onLinkOpen()` once it has hydrated the document; a room that handshook from
+    // its own constructor in that mode would ask the server for a state vector
+    // taken before the ledger was applied.
     let constructed = false;
     let deferredOpen = false;
     const carrier = this.carrier;
@@ -227,9 +216,9 @@ export class MuxRoom {
         off: (_event, handler) => { ackStatus.delete(handler); },
       },
       doc,
-      // ⚠ The RETURN is the point: `ProviderAck` spends its one stall report only
-      // on a report this room actually acted on. Dropping it here would put the
-      // permanent [false × N] stall straight back.
+      // The return value matters: `ProviderAck` spends its one stall report only
+      // on a report this room acted on. Dropping it would spend the report on a
+      // decline too, and every later flush on that socket would fail.
       () => this.onAckStalled(),
     );
 
@@ -243,18 +232,15 @@ export class MuxRoom {
   // ---------------------------------------------------------- provider surface
 
   /**
-   * A completed handshake on a link that is STILL UP.
+   * A completed handshake on a link that is still up.
    *
-   * ⚠ The conjunction closes a window a real socket opens and `WebsocketProvider`
+   * The conjunction closes a window a real socket opens and `WebsocketProvider`
    * leaves open: `terminate()` moves `readyState` to CLOSED at once, while the
-   * close EVENT that clears the flag arrives on a later turn. In between, a
+   * close event that clears the flag arrives on a later turn. In between, a
    * provider answers `synced === true` about a connection that is already gone.
-   * Found by the structural reconnect case, which read the link as down and the
-   * room as synced in the same tick.
    *
-   * It can only ever make this answer more conservative, which is the direction
-   * I3/I4 require: a room whose link is down is not current, whatever its last
-   * handshake said.
+   * It can only make this answer more conservative: a room whose link is down is
+   * not current, whatever its last handshake said.
    */
   get synced(): boolean {
     return this._synced && this.link.connected;
@@ -285,8 +271,8 @@ export class MuxRoom {
   }
 
   /**
-   * Resolves TRUE only on a GENUINE sync event. A timeout is not a sync (I3/I4).
-   * The same shape `main.ts` and `ObsidianDocPort` already use.
+   * Resolves true only on a genuine sync event; a timeout is not a sync. The same
+   * shape `main.ts` and `ObsidianDocPort` use.
    */
   whenSynced(ms: number): Promise<boolean> {
     if (this.synced) return Promise.resolve(true);
@@ -306,26 +292,27 @@ export class MuxRoom {
   }
 
   /**
-   * Spec §6.2's "await the update round-trip", invariant I17's whole basis, and
-   * the reason this file re-hosts `ProviderAck` rather than re-implementing it.
+   * Awaits the update round trip. A true that comes before the server has the
+   * bytes is permanent content loss, which is why this file re-hosts `ProviderAck`
+   * rather than re-implementing it.
    */
   flush(ms: number = this.flushTimeoutMs): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false);
     return this.ack.flush(ms);
   }
 
-  /** Ask the LINK to connect. A room has no socket of its own to revive. */
+  /** Ask the link to connect. A room has no socket of its own to revive. */
   connect(): void {
     this.link.connect();
   }
 
   /**
-   * ⚠ IN EXTERNAL MODE THIS WRITES NO LEAVE, and that is the point of the mode.
-   * `unsubscribe()` tells the SERVER to stop relaying the room; a room being
-   * evicted back to its owner's ledger is still a room this client wants every
-   * frame for. Leaving here would make eviction a wire event, and the frames
-   * between the leave and the next subscribe would be gone with nothing counting
-   * them. The owner leaves, once, when the room is genuinely finished with.
+   * In external mode this writes no leave. `unsubscribe()` tells the server to
+   * stop relaying the room; a room being evicted back to its owner's ledger is
+   * still a room this client wants every frame for. Leaving here would make
+   * eviction a wire event, and the frames between the leave and the next
+   * subscribe would be gone with nothing counting them. The owner leaves, once,
+   * when the room is finished with.
    */
   destroy(): void {
     if (this.destroyed) return;
@@ -356,32 +343,32 @@ export class MuxRoom {
    * The handshake, byte-for-byte y-websocket's `onopen`: SyncStep1 first, then
    * this client's own awareness state if it has one.
    *
-   * Fired on EVERY connect, which is I24: reconnect re-handshakes every
-   * subscribed room from the state vector of the bytes it holds, and nothing is
-   * marked synced on a handshake that did not complete. In default mode the link's
-   * `onOpen` fires it; in external mode the OWNER does, once it has put its bytes
-   * into the document — a state vector taken before that would ask the server to
-   * re-send history this client already has.
+   * Fired on every connect: reconnect re-handshakes every subscribed room from the
+   * state vector of the bytes it holds, and nothing is marked synced on a
+   * handshake that did not complete. In default mode the link's `onOpen` fires it;
+   * in external mode the owner does, once it has put its bytes into the document —
+   * a state vector taken before that would ask the server to re-send history this
+   * client already has.
    *
-   * ⚠ THE STEP1 IS WRITTEN ONLY WHEN NOTHING ELSE IS OUTSTANDING (I17). A room
+   * The SyncStep1 is written only when nothing else is outstanding. A room
    * hydrating onto a wire that already carries an unanswered SyncStep1 — the
    * owner's cold handshake — would put a second question on it, and the two are
    * indistinguishable coming back: `ProviderAck` identifies an answer positionally.
    * The cold answer would then flip `synced` and retire a count that was raised for
-   * the hot question, so the NEXT flush's target is met by a reply the server
+   * the hot question, so the next flush's target is met by a reply the server
    * generated before it saw the edits that flush exists to prove. Skipping the
    * write costs nothing: the outstanding question is the same question, asked from
    * the same state vector over the same ordered socket, and its answer is a valid
    * answer for this document.
    *
-   * The read happens FIRST, before anything below it can fire an observer, so a
-   * carrier that throws leaves this room exactly as it was. `ProviderAck` takes its
-   * own reading through the provider surface a line later — that is its contract,
-   * not a duplicate — and the two agree because nothing between them writes a frame.
+   * The carrier is read first, before anything below can fire an observer, so a
+   * carrier that throws leaves this room as it was. `ProviderAck` takes its own
+   * reading through the provider surface a line later — that is its contract, not a
+   * duplicate — and the two agree because nothing between them writes a frame.
    *
-   * The awareness announcement is NOT gated. Presence is not a question, and
+   * The awareness announcement is not gated. Presence is not a question, and
    * skipping it would make this client invisible to every peer for the life of the
-   * connection, which is I27's failure and not I17's.
+   * connection.
    */
   onLinkOpen(): void {
     if (this.destroyed) return;
@@ -447,8 +434,8 @@ export class MuxRoom {
         const kind = syncProtocol.readSyncMessage(dec, reply, this.doc, this);
         wrote = true;
         // `synced` flips on a SyncStep2 and only on a SyncStep2 — the server's
-        // answer to OUR step 1. That is the event `WebsocketProvider` reports,
-        // and it is what I4 requires callers to branch on.
+        // answer to our step 1. That is the event `WebsocketProvider` reports, and
+        // the one callers are required to branch on.
         if (kind === syncProtocol.messageYjsSyncStep2 && !this._synced) this.setSynced(true);
       } else if (messageType === MESSAGE_QUERY_AWARENESS) {
         encoding.writeVarUint(reply, MESSAGE_AWARENESS);
@@ -473,84 +460,46 @@ export class MuxRoom {
       }
     } catch {
       // A payload the handler could not finish is dropped, never guessed at, and
-      // never fatal: the link is carrying other rooms. The REPLY is abandoned with
+      // never fatal: the link is carrying other rooms. The reply is abandoned with
       // it — whatever the encoder holds was written for a message that did not
       // complete — but the frame itself still reaches the observers below.
       wrote = false;
     }
     if (wrote && encoding.length(reply) > 1) this.write(encoding.toUint8Array(reply));
 
-    // ⚠ AFTER the document has been updated, matching the order a real socket
+    // After the document has been updated, matching the order a real socket
     // gives: y-websocket assigns `ws.onmessage` at connect and `ProviderAck` adds
     // its listener afterwards, so the ack counts a SyncStep2 that has already
     // been applied. A count that ran first would confirm a flush one tick before
     // the bytes it is confirming had landed.
     //
-    // ⚠ AND ON EVERY PATH, INCLUDING THE THROW ABOVE. This used to `return` out of
-    // the catch, and that made the ack's count and its OWNER's disagree. Both are
-    // decided by the same bytes and neither trusts the other: `LiveRoom.onPayload`
-    // retires its own question from its own parse, ABOVE the delegation, and
-    // `ProviderAck.onMessage` retires its own from `isSyncStep2` on the raw frame.
-    // A SyncStep2 whose body `readSyncMessage` refused therefore reached the owner
-    // and not the ack.
-    //
-    // ⚠ THE OWNER'S COUNT WAS THE CORRECT ONE, AND THE ACK'S WAS LEFT ONE TOO HIGH.
-    // Measured on the old shape with a throw injected after `readSyncMessage` for a
-    // Step2 — the future this is written for, a `y-protocols` that stops swallowing:
-    // the owner retired its question, the ack never saw the frame, so the ack kept an
-    // `unanswered` it had already been answered and missed the `step2` that answered
-    // it. `ProviderAck.flush` computes `target = step2 + unanswered + 1`, so every
-    // later target on that connection is one beyond anything the server will send.
-    // The failure was a PERMANENT STALL of every flush on the connection until a
-    // reconnect re-seeds — the safe end, a publish that will not confirm rather than
-    // one confirmed too early. It is not I17's premature confirmation: no flush ever
-    // returned true early on either shape, and the seed the next `attach` hands the
-    // next ack comes from the owner, whose count was right.
-    //
-    // ⚠ AND WHAT MAKES THE STALL PERMANENT IS THAT THE MISSED STEP2 WAS A REAL ANSWER
-    // THE SERVER WILL NOT RESEND, WHICH IS NARROWER THAN THE FIRST WRITE-UP CLAIMED.
-    // The miss does not ratchet: `step2` is left one LOW and `unanswered` one high,
-    // the two cancel in `target = step2 + unanswered + 1`, and `unanswered` floors at
-    // 0 (`ProviderAck.onMessage`), so what remains is a `step2` permanently one behind
-    // its own target. Any one extra SyncStep2 covers it. Measured against a fake that
-    // answers every question the way a live server does, `{flushA, flushB}`:
-    //
-    //   healthy control                 true  true
-    //   one Step2 missed                false false   <- the permanent stall
-    //   healthy, plus one extra Step2   true  true
-    //   missed, plus one extra Step2    false TRUE    <- and it is cleared
-    //
-    // So the two shapes differ only when the answer that went missing is one nothing
-    // else will replace — which is every ordinary flush on a quiet connection, and is
-    // why the fix is still the right one. "Both flushes returned false on both shapes"
-    // was the earlier sentence and it overstated what the probe had shown.
-    //
-    // ⚠ AND `21f1560`'s COMMIT BODY HAS THIS BACKWARDS. It says the old `return` left
-    // the OWNER one lower and calls it I17's seed-too-low content loss. `d978633`
-    // corrects it, but a commit body can only be superseded forward, so the line a
-    // reader reaches from `git blame` on this file is the wrong one. It is the ACK
-    // that was left high, the direction is safe, and this comment is the correction.
+    // And on every path, including the throw above. The ack's count and its
+    // owner's are decided from the same bytes and neither trusts the other:
+    // `LiveRoom.onPayload` retires its own question from its own parse, above the
+    // delegation, and `ProviderAck.onMessage` retires its own from `isSyncStep2` on
+    // the raw frame. A SyncStep2 that reached the owner and not the ack would leave
+    // the ack one answer short: `ProviderAck.flush` computes
+    // `target = step2 + unanswered + 1`, so every later flush on that connection
+    // would wait for a SyncStep2 the server will not send, and fail until a
+    // reconnect re-seeds the ack. That fails safe — no flush confirms early — but
+    // it stalls every ordinary flush on a quiet connection.
     //
     // Delivering unconditionally is also what a real socket does, which is the
     // reason to prefer it over teaching `LiveRoom` to decrement only what this
     // tier accepted: `ProviderAck` listens through its own `addEventListener`, so
     // on a genuine `WebSocket` a throw inside y-websocket's handler never stops
-    // the ack's listener from seeing the message. `RoomSocketView` is emulating
-    // that socket; the early return was the emulation diverging from it. With it
-    // gone the two counts are pure functions of the same payload with no branch
-    // between them, so a disagreement is unconstructible rather than merely
-    // unreached.
+    // the ack's listener from seeing the message. With no branch between them, the
+    // two counts are pure functions of the same payload and cannot disagree.
     this.view?.deliver(payload);
   }
 
   /**
-   * Say something the SERVER will answer, because the link asked.
+   * Say something the server will answer, because the link asked.
    *
    * Re-setting the local awareness state is exactly y-protocols' own 15-second
    * heartbeat, and `DocHub` broadcasts an awareness update to every connection on
-   * the room INCLUDING the one it came from — which is what feeds y-websocket's
-   * watchdog and is now what feeds the link's. Measured against the real server:
-   * an idle healthy link received one echo every 15.03 s, six times in 95 s.
+   * the room including the one it came from — which is what feeds y-websocket's
+   * watchdog, and the link's.
    *
    * A room with no local state says nothing; the link rotates, so another room
    * answers instead.
@@ -573,31 +522,24 @@ export class MuxRoom {
    * The acknowledgement accounting on this socket has become unusable, and the
    * only clean repair is a socket that never carried the question.
    *
-   * WHY A RECONNECT AND NOT A COUNTER RESET. `ProviderAck` counts answers
-   * positionally: a SyncStep1's reply is identified by being the next SyncStep2
+   * Why a reconnect and not a counter reset: `ProviderAck` counts answers
+   * positionally — a SyncStep1's reply is identified by being the next SyncStep2
    * to arrive. That is sound while every question is eventually answered and it
-   * has no way back when one is not — a lost answer leaves the count permanently
+   * has no way back when one is not: a lost answer leaves the count permanently
    * short of its own target, and every later flush on that room fails for ever.
-   * Clearing the counters in place would be worse than the disease: a reply to a
-   * question asked before the reset can still arrive, and would then be counted
-   * as the answer to a flush whose bytes the server had never seen. I17 says that
-   * particular mistake is permanent content loss.
+   * Clearing the counters in place would be worse: a reply to a question asked
+   * before the reset can still arrive, and would then be counted as the answer to
+   * a flush whose bytes the server had never seen, which is permanent content
+   * loss. A new socket has no such replies in flight, which is why `attach()`'s
+   * reset is safe and an in-place one is not.
    *
-   * A NEW SOCKET has no such replies in flight, which is why `attach()`'s existing
-   * reset is safe and an in-place one is not. So the repair is spelled as the
-   * thing that is actually true: this connection is no longer usable for proof.
-   *
-   * Gated on a room that WAS synced, so a room the server has stopped serving
+   * Gated on a room that was synced, so a room the server has stopped serving
    * cannot turn every retry into another reconnect.
    *
-   * ⚠ AND IT SAYS SO, because the gate and the one-shot are two different things.
-   * `ProviderAck` allows one stall report per socket; declining here used to spend
-   * it anyway, so a room whose frames were lost BEFORE its first answer could
-   * never report again even after it healed. Measured: cut before the handshake,
-   * then healed with the socket never moving — the room synced, the documents
-   * converged, a neighbour on the same socket flushing true, and twelve
-   * consecutive flushes returning false with zero recycles. Returning the truth
-   * about whether a repair happened is the whole fix.
+   * Returns whether it acted, because the gate and the one-shot are different
+   * things: `ProviderAck` allows one stall report per socket and spends it only on
+   * a true here, so a room declined because its frames were lost before its first
+   * answer can still report once it has healed.
    */
   private onAckStalled(): boolean {
     if (this.destroyed || !this._synced || !this.link.connected) return false;
@@ -609,16 +551,16 @@ export class MuxRoom {
    * `AckProvider.outstanding` — how many questions this wire is carrying, counted
    * so that the number is true the instant `ProviderAck.attach` reads it.
    *
-   * ⚠ `max(1, n)` AND NOT `n`, and the one is not a floor for safety's sake — it is
-   * the Step1 this room is ABOUT to write. `attach` runs from `notifyAckStatus()`
-   * inside `onLinkOpen`, one statement before the handshake goes out, and the owner
-   * cannot count a frame that has not been written yet. So a carrier reporting zero
-   * means "your handshake will be the only question", which is one; a carrier
+   * `max(1, n)` and not `n`, and the one is not a safety floor: it is the Step1
+   * this room is about to write. `attach` runs from `notifyAckStatus()` inside
+   * `onLinkOpen`, one statement before the handshake goes out, and the owner
+   * cannot count a frame that has not been written yet. So a carrier reporting
+   * zero means "your handshake will be the only question", which is one; a carrier
    * reporting two means "there are already two and you will write none", which is
-   * two. Both are the count that will be true when this method returns.
+   * two.
    *
    * In default mode there is no carrier and no other writer, so this is the plain
-   * one `ProviderAck` has always seeded itself with.
+   * one `ProviderAck` seeds itself with.
    */
   private seedForAck(): number {
     const carrier = this.carrier;
@@ -668,12 +610,11 @@ export class MuxRoom {
  * One room's view of the shared socket — the object `ProviderAck` is handed in
  * place of a `WebSocket`.
  *
- * ⚠ `bufferedAmount` is the WHOLE LINK's, deliberately. A flush waits for the
- * send buffer to drain before it asks its question, and on a shared socket that
- * means waiting for every room's bytes rather than only this room's. That is
- * conservative in the safe direction — it can make a flush slower, never earlier
- * — and I17's failure mode is a confirmation that arrives too early. There is no
- * per-room buffer to read, and inventing one would be a number that means nothing.
+ * `bufferedAmount` is the whole link's, deliberately. A flush waits for the send
+ * buffer to drain before it asks its question, and on a shared socket that means
+ * waiting for every room's bytes rather than only this room's. That can make a
+ * flush slower, never earlier, and the failure that loses content is a
+ * confirmation that arrives too early. There is no per-room buffer to read.
  */
 class RoomSocketView implements AckSocket {
   private readonly messageListeners = new Set<(event: { data?: unknown }) => void>();
@@ -695,17 +636,16 @@ class RoomSocketView implements AckSocket {
   }
 
   /**
-   * ⚠ Writes to the ROOM, not to the socket. `ProviderAck.sendStep1` calls this
+   * Writes to the room, not to the socket. `ProviderAck.sendStep1` calls this
    * with a bare y-websocket message; framing it here is what makes that SyncStep1
    * a question about this room, asked behind this room's updates on the one
    * ordered socket. Without the framing it would reach the server as a message
    * naming no room at all, and be dropped — a flush that could never confirm.
    *
-   * ⚠ And it REPORTS. A real `WebSocket.send` returns nothing, but the link can
-   * refuse a frame it never wrote, and `ProviderAck` counts a question as
-   * outstanding for ever once it believes it was asked. Returning the link's
-   * answer is what keeps a question that never left this process from inflating
-   * every later flush's target.
+   * And it reports. A real `WebSocket.send` returns nothing, but the link can
+   * refuse a frame, and `ProviderAck` counts a question as outstanding for ever
+   * once it believes it was asked. Returning the link's answer keeps a question
+   * that never left this process from inflating every later flush's target.
    */
   send(data: Uint8Array): boolean {
     return this.subscription.send(data);
@@ -725,8 +665,7 @@ class RoomSocketView implements AckSocket {
   ): void {
     // Written with the receiver spelled out on each branch, not as a ternary
     // picking the Set: `banned-calls.test.ts` refuses a destructive call it
-    // cannot attribute to a named receiver, and that refusal is the whole reason
-    // "write it across two lines" is not a way past the I1 guard.
+    // cannot attribute to a named receiver.
     if (type === 'close') this.closeListeners.delete(listener);
     else this.messageListeners.delete(listener);
   }

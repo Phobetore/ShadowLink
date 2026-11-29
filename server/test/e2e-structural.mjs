@@ -1,13 +1,13 @@
 // server/test/e2e-structural.mjs
-// Group C of the P1 spec (§10, tests 61-79): structural convergence across REAL
-// clients, over REAL WebSockets, against the REAL server process.
+// Structural convergence across real clients, over real WebSockets, against the
+// real server process.
 //
 // Run with: node server/test/e2e-structural.mjs [--only=<substring>]
 // Env: SL_E2E_SEEDS (default 20), SL_E2E_OPS (default 200), SL_E2E_PORT,
 //      SL_E2E_DEAD_PORT.
 //
 // The suite drives the shipped `Bootstrap` / `VaultWatcher` / `Reconciler` /
-// `Deletions` / `PublishQueue` against an in-memory vault per client (spec §4.0's
+// `Deletions` / `PublishQueue` against an in-memory vault per client (the
 // `VaultPort` fake) and a real WebSocket `DocPort`. Because those modules are
 // TypeScript, this entry point re-executes itself under
 // `--experimental-transform-types` when it was not started with it, so

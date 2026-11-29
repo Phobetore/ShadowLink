@@ -1,25 +1,25 @@
 // src/sync/RoomRegistry.test.ts
-// P3 slice 3. One refcounted `Y.Doc` per room, and the two ports that borrow it.
+// One refcounted `Y.Doc` per room, and the two ports that borrow it.
 //
-// ⚠ WHAT THE FAKE HAD TO BE ABLE TO SAY, because the last five defects in this
-// project hid in what a double could not express (spec §7):
+// What the fake has to be able to say, because a defect a double cannot express
+// passes every test written against it:
 //
-//  * WHICH DOCUMENT it was handed, per room, per open. Asserting
-//    `leaseA.doc === leaseB.doc` only inspects what the CALLER was given; a
+//  * Which document it was handed, per room, per open. Asserting
+//    `leaseA.doc === leaseB.doc` only inspects what the caller was given; a
 //    registry that built a second document and connected it to the same room name
 //    would pass that and lose every byte written through the other one. The fake
 //    records the identity of every document it is handed, so "two documents for
-//    one room" is a thing the TRANSPORT can report rather than a thing the caller
+//    one room" is a thing the transport can report rather than a thing the caller
 //    is trusted not to have done.
-//  * A CONNECTION THAT NEVER SYNCS, and one that syncs later. A registry whose
+//  * A connection that never syncs, and one that syncs later. A registry whose
 //    `synced` latched, or whose sync event did not survive a transport swap, is
 //    otherwise indistinguishable from one that works — `waitSync` would simply
 //    sit out its deadline and the caller would read the honest `false` it is
 //    supposed to read on a genuine failure.
-//  * A FLUSH THAT REFUSES. `flush`'s answer sets `s` on a node (I17), and a
-//    default-confirming fake is how `ObsidianDocPort.flush` once survived being
-//    mutated to `return true` with 354 tests passing.
-//  * A CONNECTION DESTROYED UNDER A LIVE LEASE — the transport swap an old server
+//  * A flush that refuses. `flush`'s answer is what lets `s` be set on a node,
+//    and a fake that always confirms cannot tell a real flush from one that just
+//    returns `true`.
+//  * A connection destroyed under a live lease — the transport swap an old server
 //    forces. Without a fake that counts opens and destroys per room, "the document
 //    survived the swap" and "a second document was built for the swap" look the
 //    same from outside.
@@ -45,15 +45,15 @@ class FakeConnection implements RoomConnection {
   private readonly handlers = new Set<(isSynced: boolean) => void>();
 
   /**
-   * Awareness updates this connection WOULD have put on the wire, each stamped
+   * Awareness updates this connection would have put on the wire, each stamped
    * with whether the connection was still alive at the time.
    *
-   * ⚠ THE STAMP IS THE POINT. Both real transports write awareness from a `doc`-
+   * The stamp is the point. Both real transports write awareness from a `doc`-
    * or `Awareness`-level update handler that goes away with the connection, so a
    * removal made after `destroy()` reaches no peer at all — it just mutates a
    * local object on its way to being thrown away. "The cursor left" and "the
    * cursor was deleted locally a moment too late" are indistinguishable without
-   * this, and the second one is the shipped defect.
+   * this.
    */
   readonly awarenessOut: Array<
     { added: number[]; updated: number[]; removed: number[]; afterDestroy: boolean }
@@ -85,12 +85,11 @@ class FakeConnection implements RoomConnection {
   }
 
   /**
-   * ARRIVALS of `clientID` — the other direction, and it needs its own counter for
-   * the same reason `departuresOf` did. "The local object holds a `user` again"
-   * and "a peer was told about it" are different sentences, and the second is the
-   * one a reopened note failed: `setLocalStateField` against a null local state
-   * mutates nothing, emits nothing, and leaves every assertion about the object
-   * itself perfectly true.
+   * Arrivals of `clientID` — the other direction, counted for the same reason as
+   * `departuresOf`. "The local object holds a `user` again" and "a peer was told
+   * about it" are different claims: `setLocalStateField` against a null local
+   * state mutates nothing, emits nothing, and leaves every assertion about the
+   * object itself perfectly true.
    */
   arrivalsOf(clientID: number): number {
     return this.awarenessOut.filter((u) => !u.afterDestroy
@@ -120,7 +119,7 @@ class FakeConnection implements RoomConnection {
     this.awareness.off('update', this.onAwareness);
   }
 
-  /** A GENUINE handshake. Nothing else may set `synced` (I3/I4). */
+  /** A genuine handshake. Nothing else may set `synced`: a timeout is not a sync. */
   emitSync(): void {
     this.synced = true;
     for (const handler of [...this.handlers]) handler(true);
@@ -136,14 +135,14 @@ class FakeConnection implements RoomConnection {
 /**
  * A transport that remembers every document it was ever handed, per room.
  *
- * `docsSeen` is the assertion that matters: it is the TRANSPORT's view, so a
+ * `docsSeen` is the assertion that matters: it is the transport's view, so a
  * registry that quietly built a second document for a room would be caught here
  * even if every lease it handed out looked self-consistent.
  */
 class FakeTransport implements RoomTransport {
   readonly opened: FakeConnection[] = [];
   /**
-   * Rooms this transport REFUSES to open, which is not a hypothetical: the
+   * Rooms this transport refuses to open, which is not a hypothetical: the
    * shipped `MuxLink.subscribe` throws on a room the link already holds.
    */
   readonly refuses = new Set<string>();
@@ -175,12 +174,12 @@ class FakeTransport implements RoomTransport {
     return connection;
   }
 
-  /** How many DISTINCT documents this transport has ever been handed for `room`. */
+  /** How many distinct documents this transport has ever been handed for `room`. */
   docsSeen(room: string): number {
     return this.docsPerRoom.get(room)?.size ?? 0;
   }
 
-  /** How many DISTINCT `Awareness` objects, same question. */
+  /** How many distinct `Awareness` objects, same question. */
   awarenessSeen(room: string): number {
     return this.awarenessPerRoom.get(room)?.size ?? 0;
   }
@@ -229,8 +228,8 @@ test('a write through one borrower is visible to the other, with no relay at all
   session.doc.getText('content').insert(0, 'typed by the editor');
   assert.equal(queue.doc.getText('content').toString(), 'typed by the editor');
 
-  // And the other direction, which is the one that used to be unaskable: the
-  // publish queue's seed reaching the document the editor is bound through.
+  // And the other direction: the publish queue's seed reaching the document the
+  // editor is bound through.
   queue.doc.getText('content').insert(0, 'seeded: ');
   assert.equal(session.doc.getText('content').toString(), 'seeded: typed by the editor');
 
@@ -280,9 +279,8 @@ test('releasing twice does not take somebody else\'s reference', () => {
 });
 
 test('a room re-acquired after it went to zero is a NEW document', () => {
-  // Which is today's behaviour on both consumers, and is deliberately kept: a
-  // room with no borrowers holds nothing this device is entitled to reason about
-  // until slice 4's ledger exists.
+  // Deliberate: a room with no borrowers holds nothing this device is entitled
+  // to reason about.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
 
@@ -353,9 +351,9 @@ test('a released lease is not current and confirms nothing', async () => {
 });
 
 test('the flush deadline is the CALLER\'s, so the two consumers keep their own', async () => {
-  // `ObsidianDocPort` shipped 8 s and `WorkspaceSession` shipped 5 s. A registry
-  // that picked one would silently change what I17's guarantee costs on one of
-  // the two paths, which is a behaviour change wearing a refactor's clothes.
+  // The headless path waits 8 s and the bound path 5 s. A registry that picked
+  // one would silently change how long one of the two paths waits for a write to
+  // be confirmed.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
   const docs = new RegistryDocPort(registry);
@@ -408,7 +406,7 @@ test('switching transports keeps the document, the awareness and the borrowers',
   assert.equal(registry.liveDocs(ROOM), 1, 'and there is still exactly one');
   assert.equal(registry.connectionsReplaced, 1);
 
-  // I24: a room is not current until the NEW connection has handshaked, and the
+  // A room is not current until the new connection has handshaked, and the
   // handler registered before the swap is the one that has to hear about it.
   assert.equal(lease.synced, false, 'a swap is not a handshake');
   legacy.live(ROOM)!.emitSync();
@@ -467,11 +465,11 @@ test('switching to the transport already in use changes nothing', () => {
 // ================================================================ a dial that throws
 
 test('a room whose transport refuses to open leaves nothing behind', () => {
-  // ⚠ NOT HYPOTHETICAL, AND THE FAILURE IS PERMANENT. `MuxLink.subscribe` throws
-  // on a room this link already holds. A half-built entry left in the map would be
-  // reused by every later `acquire` — a room connected to nothing, reporting
-  // `synced === false` for the rest of the session, with no way back — and it
-  // holds an `Awareness` whose 3-second interval keeps the process alive.
+  // Not hypothetical: `MuxLink.subscribe` throws on a room this link already
+  // holds. A half-built entry left in the map would be reused by every later
+  // `acquire` — a room connected to nothing, reporting `synced === false` for the
+  // rest of the session, with no way back — and it holds an `Awareness` whose
+  // 3-second interval keeps the process alive.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
   transport.refuses.add(ROOM);
@@ -494,8 +492,8 @@ test('a room whose transport refuses to open leaves nothing behind', () => {
 
 test('one room that cannot be reopened does not strand the rooms after it', () => {
   // Per-room containment on the switch, `server/mux.js`'s rule applied on this
-  // side. What the failed room is left holding is the honest answer — not current,
-  // confirms nothing — which is the direction I3/I4 and I17 require.
+  // side. The failed room is left not current and confirming nothing, which is
+  // the safe direction: nothing acts on a sync or a write that was not proven.
   const mux = new FakeTransport();
   const legacy = new FakeTransport();
   const registry = new RoomRegistry(mux);
@@ -535,7 +533,7 @@ test('destroy tears every room down, whoever is still holding one', () => {
 });
 
 test('a lease taken after destroy is honest rather than absent', async () => {
-  // `ObsidianDocPort` has always handed back a handle after its own teardown,
+  // A handle is still handed back after teardown, as `ObsidianDocPort` does,
   // because callers close in a `finally` and would otherwise have nothing to
   // close. What it must never do is claim the room is current.
   const transport = new FakeTransport();
@@ -589,9 +587,9 @@ test('openHeadless hands back the text only when the room genuinely synced', asy
   const registry = new RoomRegistry(transport);
   const docs = new RegistryDocPort(registry, { syncTimeoutMs: 20 });
 
-  // A room that never handshakes: the text is WITHHELD, because an unsynced
+  // A room that never handshakes: the text is withheld, because an unsynced
   // document reads as empty when it is not, and seeding into that doubles a note
-  // on reconnect (I4).
+  // on reconnect.
   const pending = docs.openHeadless(ROOM);
   transport.live(ROOM)!.doc.getText('content').insert(0, 'content the client cannot prove');
   const blind = await pending;
@@ -618,9 +616,9 @@ test('insertIfEmpty is I5\'s guard on the ONE document, so a second seed refuses
   const docs = new RegistryDocPort(registry, { syncTimeoutMs: 20 });
   const providers = new RegistryProviderPort(registry);
 
-  // The two consumers, at once, on one room — the state that used to be two
-  // documents. The session writes first; the queue's seed must then REFUSE,
-  // which it could not do when it was looking at a document of its own.
+  // The two consumers, at once, on one room. The session writes first; the
+  // queue's seed must then refuse, which it can only do because both are looking
+  // at the same document.
   const { doc, provider } = providers.connect(ROOM);
   transport.live(ROOM)!.emitSync();
   doc.getText('content').insert(0, 'the editor got there first');
@@ -772,12 +770,11 @@ test('the session\'s destroy is idempotent', () => {
 // ================================================================ the departure
 
 test('the departing cursor goes out through the LIVE connection, before the room does', () => {
-  // ⚠ THE ORDERING IS THE FIX. `RoomEntry.destroy` tears the connection down and
-  // then the `Awareness`, and `y-protocols` also destroys an `Awareness` from
-  // `doc.on('destroy')` — so every removal that happened by either of those routes
-  // happened with no connection left to carry it. Measured before this line: a
-  // peer went on showing the departed user's cursor for 29,842 ms, against 0-1 ms
-  // on the per-room route, waiting out the awareness protocol's staleness sweep.
+  // The departure has to go out before the teardown. `RoomEntry.destroy` tears
+  // the connection down and then the `Awareness`, and `y-protocols` also destroys
+  // an `Awareness` from `doc.on('destroy')` — so a removal made by either of those
+  // routes has no connection left to carry it, and a peer goes on showing the
+  // departed user's cursor until the awareness protocol's staleness sweep.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
   const providers = new RegistryProviderPort(registry);
@@ -798,20 +795,20 @@ test('the departing cursor goes out through the LIVE connection, before the room
 });
 
 test('the room itself says goodbye, whoever was holding it and however it is let go', () => {
-  // ⚠ THE ENTRY'S OWN ANNOUNCEMENT, asked WITHOUT the session's port, because the
+  // The entry's own announcement, asked without the session's port, because the
   // session's release announces first and would hide this one entirely. Two ways
   // a room reaches zero with a cursor still on it, and `main.ts` takes the second
   // on every unload: `dispose()` runs `session.destroy()`, then `docs.destroy()`,
-  // then `rooms.destroy()` — and `mux.destroy()` only after those, precisely so a
-  // room still has a socket while it is being torn down. A lease that was leaked
-  // rather than released reaches zero the same way.
+  // then `rooms.destroy()` — and `mux.destroy()` only after those, so a room still
+  // has a socket while it is being torn down. A lease that was leaked rather than
+  // released reaches zero the same way.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
 
   const released = registry.acquire(ROOM);
   const releasedConnection = transport.live(ROOM)!;
   released.announcePresence(ADA);
-  released.release();                       // and NOT `withdrawPresence` first
+  released.release();                       // and not `withdrawPresence` first
   assert.equal(releasedConnection.departuresOf(released.doc.clientID), 1,
     'the last release tore the room down without telling the room\'s peers');
 
@@ -824,15 +821,11 @@ test('the room itself says goodbye, whoever was holding it and however it is let
 });
 
 test('the cursor goes even when the ROOM stays, which is the half no leave frame reaches', () => {
-  // ⚠ THE CASE THAT IS NOT ABOUT THE MUX AT ALL. The `Awareness` is the
-  // REGISTRY's, shared by both consumers, so the session's `user` state outlives
-  // the leaf closing whenever the publish queue is still holding the same room —
-  // and the room staying open is exactly the situation in which nothing else will
-  // ever remove it. Measured on BOTH routes before this: a peer held the cursor
-  // for the whole 45 s a rig was willing to watch, and would have held it for
-  // ever, because `y-protocols` renews a live local state every 15 s so the peer's
-  // 30 s sweep never fires. On master the session owned its own provider and its
-  // own socket, and closing the leaf closed it.
+  // Not about the mux at all. The `Awareness` is the registry's, shared by both
+  // consumers, so the session's `user` state outlives the leaf closing whenever
+  // the publish queue is still holding the same room — and with the room open,
+  // nothing else will ever remove it: `y-protocols` renews a live local state
+  // every 15 s, so a peer's 30 s sweep never fires and the cursor stays for ever.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
   const providers = new RegistryProviderPort(registry);
@@ -901,9 +894,9 @@ test('announcing a departure twice says it once, and a room nobody wrote a curso
     registry.destroy();
   }
 
-  // ⚠ AND IT IS ANNOUNCED EVEN WHEN NOBODY SET A CURSOR, which is not an
+  // And it is announced even when nobody set a cursor, which is not an
   // over-reach: `y-protocols`' `Awareness` constructor calls `setLocalState({})`,
-  // so a room ALWAYS holds an entry for its own client from the moment it exists.
+  // so a room always holds an entry for its own client from the moment it exists.
   // A peer's `states` map holds that entry too, and without the removal it would
   // hold it for the full 30 s staleness sweep. y-websocket's own teardown
   // broadcasts the null state unconditionally for the same reason.
@@ -924,8 +917,8 @@ test('announcing a departure twice says it once, and a room nobody wrote a curso
 });
 
 test('a switchTransport does NOT announce a departure — the user has not left', () => {
-  // ⚠ The one place the announcement must not fire. `reopen` destroys one
-  // connection and builds another under a LIVE lease, which is what an old server
+  // The one place the announcement must not fire. `reopen` destroys one
+  // connection and builds another under a live lease, which is what an old server
   // forces; a departure there would tell every peer the user closed a note they
   // are still looking at, and the re-handshake would put the cursor back a moment
   // later. The removal belongs to `RoomEntry.destroy` and to the session's own
@@ -954,19 +947,15 @@ test('a switchTransport does NOT announce a departure — the user has not left'
 // ================================================================ the arrival
 
 test('a note REOPENED onto a room somebody else kept alive announces itself again', () => {
-  // ⚠ THE BLOCKER THIS CASE EXISTS FOR, and no lens that walked the invariants saw
-  // it: closing a note nulls the shared local state, and the reopen used to
-  // re-establish the cursor with `setLocalStateField` — which `y-protocols` makes a
-  // NO-OP when the state is null (`if (state !== null)`). So when the publish queue
-  // still held the room, the reopening user was invisible to every peer for the
-  // life of the entry, editing normally, with nothing to recover them: the 15 s
-  // renewal re-sends only a state that is not null, and only teardown cleared it.
-  // Measured against real processes at the time: the peer never saw the cursor
-  // again on either route, against 16 ms on master's own seam.
+  // Closing a note nulls the shared local state, and `y-protocols` makes
+  // `setLocalStateField` a no-op when the state is null (`if (state !== null)`).
+  // A reopen that re-established the cursor with the field setter while the
+  // publish queue still held the room would leave the user invisible to every
+  // peer for the life of the entry, editing normally, with nothing to recover
+  // them: the 15 s renewal re-sends only a state that is not null.
   //
-  // Closing a note SCHEDULES its publish, so a quick reopen lands squarely in the
-  // window where the queue holds the room. Slice 4's subscribe-all makes it the
-  // ordinary case rather than a race.
+  // Closing a note schedules its publish, so a quick reopen lands squarely in the
+  // window where the queue holds the room.
   const transport = new FakeTransport();
   const registry = new RoomRegistry(transport);
   const providers = new RegistryProviderPort(registry);
@@ -1024,7 +1013,7 @@ test('the mount announces the state WHOLE, so nothing of the last binding surviv
 });
 
 test('a borrower that announced nothing cannot take another\'s presence away', () => {
-  // ⚠ THE RULE IN ITS SECOND DIRECTION, and it is what makes the headless path
+  // The rule in its second direction, and it is what makes the headless path
   // structurally harmless rather than harmless by inspection. The publish queue and
   // the reconciler hold ordinary leases; if a release could null the shared local
   // state, the drain that lands under an open note — the ordinary case, every time
@@ -1074,7 +1063,7 @@ test('a stale provider\'s teardown cannot unsay what a newer one announced', () 
     'a superseded open took the live session\'s cursor down with it');
   assert.deepEqual(connection.awareness.getStates().get(winner.doc.clientID), { user: GRACE });
 
-  // Nor may it ARRIVE. A reference already given back speaks for nothing at all,
+  // Nor may it arrive. A reference already given back speaks for nothing at all,
   // in either direction — the entry it was taken on may since have been re-let.
   stale.provider.announcePresence(ADA);
   assert.deepEqual(connection.awareness.getStates().get(winner.doc.clientID), { user: GRACE },

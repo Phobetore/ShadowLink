@@ -1,12 +1,11 @@
 // src/ui/modals.test.ts
 // The six dialogs, and the one promise all of them make.
 //
-// `modals.ts` had no test file at all, because it imports `obsidian` and the
-// published package is types only. That silence was not free: `DecisionModal`'s
-// `onClose` settlement is the mechanism that makes `super(app, 'keep')`,
-// `super(app, false)` and `super(app, 'undo')` mean anything, and `Deletions`
-// AWAITS one of those promises — so a modal that failed to settle would not lose a
-// dialog, it would hang the reconcile pass. Nothing checked that it settles.
+// `modals.ts` imports `obsidian`, whose published package is types only, so it is
+// loaded here against a stub. `DecisionModal`'s `onClose` settlement is the
+// mechanism that makes `super(app, 'keep')`, `super(app, false)` and
+// `super(app, 'undo')` mean anything, and `Deletions` awaits one of those
+// promises, so a modal that failed to settle would hang the reconcile pass.
 //
 // The stub beside this file is deliberately narrow. It proves exactly two facts,
 // both documented Obsidian behaviour: `Modal.close()` runs `onClose`, and
@@ -24,8 +23,8 @@ import type { DeferredAttachment } from '../sync/Reconciler.ts';
 
 /**
  * `module.register()`, reached through a cast: the pinned `@types/node` predates
- * it, and `package.json` is out of scope here. It needs no command-line flag,
- * which is what lets the client suite stay plain `node --test`.
+ * it. It needs no command-line flag, which is what lets the client suite stay
+ * plain `node --test`.
  */
 const register = (nodeModule as unknown as {
   register: (specifier: string, parentURL: string) => void;
@@ -178,10 +177,9 @@ function confirmation(over: Partial<BootstrapConfirmation> = {}): BootstrapConfi
 
 // ---------------------------------------------------- the settlement, per dialog
 
-// ⚠ The whole reason `DecisionModal` exists rather than five ad-hoc promises: the
-// settlement is written ONCE, in `onClose`, where Escape, the close button and a
-// workspace teardown all land. `Deletions` awaits one of these, so a promise that
-// never settled would not lose a dialog — it would hang the reconcile pass.
+// The reason `DecisionModal` exists rather than five ad-hoc promises: the
+// settlement is written once, in `onClose`, where Escape, the close button and a
+// workspace teardown all land.
 test('every dialog dismissed without an answer settles on its safe answer', async () => {
   const m = await install();
   const app = {} as never;
@@ -237,8 +235,8 @@ test('the safe answer of every destructive dialog is the one that changes nothin
   assert.equal(await unshare.answer, 'undo', 'a drag out of the share is put back');
 });
 
-// R6's escape hatch: nothing is pre-selected, so "Share these" with no toggle
-// touched shares nothing — the burden is on the new decision, not the old one.
+// Nothing is pre-selected, so "Share these" with no toggle touched shares
+// nothing: the burden is on the new decision, not the old one.
 test('the kept-files dialog shares nothing until something is ticked', async () => {
   const m = await install();
   const { answer, modal } = shown(() => m.chooseKeptFiles({} as never, KEPT));
@@ -258,16 +256,14 @@ test('a ticked kept file is the one that comes back, and only that one', async (
   assert.deepEqual(await answer, KEPT);
 });
 
-// ---------------------------------------------------------------- §7.5 wording
+// ------------------------------------------------------- first-sync wording
 
-// ⚠ The promise this dialog was making that the device could not keep. §7.2's
-// three refusals are one COUNT here on purpose — `Bootstrap.classify` buckets them
-// together and "it will not arrive yet" is one fact to the reader — but the REMEDY
-// is not one thing. The download command tests the memory cap before it consults
-// an approval, so for an oversized file it does nothing however many times it is
-// pressed, and it used to answer "every attachment in this workspace is already
-// downloaded" about a file that is not on the disk. Two shipped surfaces, and the
-// user following the wrong one.
+// The held-back downloads are one count here on purpose (`Bootstrap.classify`
+// buckets the three refusals together, and "it will not arrive yet" is one fact
+// to the reader), but the remedy is not one thing. The download command tests the
+// memory cap before it consults an approval, so for an oversized file it does
+// nothing however many times it is pressed; the dialog must not send the user to
+// it for every refusal.
 test('the first-sync modal does not promise the download command can fetch every refusal',
   async () => {
     const m = await install();
@@ -304,14 +300,12 @@ test('a first sync with nothing held back says nothing about held-back attachmen
   });
 
 /**
- * ⚠ The upload half of the same promise, and it was worse than the download half.
+ * The upload side of the same wording.
  *
- * Every local attachment under the share was counted as one that "can be uploaded
- * to this workspace", including files past this device's memory cap. The user
- * agreed to that sentence, and the publish queue then RETRACTED each of them:
- * node tombstoned, binding dropped, path recorded as oversized, and one notice per
- * file saying the file is not being shared — which is what the modal had just
- * promised the opposite of.
+ * A local attachment past this device's memory cap is retracted by the publish
+ * queue (node tombstoned, binding dropped, path recorded as oversized, one notice
+ * per file saying it is not being shared), so the dialog must not count it among
+ * the attachments that "can be uploaded to this workspace".
  */
 test('the first-sync modal does not offer to upload what this device cannot hold',
   async () => {

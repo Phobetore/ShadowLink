@@ -1,19 +1,19 @@
 // server/test/mux.test.js
-// The `_mux` endpoint (P3 spec §4, slice 1).
+// The `_mux` endpoint.
 //
-// Four groups, in the order the risk actually runs:
+// Groups, in the order the risk actually runs:
 //   A. framing and the route          — what a well-behaved client gets
-//   B. the security core              — per-FRAME validation and the workspace
+//   B. the security core              — per-frame validation and the workspace
 //   C. resource bounds                — the cap, backpressure, fan-out, containment
-//   D. the prototype's four phases    — seed / cold storm / warm reconnect / live delta
+//   D. the four phases                — seed / cold storm / warm reconnect / live delta
 //   E. the mixed fleet                — a mux client and a legacy client on one room
+//   F. the leave                      — closing one room and keeping the socket
 //
 // Group B is the reason this file is long. A mux socket is a capability
-// amplifier: one authentication unlocks many rooms, so the check that used to
-// run once per connection has to run once per frame, and it has to be the SAME
-// check. "The same check" is not asserted by reading the two call sites; it is
-// asserted by running a table of hostile names through both of them and
-// requiring the two verdicts to agree, name by name.
+// amplifier: one authentication unlocks many rooms, so the check the per-room
+// route runs once per connection has to run here once per frame, and it has to
+// be the same check. That is asserted by running a table of hostile names
+// through both routes and requiring the two verdicts to agree, name by name.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,10 +38,9 @@ import {
 } from './harness/mux.mjs';
 
 /**
- * How many rooms the four phases use. The measured prototype ran 2,000; the
- * suite runs a smaller number so `npm test` stays a unit suite, and the same
- * file reproduces the full 2,000-room measurement with
- * `SL_MUX_ROOMS=2000 node --test server/test/mux.test.js`.
+ * How many rooms the four phases use: few enough that `npm test` stays a unit
+ * suite. `SL_MUX_ROOMS=2000 node --test server/test/mux.test.js` runs the full
+ * 2,000-room measurement.
  */
 const ROOMS = Number(process.env.SL_MUX_ROOMS ?? 250);
 const NODE_ID = 'AbCdEfGhIjKlMnOpQrStUv';          // 22 chars, a real nodeId shape
@@ -140,14 +139,14 @@ test('the frame codec round-trips a room at the charset and length limits', () =
 /**
  * The names a hostile client would try. Each one either escapes the snapshot
  * directory, escapes the workspace, or is simply not a name — and each one must
- * be refused by BOTH the upgrade route and the mux, identically.
+ * be refused by both the upgrade route and the mux, identically.
  */
 const HOSTILE_ROOMS = [
   '',                                  // no name at all
   '..',                                // the parent directory
   '../../etc/passwd',                  // traversal
   '..%2f..%2fetc',                     // traversal, pre-encoded
-  'w2/n_secret',                       // a room in ANOTHER workspace, smuggled
+  'w2/n_secret',                       // a room in another workspace, smuggled
   '/absolute',
   'C:\\Windows\\system32',
   'a.b',                               // a dot is a filename extension
@@ -156,7 +155,7 @@ const HOSTILE_ROOMS = [
   'a\nb',
   'ünïcode',
   '\ud83d\ude00',                      // an emoji (a surrogate pair)
-  '\ud800',                            // a LONE surrogate
+  '\ud800',                            // a lone surrogate
   'a'.repeat(301),                     // one past DOC_RE's length
   '.',
   '_mux/../_tree',
@@ -187,16 +186,16 @@ test('per-frame validation refuses every hostile room name, and opens every legi
 test('the per-frame check IS the upgrade check — same verdict, name by name', () => {
   const validKey = (k) => k === 'sk_good';
 
-  // ⚠ Found by running this, not by reading it: the WHATWG URL parser DELETES
-  // tab, CR and LF from its input before `authorizeUpgrade` sees a path at all.
-  // So a URL cannot express every name a frame can, and the two routes cannot be
-  // compared on the raw string alone — the upgrade route is comparing the
-  // predicate against a name the transport already rewrote.
+  // The WHATWG URL parser deletes tab, CR and LF from its input before
+  // `authorizeUpgrade` sees a path at all. So a URL cannot express every name a
+  // frame can, and the two routes cannot be compared on the raw string alone:
+  // the upgrade route applies the predicate to a name the transport already
+  // rewrote.
   const stripped = authorizeUpgrade('/a\nb?t=sk_good&w=w1', validKey);
   assert.equal(stripped.ok, true);
   assert.equal(stripped.docId, 'ab', 'the URL parser stopped stripping control characters');
 
-  // The property that actually matters, stated over both routes: NEITHER can
+  // The property that actually matters, stated over both routes: neither can
   // produce a docName the shared predicate would refuse, and the mux — which
   // has no normalizing transport in front of it — applies that predicate
   // exactly, so it is never the looser of the two.
@@ -242,8 +241,8 @@ test('a frame cannot name a workspace: the docName is always the upgrade\'s', ()
 
   // The direct attempt: a slash-bearing room. Refused by charset.
   ws.deliver('attacker/n_secret', syncPayload(SYNC.SYNC_STEP1, EMPTY_SV));
-  // The indirect attempt: a room name that IS another workspace's room name.
-  // It is accepted — as a room in THIS workspace, which is the whole point.
+  // The indirect attempt: a room name that is another workspace's room name.
+  // It is accepted, as a room in this workspace, which is the whole point.
   ws.deliver('n_secret', syncPayload(SYNC.SYNC_STEP1, EMPTY_SV));
 
   assert.deepEqual(hub.docNames, ['victim/n_secret']);
@@ -474,7 +473,7 @@ test('a socket that never reads is terminated once it has stayed over the ceilin
   assert.equal(mux.stats.overflowReason, 'sustained', 'the wrong rule fired');
   assert.equal(ws.terminated, true, 'the socket was closed gracefully, which buffers more');
 
-  // ⚠ The close must NOT be synchronous: it happens inside a DocHub broadcast
+  // The close must not be synchronous: it happens inside a DocHub broadcast
   // loop, and a synchronous fan-out would mutate `state.conns` mid-iteration.
   assert.equal(mux.roomCount, 1, 'the fan-out ran synchronously inside the broadcast');
   await sleep(0);
@@ -486,19 +485,14 @@ test('a socket that never reads is terminated once it has stayed over the ceilin
 });
 
 test('the HARD bound is tested before the write, so the buffer never crosses it', () => {
-  // ⚠ The blocker this exists for, and its correction. With only the sustained
-  // ceiling, one authenticated socket that subscribes and never reads grew its
-  // buffer at 161.7 MB/s and held 1.63 GB after ten seconds with `overflowed`
-  // still false. The bound fixed that — but it read `bufferedAmount` AFTER
-  // `ws.send`, so the socket was terminated on the first observation ABOVE the
-  // bound rather than before crossing it. The real bound was "the bound plus one
-  // message", one message is one room's entire state, and nothing in this
-  // codebase caps a room's state. Measured on a real socket parked at 70% of an
-  // 8 MiB bound and then asked for one client-grown room: peak 28.50 MiB, 3.56x.
+  // The bound is checked before `ws.send`, against the frame's size. Checked
+  // after, it would terminate on the first observation above the bound, so the
+  // real bound would be "the bound plus one message", and one message is one
+  // room's entire state, which nothing in this codebase caps.
   //
   // `holdsWrites` rather than `bufferedPerSend` is the point of the fixture: the
   // buffer must grow by exactly what was written, or the rule under test — a
-  // check against the FRAME's size — cannot be measured at all.
+  // check against the frame's size — cannot be measured at all.
   const BOUND = 8192;
   const ws = new FakeSocket({ holdsWrites: true });
   const hub = new FlakyHub();
@@ -509,7 +503,7 @@ test('the HARD bound is tested before the write, so the buffer never crosses it'
     hardBufferedBytes: BOUND,
     maxBufferedBytes: 4096,
     backpressureGraceMs: 10_000,
-    now: () => clock,                             // deliberately NEVER advanced
+    now: () => clock,                             // deliberately never advanced
   });
 
   ws.deliver('r1', syncPayload(SYNC.SYNC_STEP1, EMPTY_SV));
@@ -521,8 +515,8 @@ test('the HARD bound is tested before the write, so the buffer never crosses it'
   assert.equal(mux.stats.overflowReason, 'hard', 'the sustained rule fired, not the bound');
   assert.equal(ws.terminated, true);
 
-  // ⚠ THE promise, and the one the previous version could not make: the buffer
-  // is never OBSERVED above the bound, rather than terminated once it is.
+  // The promise: the buffer is never observed above the bound, rather than
+  // terminated once it is.
   assert.equal(
     mux.stats.peakBufferedBytes <= BOUND, true,
     `peak ${mux.stats.peakBufferedBytes} B crossed a bound of ${BOUND} B`,
@@ -545,13 +539,12 @@ test('the HARD bound is tested before the write, so the buffer never crosses it'
 });
 
 test('a room too big for the bound is refused whole, and named, not half-written', () => {
-  // The other half of "128 MiB plus one message": the message the client chooses.
-  // A frame that cannot fit under the bound on an EMPTY buffer is not a slow
-  // peer — it is a room no socket can be given at this bound, on any link, and it
+  // A frame that cannot fit under the bound on an empty buffer is not a slow
+  // peer: it is a room no socket can be given at this bound, on any link, and it
   // will refuse again on every reconnect. Terminating is the honest answer:
   // dropping the frame and keeping the socket would leave a peer that believes it
-  // is synced and is not. What is NOT acceptable is doing it silently, so the
-  // reason is its own word and the room is on the record.
+  // is synced and is not. It must not be silent, so the reason is its own word
+  // and the room is on the record.
   const BOUND = 4096;
   const ws = new FakeSocket({ holdsWrites: true });
   const hub = new FlakyHub();
@@ -588,7 +581,7 @@ test('a room too big for the bound is refused whole, and named, not half-written
 });
 
 test('a socket refused on its very first frame still reports what it was holding', () => {
-  // The buffer is read BEFORE the write because the bound needs it, and the peak
+  // The buffer is read before the write because the bound needs it, and the peak
   // is recorded from that reading as well as from the one after. Without it, a
   // socket terminated before it ever wrote anything reports
   // `peakBufferedBytes = 0` — "this socket cost nothing" in exactly the case
@@ -713,11 +706,9 @@ test('a wave over the bound dies on a healthy link, and the same vault paced doe
 });
 
 test('a peer that dips under the ceiling once per grace window is still bounded', async () => {
-  // Measured on the shipped constants before the bound existed: a peer that
-  // resumes reading for one instant per grace window resets `overCeilingSince`
-  // and is never terminated — 200 cycles of "a million bytes buffered for 999 ms,
-  // then one dip" left the socket open. The sustained tier CANNOT contain that
-  // peer, by construction. The hard bound can, because it has no memory to reset.
+  // A peer that resumes reading for one instant per grace window resets
+  // `overCeilingSince`, so the sustained tier cannot contain it, by
+  // construction. The hard bound can, because it has no memory to reset.
   const ws = new FakeSocket();
   const hub = new FlakyHub();
   let clock = 1_000;
@@ -747,8 +738,8 @@ test('a peer that dips under the ceiling once per grace window is still bounded'
     mux.stats.overflowReason, 'hard',
     'the sustained tier claimed a peer it demonstrably cannot catch',
   );
-  // It really did park far above the courtesy ceiling — and still never above
-  // the bound, which is what the bound now promises rather than merely detects.
+  // It really did park far above the courtesy ceiling, and still never above
+  // the bound: the bound prevents the overshoot rather than detecting it.
   assert.equal(mux.stats.peakBufferedBytes >= 900_000, true, 'the peer never parked high');
   assert.equal(
     mux.stats.peakBufferedBytes <= 1_000_000, true,
@@ -871,13 +862,10 @@ test('close fan-out fires every room, and DocHub flushes every one of them', asy
 });
 
 test('the close fan-out never has more snapshot writes in flight than its budget', async () => {
-  // ⚠ The blocker this exists for. The fan-out issued one write per room with no
-  // limit, so peak concurrency equalled the room count exactly: at the shipped
-  // MUX_MAX_ROOMS_PER_SOCKET of 8,192 that was 8,192 open file descriptors, which
-  // hit EMFILE and left 8,189 of 8,192 snapshots on disk — content loss arriving
-  // as an error nothing read. 40 rooms against a budget of 4 is the same
-  // mechanism at a size `npm test` can afford; the shipped numbers are in the
-  // constant's comment.
+  // Unbounded, the fan-out's peak concurrency equals the room count: at the
+  // shipped MUX_MAX_ROOMS_PER_SOCKET of 8,192 that is 8,192 open file
+  // descriptors, which hits EMFILE and loses snapshots. 40 rooms against a
+  // budget of 4 is the same mechanism at a size `npm test` can afford.
   const gate = createFanoutGate(4);
   const server = await startMuxHub({ persistDebounceMs: 60_000, fanoutGate: gate });
   const writes = instrumentWrites(server.hub);
@@ -921,10 +909,10 @@ test('the close fan-out never has more snapshot writes in flight than its budget
 });
 
 test('the fan-out budget is shared by the whole process, not held per socket', async () => {
-  // Twenty sockets dropping 500 rooms each is how the blocker was measured at its
-  // worst — 1,811 of 10,000 snapshots lost. A budget held PER SOCKET would not
-  // have helped there: twenty bounded fan-outs of 64 is still 1,280 descriptors,
-  // past a stock Linux `ulimit -n`. So the budget is one, and this is that claim.
+  // A budget held per socket would not bound descriptors: twenty sockets
+  // dropping together with bounded fan-outs of 64 is still 1,280 descriptors,
+  // past a stock Linux `ulimit -n`. So the process has one budget, and this is
+  // that claim.
   const gate = createFanoutGate(4);
   const server = await startMuxHub({ persistDebounceMs: 60_000, fanoutGate: gate });
   const writes = instrumentWrites(server.hub);
@@ -971,7 +959,7 @@ test('the fan-out budget is shared by the whole process, not held per socket', a
 
 test('two sockets that name no gate draw on the SAME shipped budget', async () => {
   // The test above proves one gate bounds four sockets; this one proves the gate
-  // a socket gets by DEFAULT is that one gate and not a fresh budget each. Two
+  // a socket gets by default is that one gate and not a fresh budget each. Two
   // sockets of 64 rooms dropped together would peak at 128 concurrent writes if
   // every socket had its own budget of MUX_CLOSE_FANOUT_CONCURRENCY, and at 64 if
   // the process shares one — which is the difference the file-descriptor limit
@@ -1009,10 +997,9 @@ test('two sockets that name no gate draw on the SAME shipped budget', async () =
 });
 
 test('a snapshot the fan-out could not write is counted, not swallowed', async () => {
-  // The other half of the blocker: the writes that DID fail landed in
-  // `DocHub.lastPersistError`, and nothing in `server/` ever read that map, so
-  // the loss was silent. A room whose rename cannot be made to work is the
-  // failure shape EMFILE produced.
+  // `DocHub` records a failed write only in `lastPersistError`, so unless the
+  // fan-out counts it the loss is silent. A room whose rename fails with EMFILE
+  // is the shape descriptor exhaustion produces.
   const server = await startMuxHub({ persistDebounceMs: 60_000 });
   const rooms = ['n_ok1', 'n_doomed', 'n_ok2'];
   const client = new MuxClient(server.muxUrl('wp'));
@@ -1051,17 +1038,11 @@ test('a snapshot the fan-out could not write is counted, not swallowed', async (
 });
 
 test('the ORDINARY debounce storm is bounded too, with nothing closed', async () => {
-  // ⚠ The blocker this exists for, and it is not the fan-out's. `DocHub` has
-  // always armed one debounce timer per resident doc and they fire together,
-  // governed by nothing; what the mux removes is the natural limit that hid it,
-  // because 8,192 resident docs used to cost 8,192 sockets and now cost 8,192
-  // frames on one. Measured on the shipped code before this bound existed, with
-  // NOTHING closed: one authenticated socket, 8,192 rooms, one update each —
-  // 0.6 MB over 24,576 frames — put 8,147 concurrent `_writeSnapshot` in flight,
-  // the exact number the close fan-out was bounded to prevent, with
-  // `stats.snapshotsFailed` reading 0. At 2,000 rooms it was 2,000 exactly.
-  // After: 64 at both sizes, every write issued, none lost, and FASTER at the
-  // cap (4,864 ms against 5,452 ms).
+  // The debounce path, not the fan-out. `DocHub` arms one debounce timer per
+  // resident doc and they fire together, governed by nothing of its own. On the
+  // per-room route 8,192 resident docs cost 8,192 sockets, a natural limit; on
+  // the mux they cost 8,192 frames on one socket, so with nothing closed one
+  // socket can put a write per room in flight unless the write budget bounds it.
   const gate = createFanoutGate(4);
   const server = await startMuxHub({ persistDebounceMs: 100, writeGate: gate });
   const rooms = Array.from({ length: 150 }, (_, i) => roomName(i));
@@ -1069,8 +1050,8 @@ test('the ORDINARY debounce storm is bounded too, with nothing closed', async ()
   let writes = null;
   try {
     await client.connect();
-    // ⚠ Instrumented AFTER the socket attached, i.e. after the budget installed,
-    // which is the case that pins the harness's rule: the counter must sit UNDER
+    // Instrumented after the socket attached, i.e. after the budget installed,
+    // which is the case that pins the harness's rule: the counter must sit under
     // the budget. Wrapped on top of it, it would count writes waiting for a slot
     // as though they were running, and report the room count either way.
     writes = instrumentWrites(server.hub);
@@ -1091,7 +1072,7 @@ test('the ORDINARY debounce storm is bounded too, with nothing closed', async ()
     );
     assert.equal(writes.failed, 0);
 
-    // ⚠ This is the debounce path and not the fan-out: nothing was closed.
+    // This is the debounce path and not the fan-out: nothing was closed.
     assert.equal(mux.roomCount, rooms.length, 'a room closed, so this measured the fan-out');
     assert.equal(mux.stats.peakFanoutInFlight, 0, 'the close fan-out ran, so this proves nothing');
     assert.equal(client.connected, true, 'the socket went, so this measured the fan-out');
@@ -1111,8 +1092,8 @@ test('the ORDINARY debounce storm is bounded too, with nothing closed', async ()
 });
 
 test('the close fan-out draws on the write budget too, and the two gates do not deadlock', async () => {
-  // The fan-out holds one of ITS slots while it waits for the write that close
-  // caused, and that write now waits for a slot of its own. Two gates, so this
+  // The fan-out holds one of its slots while it waits for the write that close
+  // caused, and that write waits for a slot of its own. Two gates, so this
   // composes; one gate serving both would stop dead at the limit, which is why
   // `attachMux` refuses that configuration outright.
   const writeGate = createFanoutGate(3);            // the fan-out keeps the shipped 64
@@ -1137,7 +1118,7 @@ test('the close fan-out draws on the write budget too, and the two gates do not 
       writes.peak <= 3, true,
       `the fan-out's writes reached ${writes.peak} against a write budget of 3`,
     );
-    // ...and the fan-out itself was NOT held to 3, which is what makes these two
+    // ...and the fan-out itself was not held to 3, which is what makes these two
     // separate budgets rather than one measured twice.
     assert.equal(
       mux.stats.peakFanoutInFlight > 3, true,
@@ -1156,9 +1137,9 @@ test('the close fan-out draws on the write budget too, and the two gates do not 
 });
 
 test('two hubs that name no write budget draw on the SAME shipped one', async () => {
-  // File descriptors are a PROCESS resource, so the budget that bounds them is
-  // one object for the process rather than one per hub — the same argument the
-  // close fan-out's budget was made process-wide for.
+  // File descriptors are a process resource, so the budget that bounds them is
+  // one object for the process rather than one per hub, for the same reason the
+  // close fan-out's budget is process-wide.
   const one = await startMuxHub({ persistDebounceMs: 600_000 });
   const two = await startMuxHub({ persistDebounceMs: 600_000 });
   const clientOne = new MuxClient(one.muxUrl('w1'));
@@ -1234,17 +1215,13 @@ test('one room that throws during the close fan-out does not strand the rest', (
 
 // ---------------------------------------------------------- the guards
 //
-// Four guards in `VirtualConn` survived every mutation the shipped suite could
-// make, because the real `DocHub` cannot currently reach them: it wraps its own
+// The real `DocHub` cannot reach four guards in `VirtualConn`: it wraps its own
 // message handler in a try/catch and removes a connection from `state.conns`
-// before calling `conn.close()`. That means the mux's containment rests on the
-// hub's internals — which the byte-pin freezes, and which DocHub.js:178 says will
-// change in P3/P4 ("flush-then-destroy on last leave"). Unreachable-but-untested
-// is the same lie as a guard that inspects nothing, so each is made reachable
-// here and pinned. A fifth, `rooms.clear()` in the fan-out, was deleted instead:
-// every `VirtualConn` removes itself through `_onGone` before its close handlers
-// run, so clearing afterwards only hid a break in that path from the
-// `roomCount === 0` assertions above.
+// before calling `conn.close()`. Left at that, the mux's containment would rest
+// on the hub's internals, untested, so each guard is made reachable here and
+// pinned. The fan-out does not clear `rooms` afterwards: every `VirtualConn`
+// removes itself through `_onGone` before its close handlers run, and a clear
+// would hide a break in that path from the `roomCount === 0` assertions above.
 
 test('a message handler that throws stays in its room, and the next handler still runs', () => {
   const ws = new FakeSocket();
@@ -1300,7 +1277,7 @@ test('a virtual connection fires its close handlers exactly once, as a real sock
 });
 
 test('a room the fan-out already closed is not delivered into, even mid-open', () => {
-  // The reentrancy this guards: backpressure drops the socket from INSIDE the
+  // The reentrancy this guards: backpressure drops the socket from inside the
   // first send of a room that is still being opened, and on a transport whose
   // close is synchronous the fan-out then closes and flushes that room before
   // `onMessage` gets back to its `deliver`. Delivering then writes into a room
@@ -1308,9 +1285,8 @@ test('a room the fan-out already closed is not delivered into, even mid-open', (
   //
   // The socket arrives holding exactly the bound, so the room's very first send —
   // the hub's own SyncStep1, issued from inside `handleConnection` — is refused
-  // and terminates from there. (It used to arrive empty and grow past the bound
-  // on that send; the bound is now tested before the write, so the fixture has to
-  // say "already full" rather than "will overflow".)
+  // and terminates from there. The bound is tested before the write, so the
+  // fixture has to start "already full" rather than "will overflow".
   const ws = new FakeSocket({ noTerminate: true, bufferedAmount: 1024 });
   const hub = new FlakyHub();
   const mux = attachMux(ws, { hub, workspaceId: 'w1', hardBufferedBytes: 1024 });
@@ -1393,7 +1369,7 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
   let peer = null;
 
   try {
-    // ---- phase 1: SEED. One socket, every room's initial update.
+    // ---- phase 1: seed. One socket, every room's initial update.
     seeder = new MuxClient(url, { name: 'seed' });
     await seeder.connect();
     const seedStart = performance.now();
@@ -1418,7 +1394,7 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
     seeder = null;
     await sleep(100);
 
-    // ---- phase 2: COLD STORM. A client holding nothing, one socket, all rooms.
+    // ---- phase 2: cold storm. A client holding nothing, one socket, all rooms.
     cold = new MuxClient(url, { name: 'cold' });
     await cold.connect();
     const coldMux = server.lastMux();
@@ -1435,11 +1411,10 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
     );
     assert.equal(correct, ROOMS, `${ROOMS - correct} rooms decoded to the wrong text`);
 
-    // ⚠ This is where `MUX_MAX_BUFFERED_BYTES` comes from. The cold storm is the
+    // This is where `MUX_MAX_BUFFERED_BYTES` comes from. The cold storm is the
     // heaviest legitimate transfer the design budgets — every room's full state,
     // at once, on one socket — so its peak send buffer is the number the ceiling
-    // has to clear. Measuring it here is what stops that constant from being a
-    // number somebody liked the look of.
+    // has to clear.
     const peak = coldMux.stats.peakBufferedBytes;
     console.log(
       `      [cold]  peak send buffer ${(peak / 1024).toFixed(1)} KB, `
@@ -1449,20 +1424,20 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
       + `${MUX_MAX_BUFFERED_BYTES / 1024 / 1024} MiB ceiling, drained in ${coldMs.toFixed(0)} ms`,
     );
     assert.equal(coldMux.stats.overflowed, false, 'a legitimate cold storm tripped backpressure');
-    // ⚠ Loopback drains as fast as the server writes, so this peak is the FLOOR of
+    // Loopback drains as fast as the server writes, so this peak is the floor of
     // what a cold storm costs, not its worst case. The worst case is the same
     // storm over a link that drains nothing while it runs — a phone on a dying
     // connection — and there the peak is the whole vault's state: measured at the
-    // design maximum (2,000 notes at the spec's own 6.04 KB of history each) it is
-    // 11.7 MiB, with all 2,000 texts still byte-correct once the link recovers.
-    // That measurement, not this one, is what MUX_HARD_BUFFERED_BYTES clears 10.9x.
+    // design maximum (2,000 notes at 6.04 KB of history each) it is 11.7 MiB,
+    // with all 2,000 texts still byte-correct once the link recovers. That
+    // measurement, not this one, is what MUX_HARD_BUFFERED_BYTES clears 10.9x.
     assert.equal(
       peak < MUX_HARD_BUFFERED_BYTES, true,
       `a legitimate cold storm peaked at ${(peak / 1024 / 1024).toFixed(1)} MiB, over the bound`,
     );
 
     // The ledger is doc-free by construction, and it agrees with the doc-based
-    // answer on every one of the three less-travelled APIs it now leans on.
+    // answer on every one of the three less-travelled APIs it leans on.
     for (const room of [rooms[0], rooms[Math.floor(ROOMS / 2)], rooms[ROOMS - 1]]) {
       const blob = cold.ledger.get(room);
       const doc = new Y.Doc();
@@ -1482,7 +1457,7 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
       doc.destroy();
     }
 
-    // ---- phase 3: WARM RECONNECT. Same client, already holding the bytes.
+    // ---- phase 3: warm reconnect. Same client, already holding the bytes.
     cold.close();
     await sleep(200);
     cold.resetCounters();
@@ -1507,7 +1482,7 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
       assert.equal(cold.textOf(room), noteText(i), `${room} changed across the reconnect`);
     }
 
-    // ---- phase 4: LIVE DELTA into an idle room nobody ever hydrated.
+    // ---- phase 4: live delta into an idle room nobody ever hydrated.
     const target = rooms[Math.floor(ROOMS / 2)];
     peer = new MuxClient(url, { name: 'peer' });
     await peer.connect();
@@ -1540,8 +1515,6 @@ test(`the four phases: seed, cold storm, warm reconnect and a live delta over ${
 // ============================================================ E. mixed fleet
 
 test('a mux client and a legacy per-room client converge on ONE room', async () => {
-  // Spec §"Assumptions" item 10: this claim was inferred, not measured end to
-  // end, and slice 1 was told to add exactly this test.
   const server = await startMuxHub();
   const room = `n_${NODE_ID}`;
   const mux = new MuxClient(server.muxUrl('mixed'));
@@ -1585,7 +1558,7 @@ test('a mux client and a legacy per-room client converge on ONE room', async () 
 test('the legacy per-room route is untouched: `_mux` is only special at the upgrade', async () => {
   const server = await startMuxHub();
   try {
-    // A client that has not been upgraded is served exactly as before...
+    // A client that does not use the mux is served by the per-room route...
     const legacy = new RoomClient(server.roomUrl('_tree', 'w1'));
     await legacy.connect();
     assert.equal(await legacy.waitFor(() => legacy.synced, 3000), true);
@@ -1594,7 +1567,7 @@ test('the legacy per-room route is untouched: `_mux` is only special at the upgr
     assert.equal(server.muxes.length, 0, 'a per-room socket was handed to the mux');
     legacy.destroy();
 
-    // ...and `_mux` on the PER-ROOM route is a room name, not a protocol switch,
+    // ...and `_mux` on the per-room route is a room name, not a protocol switch,
     // only because the route branches on it. It is the docId that selects.
     assert.equal(isValidDocId(MUX_DOC_ID), true, '`_mux` stopped matching DOC_RE');
     assert.equal(
@@ -1610,10 +1583,8 @@ test('the legacy per-room route is untouched: `_mux` is only special at the upgr
 // ============================================================ F. the leave
 
 test('a leave closes exactly one room and leaves the socket and its other rooms alone', () => {
-  // The verb the protocol did not have. Before it, `MuxLink.unsubscribe()`
-  // deleted a client-side map entry and put NOTHING on the wire, so a client that
-  // closed a note stayed registered in that room for the life of its vault
-  // socket. What has to be true of the fix is that it closes one room and is
+  // A leave is how a client that closes a note stops being registered in that
+  // room while its vault socket stays open. It must close one room and be
   // otherwise invisible: the socket survives, and so does every other room on it.
   const ws = new FakeSocket();
   const hub = new FlakyHub();
@@ -1652,12 +1623,12 @@ test('a leave closes exactly one room and leaves the socket and its other rooms 
 });
 
 test('a leave may CLOSE a room and may not open one — it is not a capability', () => {
-  // ⚠ THE SECURITY SHAPE OF THE NEW VERB, and the reason it is handled before the
+  // The security shape of the leave, and the reason it is handled before the
   // lazy open rather than after it. If a leave fell through to the open branch it
   // would be a way to make `DocHub` build a document for any name that passes
   // `isValidDocId` — a new capability for an authenticated socket, which is the
-  // one thing this route may not grow. As written the only thing a leave can
-  // touch is a room this same socket already opened.
+  // one thing this route may not grow. The only thing a leave can touch is a
+  // room this same socket already opened.
   const ws = new FakeSocket();
   const hub = new FlakyHub();
   const mux = attachMux(ws, { hub, workspaceId: 'w1', maxRooms: 1 });
@@ -1679,8 +1650,8 @@ test('a leave may CLOSE a room and may not open one — it is not a capability',
 
 test('a leave faces the SAME room-name check every other frame faces', () => {
   // The per-frame validation is the whole security core of this route (group B),
-  // and a new verb that skipped it would be a hole in exactly the place the mux
-  // moved the check to. A hostile name is refused as a NAME, before anything asks
+  // and a verb that skipped it would be a hole in exactly the place the mux
+  // moved the check to. A hostile name is refused as a name, before anything asks
   // what the payload means.
   const ws = new FakeSocket();
   const hub = new FlakyHub();
@@ -1713,7 +1684,7 @@ test('a leave frees a room-cap slot, and a room left may be joined again', () =>
   assert.equal(mux.roomCount, 1);
   assert.deepEqual(mux.roomNames(), ['_tree'], 'the freed slot was not usable');
 
-  // Re-joining a room that was left builds a SECOND virtual connection, which is
+  // Re-joining a room that was left builds a second virtual connection, which is
   // what a reopened note is: `roomsOpened` counts openings, not rooms.
   ws.deliver('_tree', new Uint8Array(0));
   ws.deliver(`n_${NODE_ID}`, syncPayload(SYNC.SYNC_STEP1, EMPTY_SV));
@@ -1738,11 +1709,11 @@ test('a leave after the socket has gone may not resurrect a room', () => {
 });
 
 test("a leave runs DocHub's ordinary departure path: the awareness goes and the snapshot lands", async () => {
-  // ⚠ THE POINT OF THE VERB, against the REAL `DocHub`. `_closeConn` removes the
+  // The point of the leave, against the real `DocHub`. `_closeConn` removes the
   // awareness states this connection registered and broadcasts the removal to the
   // room's remaining peers, then flushes when the last of them has gone. That is
-  // what a per-room socket's close has always done; the leave is how a mux client
-  // reaches it without its vault socket having to die.
+  // what a per-room socket's close does; the leave is how a mux client reaches it
+  // without its vault socket having to die.
   const server = await startMuxHub({ persistDebounceMs: 5_000 });
   const room = `n_${NODE_ID}`;
   const docName = `leaving/${room}`;
@@ -1808,10 +1779,10 @@ test("a leave runs DocHub's ordinary departure path: the awareness goes and the 
 });
 
 test('an empty payload was inert before it was a verb, so nothing was speaking it', () => {
-  // The argument that this is additive rather than a grammar change, asserted
-  // rather than reasoned: every y-websocket message begins with a varuint message
-  // type, so the shortest one a client can legitimately write is one byte. A
-  // zero-length payload is therefore a sequence no correct client has ever sent.
+  // The leave is additive rather than a grammar change: every y-websocket
+  // message begins with a varuint message type, so the shortest one a client can
+  // legitimately write is one byte, and a zero-length payload is a sequence no
+  // correct client sends.
   for (const payload of [
     syncPayload(SYNC.SYNC_STEP1, EMPTY_SV),
     syncPayload(SYNC.SYNC_STEP2, EMPTY_SV),
@@ -1820,8 +1791,8 @@ test('an empty payload was inert before it was a verb, so nothing was speaking i
   ]) {
     assert.equal(payload.byteLength > 0, true, 'a real payload can be empty');
   }
-  // And the frame the verb rides on is the frame that always existed: the codec
-  // is unchanged, so a leave IS an ordinary frame with an empty payload.
+  // And the codec is the same for both, so a leave is an ordinary frame with an
+  // empty payload.
   const frame = encodeMuxLeave('_tree');
   const decoded = decodeMuxFrame(frame);
   assert.equal(decoded.room, '_tree');

@@ -1,28 +1,23 @@
 // server/test/harness/legacy-server.mjs
 //
-// ⚠ A SERVER FROM BEFORE P3, run as a real process so the client's fallback is
-// exercised against a server that GENUINELY LACKS the endpoint rather than
-// against a flag (spec §9 slice 2's definition of done).
+// A server without the `_mux` route, run as a real process so the client's
+// fallback is exercised against a server that genuinely lacks the endpoint
+// rather than against a flag.
 //
-// This is `server/index.js` at commit fd06a1b — the last commit before any of
-// the mux work — verbatim, with only the import paths moved. It is checked in
-// rather than read out of git history so it runs in a shallow CI clone, and it
-// imports today's `DocHub.js`, `auth.js`, `config.js` and `blobStore.js`
-// because the P3 server delta is exactly one thing: the `/_mux` branch in the
-// upgrade handler below. `DocHub.js` is byte-pinned, so it IS the old one; the
-// only other change since fd06a1b was naming two id predicates in
-// `upgradeAuth.js`, which alters no behaviour.
+// Its code is `server/index.js` at commit fd06a1b, verbatim, with only the
+// import paths moved. It is checked in rather than read out of git history so
+// it runs in a shallow CI clone. It imports today's server modules; `DocHub.js`
+// is byte-pinned, so the relay itself is the old one.
 //
-// WHAT IT DOES WITH A MUX CLIENT, measured before the detector was written:
-// it ACCEPTS `ws://…/_mux?t=…&w=…` — `_mux` matches its own `DOC_RE`, so the
-// upgrade is authorised and DocHub serves the socket as an ordinary room
-// literally named `_mux` — then writes a raw y-websocket SyncStep1 of
-// [0x00, 0x00, 0x01, 0x00] and ignores every mux frame it is sent, forever,
-// with the socket still open. That is why detection cannot be "the dial
-// failed", and why it is that first message instead.
+// What it does with a mux client: it accepts `ws://…/_mux?t=…&w=…` (`_mux`
+// matches its `DOC_RE`, so DocHub serves the socket as an ordinary room
+// literally named `_mux`), writes a raw y-websocket SyncStep1 of
+// [0x00, 0x00, 0x01, 0x00], then ignores every mux frame it is sent, with the
+// socket still open. That is why detection keys on that first message and not
+// on the dial failing.
 //
-// ⚠ Regenerating it: `git show fd06a1b:server/index.js`, then re-point the six
-// relative imports at `../../`. Nothing else may be edited — a doctored copy
+// Regenerating it: `git show fd06a1b:server/index.js`, then re-point the six
+// relative imports at `../../`. Edit nothing else in the code: a doctored copy
 // would prove nothing.
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
@@ -49,8 +44,8 @@ console.log('========================================\n');
 
 const docHub = new DocHub(config.persistenceDir);
 
-// The content-addressed attachment store (spec §6). It shares this process and
-// this port with the relay, and nothing else: `DocHub` gains no new callers.
+// The content-addressed attachment store. It shares this process and this port
+// with the relay, and nothing else: it never calls into `DocHub`.
 const blobStore = new BlobStore(config.persistenceDir, {
   maxFileBytes: config.maxFileSizeMb * 1024 * 1024,
   maxTotalBytes: config.maxTotalStorageGb * 1024 * 1024 * 1024,
@@ -89,10 +84,10 @@ httpServer.on('upgrade', (req, socket, head) => {
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
 
-// Snapshots are written on a trailing debounce (DocHub, spec §1.5), so an
-// orderly shutdown must write the tail of the window before the process goes.
-// Synchronous — and still temp-file-then-rename, so an interrupted shutdown
-// cannot leave a truncated snapshot behind either.
+// DocHub writes snapshots on a trailing debounce, so an orderly shutdown must
+// write the tail of the window before the process goes. Synchronous, and still
+// temp-file-then-rename, so an interrupted shutdown cannot leave a truncated
+// snapshot behind.
 let shuttingDown = false;
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

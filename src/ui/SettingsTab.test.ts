@@ -2,20 +2,18 @@
 // The four strings everyone in a share must type identically, and what this
 // screen does when one of them is typed wrong.
 //
-// `SettingsTab.ts` had no test file at all, and that is a blind spot rather than
-// a coverage gap: every field here is written to `data.json` on the keystroke,
-// three of the four are handed verbatim to a server that validates them and
-// refuses, and one of them becomes a FILENAME under `.obsidian/plugins/`.
-// Between the keyboard and all of that there is a `.trim()` and two slash
-// strippers. Several tests below exist to say exactly that — "nothing checks
-// this" is a fact worth pinning, because the day somebody adds a check, one of
-// these should fail and make them say so.
+// Every field here is written to `data.json` on the keystroke, three of the four
+// are handed verbatim to a server that validates them and refuses, and one of
+// them becomes a filename under `.obsidian/plugins/`. Between the keyboard and
+// all of that there is a `.trim()` and two slash strippers. Several tests below
+// pin "nothing checks this", so that the day somebody adds a check, one of them
+// fails and makes them say so.
 //
-// The stub beside this file is the one `modals.test.ts` already uses, widened by
-// one component. It proves three documented facts and no more: `Setting`'s
-// builders chain, `TextComponent.setValue` does NOT fire `onChange` (only a real
-// edit does), and a disabled input fires nothing at all. Everything else asserted
-// here is `SettingsTab.ts`'s own code.
+// The stub beside this file is the one `modals.test.ts` uses. It proves three
+// documented facts and no more: `Setting`'s builders chain,
+// `TextComponent.setValue` does not fire `onChange` (only a real edit does), and
+// a disabled input fires nothing at all. Everything else asserted here is
+// `SettingsTab.ts`'s own code.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -89,7 +87,7 @@ interface Tab {
 }
 
 /**
- * Everything this screen SAYS: headings, paragraphs, field names, descriptions
+ * Everything this screen says: headings, paragraphs, field names, descriptions
  * and placeholders.
  *
  * Deliberately not the boxes' values. A field's own value is the thing the user
@@ -158,15 +156,14 @@ function fakePlugin(
     shareSettingSaved(): void { this.shareSaves += 1; },
     saveSettings(): Promise<void> {
       // `main.ts` hands the whole object to `saveData`. A deep copy is what lets
-      // a test say what reached the disk on THAT keystroke rather than what the
+      // a test say what reached the disk on that keystroke rather than what the
       // live object happens to hold by the end.
       saves.push(JSON.parse(JSON.stringify(settings)) as ShadowLinkSettings);
       return Promise.resolve();
     },
     // Mirrors `ShadowLinkPlugin.configured`: four non-empty strings, nothing
-    // else. The tab only reads it, so where it is computed is not this file's to
-    // police — but it has to be genuinely derived, or the staleness test below
-    // would be asserting against its own fixture.
+    // else. Derived rather than stored, or the staleness test below would be
+    // asserting against its own fixture.
     get configured(): boolean {
       const s = settings.share;
       return s.serverUrl !== '' && s.serverKey !== ''
@@ -276,19 +273,15 @@ const PERSISTED: ReadonlyArray<{
   { field: 'Shared folder', typed: 'Shared', read: (s) => s.share.sharedFolder },
 ];
 
-// ⚠ WHY THIS IS SIX TESTS AND NOT AN ASSERTION ON THE LIVE OBJECT.
-//
-// The tab writes THROUGH `plugin.settings`, which is the same object a running
-// session captured, so an edit takes effect immediately whether or not it is ever
-// saved. Drop the `saveSettings()` from one handler and nothing on screen and
-// nothing in the session changes: the field accepts the value, the status line
-// agrees, syncing follows it. The value is simply not in `data.json`, so the next
-// launch loads the previous one — and for the Workspace ID that means silently
-// reconnecting to the workspace the user just moved away from.
-//
-// So each of these asserts the SAVED copy, not the live one. `saveSettings` in
-// the fake deep-copies, which is what makes "reached the disk on this keystroke"
-// distinguishable from "is in the object by now".
+// Each of these asserts the saved copy, not the live object. The tab writes
+// through `plugin.settings`, the same object a running session captured, so an
+// edit takes effect immediately whether or not it is ever saved. Drop the
+// `saveSettings()` from one handler and nothing on screen or in the session
+// changes; the value is simply not in `data.json`, so the next launch loads the
+// previous one, and for the Workspace ID that means silently reconnecting to the
+// workspace the user just moved away from. The fake's `saveSettings`
+// deep-copies, which is what separates "reached the disk on this keystroke" from
+// "is in the object by now".
 for (const { field: name, typed, read } of PERSISTED) {
   test(`"${name}" reaches data.json and not only the live settings object`, async () => {
     const plugin = fakePlugin();
@@ -321,7 +314,7 @@ test('the URL and the folder are rewritten on the way to disk, sometimes to noth
   await folder.type('///Notes/Shared///');
   assert.equal(plugin.settings.share.sharedFolder, 'Notes/Shared', 'inner slashes are kept');
 
-  // ⚠ A lone slash in either field is stripped down to the empty string, and an
+  // A lone slash in either field is stripped down to the empty string, and an
   // empty string is exactly what `configured` tests for. Typing "/" into the
   // shared folder does not select the vault root; it silently unconfigures the
   // plugin, and the screen says nothing.
@@ -352,7 +345,7 @@ test('nothing checks the Server URL: scheme, host and path are stored as typed',
 // ---------------------------------------------------------- the one real rule
 //
 // The Workspace ID is the only field on this screen with a rule
-// (`WORKSPACE_ID_RE`), and the only one that becomes a FILENAME:
+// (`WORKSPACE_ID_RE`), and the only one that becomes a filename:
 // `state-<id>-<device>.json` and `tree-<id>.bin` under `.obsidian/plugins/`.
 // `server/upgradeAuth.js` states the same charset independently and answers 400
 // — but that 400 arrives on no screen, long after the filename has been built,
@@ -414,18 +407,16 @@ test('a Workspace ID that would escape the plugin folder never becomes a running
     await box(tab, 'Shared folder').type('Shared');
     await box(tab, 'Workspace ID').type('../../../elsewhere');
 
-    // What used to happen instead: the share read as complete, `main.ts` built a
-    // runtime and opened sockets the server answers 400 to — which surfaces on no
-    // screen, leaving the status bar on "starting…" — and before any of that,
-    // `deviceStateKey` had already produced `state-../../../elsewhere-<device>.json`,
-    // which `ObsidianStatePort` joins onto the plugin's own directory with
-    // `normalizePath`, and `normalizePath` tidies slashes without resolving `..`.
+    // Saved, it would make the share read as complete, and a runtime would open
+    // sockets the server answers 400 to, which surfaces on no screen. The filename
+    // sites refuse it as well: `ObsidianStatePort` joins keys onto the plugin's own
+    // directory with `normalizePath`, which tidies slashes without resolving `..`.
     assert.equal(plugin.settings.share.workspaceId, '', 'nothing was persisted');
     assert.equal(plugin.configured, false, 'so no session starts on an ID that cannot work');
     assert.match(field(tab, 'Workspace ID').desc, /^Not saved\./);
   });
 
-// The other way an unusable id gets here, and the reason the filename sites still
+// The other way an unusable id gets here, and the reason the filename sites also
 // refuse one of their own: `data.json` is a plain file users open, and it is also
 // written by whatever version of this plugin ran last.
 test('an ID already in data.json that breaks the rule is called out as the tab opens',
@@ -452,7 +443,7 @@ test('the server key is masked on screen and plaintext in what is saved', async 
   await key.type('  sk_live_swordfish  ');
   assert.equal(plugin.settings.share.serverKey, 'sk_live_swordfish', 'stored trimmed');
 
-  // ⚠ Masking is a display choice, not protection. `saveSettings` hands this
+  // Masking is a display choice, not protection. `saveSettings` hands this
   // straight to `saveData`, so `data.json` holds the key in the clear inside
   // `.obsidian/` — the directory other sync tools replicate. True of every
   // Obsidian plugin secret; worth knowing when reading the field's asterisks.
@@ -460,9 +451,9 @@ test('the server key is masked on screen and plaintext in what is saved', async 
   assert.equal(last.share.serverKey, 'sk_live_swordfish');
 });
 
-// The regression this guards: a later "Currently: sk_…", a status line that
-// echoes the whole share config, or a second field pre-filled from the key. All
-// three would defeat the password box without touching it.
+// What this guards against: a "Currently: sk_…", a status line that echoes the
+// whole share config, or a second field pre-filled from the key. All three would
+// defeat the password box without touching it.
 test('the server key appears in no label, description or other field', async () => {
   const plugin = fakePlugin(
     { ...GOOD, serverKey: 'sk_live_swordfish' },
@@ -492,9 +483,9 @@ test('the Device ID is shown, not editable, and its placeholder is never persist
     assert.equal(id.disabled, true);
     assert.equal(id.handler, null, 'no onChange at all, so nothing can be written back');
 
-    // ⚠ The displayed string is a stand-in, not a value. If it ever reached
+    // The displayed string is a stand-in, not a value. If it ever reached
     // `settings.deviceId` the device-state file would be named after it and every
-    // vault on earth would agree on the same device identity.
+    // vault would agree on the same device identity.
     await id.type('deadbeefdeadbeef');
     assert.equal(plugin.settings.deviceId, '', 'the field cannot mint or change an id');
     assert.equal(plugin.saves.length, 0, 'and it saves nothing');
@@ -502,10 +493,9 @@ test('the Device ID is shown, not editable, and its placeholder is never persist
 
 // ---------------------------------------------------------------- status line
 
-// ⚠ The one line on this screen that reports state used to be computed once,
-// inside `display()`, which runs only when the tab is opened — so it was read at
-// exactly the moment it could not be right yet, and stayed wrong for the whole
-// visit in which the user did the thing that changed it.
+// The one line on this screen that reports state cannot be computed in
+// `display()` alone: that runs only when the tab is opened, so the line would
+// stay wrong for the whole visit in which the user did the thing that changed it.
 test('the Sync status line follows the fields as they are typed', async () => {
   const plugin = fakePlugin();
   const tab = await open(plugin);
@@ -541,9 +531,9 @@ test('the Sync status line goes back when a field is emptied', async () => {
   assert.match(field(tab, 'Sync status').desc, /Not configured yet/);
 });
 
-// The obvious fix is the wrong one: `display()` calls `containerEl.empty()`, so
-// re-rendering per keystroke destroys the box being typed into and takes the
-// caret with it. This test is what stops somebody simplifying it into that.
+// Re-rendering is the tempting refresh and the wrong one: `display()` calls
+// `containerEl.empty()`, so re-rendering per keystroke destroys the box being
+// typed into and takes the caret with it.
 test('the status line is refreshed in place, never by re-rendering the screen', async () => {
   const plugin = fakePlugin();
   const tab = await open(plugin);
@@ -579,7 +569,7 @@ test('the cursor colour is not checked for being a colour', async () => {
 
   await box(tab, 'Cursor color').type('rebeccapurple');
 
-  // ⚠ `WorkspaceSession` publishes the selection tint as `${cursorColor}33`, an
+  // `WorkspaceSession` publishes the selection tint as `${cursorColor}33`, an
   // eight-digit hex. Anything that is not a six-digit hex reaches every peer as
   // `rebeccapurple33`, which is not a colour, and their selection highlight for
   // this user disappears. The placeholder is the only thing suggesting hex.
@@ -590,7 +580,7 @@ test('the cursor colour is not checked for being a colour', async () => {
 // ---------------------------------------------------------------- live session
 
 // `SyncRuntime`'s constructor does `const share = plugin.settings.share` and
-// holds that reference for the whole session. This screen writes THROUGH it.
+// holds that reference for the whole session. This screen writes through it.
 test('editing a share field changes the object a running session is already holding',
   async () => {
     const plugin = fakePlugin(GOOD, { deviceId: DEVICE });
@@ -604,23 +594,21 @@ test('editing a share field changes the object a running session is already hold
     assert.equal(live.sharedFolder, 'Elsewhere');
   });
 
-// The other half of the same fact, and the reason the pair is worth stating.
+// The other half of the same fact. A running session also captures every share
+// field by value at construction (`new DeviceState(port, deviceId,
+// share.workspaceId)`, `w: share.workspaceId` on each provider, the same on both
+// HTTP ports), and `DeviceState` fixes `key` in its constructor from what it was
+// handed. So one edit puts the session in two states at once: it reads the new
+// id out of `settings.share` and goes on reading and writing the old id's files
+// and rooms.
 //
-// Writing through the live object is only half of what a running session does
-// with a share field. Every one of them is also captured BY VALUE at construction
-// — `new DeviceState(port, deviceId, share.workspaceId)`, `w: share.workspaceId`
-// on each provider, the same on both HTTP ports — and `DeviceState` then fixes
-// `key` in its constructor from what it was handed. So one edit puts the session
-// in two states at once: it reads the NEW id out of `settings.share` and it goes
-// on reading and writing the OLD id's files and rooms.
-//
-// This is asserted against the real `DeviceState`, constructed exactly as
-// `main.ts` constructs it, because a hand-written "the key is fixed" fixture would
-// agree with itself no matter what the class did.
+// Asserted against the real `DeviceState`, constructed as `main.ts` constructs
+// it, because a hand-written "the key is fixed" fixture would agree with itself
+// no matter what the class did.
 test('a mid-session Workspace ID edit does not move the state file that session is writing',
   async () => {
     const plugin = fakePlugin(GOOD, { deviceId: DEVICE });
-    // main.ts:271, verbatim: the id goes in by value, once.
+    // As `main.ts` does it: the id goes in by value, once.
     const state = new DeviceState(nullStatePort(), DEVICE, plugin.settings.share.workspaceId);
     const tab = await open(plugin);
 
@@ -632,33 +620,30 @@ test('a mid-session Workspace ID edit does not move the state file that session 
     assert.notEqual(state.key, deviceStateKey('beta', DEVICE));
   });
 
-// ⚠ DEFECT, real, and NOT fixable from this file.
-//
-// One share field escapes the by-value capture above: `main.ts`'s
-// `writeSnapshot()` re-reads `this.plugin.settings.share.workspaceId` on every
-// run. So the divergence the two tests above describe is not symmetric — after
-// this edit the session talks to `alpha` on every socket and writes `alpha`'s
-// state file, but the next tree change writes `tree-beta.bin` holding `alpha`'s
-// tree. Nothing guards that file by content: `DeviceState` discards a state file
-// naming another workspace, while the snapshot is trusted purely by filename and
+// A known defect, not fixable from this file. One share field escapes the
+// by-value capture above: `main.ts`'s `writeSnapshot()` re-reads
+// `this.plugin.settings.share.workspaceId` on every run. So after this edit the
+// session talks to `alpha` on every socket and writes `alpha`'s state file, but
+// the next tree change writes `tree-beta.bin` holding `alpha`'s tree. Nothing
+// guards that file by content: `DeviceState` discards a state file naming
+// another workspace, while the snapshot is trusted purely by filename and
 // `Bootstrap` applies it into the document before connecting. Reload onto `beta`
 // and `alpha`'s whole tree merges into it and is pushed up.
 //
-// It is deliberately NOT a skipped test here. A skipped test is a claim that this
-// file could make it pass, and it cannot: both remedies — capturing the snapshot
-// key at construction like every other share field, or not writing a live
-// workspace id through to a running session at all — are edits to `main.ts`.
+// Deliberately not a skipped test: a skipped test claims this file could make it
+// pass, and both remedies (capturing the snapshot key at construction like every
+// other share field, or not writing a live workspace id through to a running
+// session at all) are edits to `main.ts`.
 
-// ------------------------------------------------- §4's lever, on this screen
+// ---------------------------------------------------- the compatibility lever
 
 const COMPAT = 'Use the compatibility connection';
 
 test('the compatibility connection is a persisted switch, and it starts off', async () => {
-  // ⚠ IT IS A LEVER BECAUSE THERE IS NO SOUND INFERENCE. A deployment can accept
-  // the multiplexed upgrade and carry nothing on it, which from inside the client
-  // is indistinguishable from a path that is merely slow; three rounds of trying
-  // to tell those apart each shipped a sentence telling somebody their current
-  // server was old. Nothing in the plugin writes this value — only a person does.
+  // A lever, because there is no sound inference: a deployment can accept the
+  // multiplexed upgrade and carry nothing on it, which from inside the client is
+  // indistinguishable from a path that is merely slow. Nothing in the plugin
+  // writes this value; only a person does.
   const plugin = fakePlugin(GOOD);
   assert.equal(plugin.settings.useCompatibilityConnection, false,
     'the multiplexed connection is the default, and the fallback is opt-in');
@@ -670,7 +655,7 @@ test('the compatibility connection is a persisted switch, and it starts off', as
   assert.equal(plugin.saves.at(-1)?.useCompatibilityConnection, true,
     'the decision never reached data.json, so it does not survive a reload');
 
-  // ⚠ AND IT IS REVISABLE, which is the other half. Nothing about it may latch.
+  // And it is revisable: nothing about it may latch.
   toggle(tab, COMPAT).toggle(false);
   assert.equal(plugin.settings.useCompatibilityConnection, false);
   assert.equal(plugin.saves.at(-1)?.useCompatibilityConnection, false,
@@ -697,8 +682,8 @@ test('the switch says when to reach for it, what it costs, and how to undo it', 
   assert.match(COMPATIBILITY_DESC, /Turn it off to go back/);
   assert.match(COMPATIBILITY_DESC, /reload the plugin/i,
     'the transport is chosen when the runtime starts; saying otherwise is a lie');
-  // ⚠ NOT A DIAGNOSIS. The whole reason this is a switch and not a verdict is
-  // that the client cannot tell which deployment it is talking to.
+  // Not a diagnosis: this is a switch and not a verdict because the client cannot
+  // tell which deployment it is talking to.
   assert.equal(/your server is old|older than this plugin/.test(COMPATIBILITY_DESC), false,
     'the setting made the claim the verdict was deleted for making');
 });

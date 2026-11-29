@@ -1,25 +1,17 @@
 // src/ui/modals.ts
-// The five decisions P1 is not allowed to take on the user's behalf.
+// The decisions ShadowLink does not take on the user's behalf.
 //
-// Every module that asks one of these questions already treats a MISSING answer
+// Every module that asks one of these questions already treats a missing answer
 // as the safe one: `Bootstrap` stays read-only when the first sync is not
 // confirmed, `Deletions` keeps the local copies when no dialog answers, the
 // watcher restores a local bulk delete when the confirmation is declined, and an
-// unanswered unshare is undone. So these modals do not have to be clever — they
-// have to be HONEST. Every one of them resolves with the safe answer when it is
-// dismissed, which means Escape, the close button, and a modal torn down with the
-// workspace all mean the same thing as saying no.
+// unanswered unshare is undone. So every dialog resolves with the safe answer
+// when it is dismissed: Escape, the close button, and a modal torn down with the
+// workspace all mean no.
 //
-// That is the whole reason `DecisionModal` exists rather than five ad-hoc
-// promises: the settlement is written once, in `onClose`, where every exit path
-// goes through it, instead of five times in five places where one of them would
-// eventually be forgotten and leave a promise pending for ever — which, since
-// `Deletions` awaits it, would hang the reconcile pass rather than fail safe.
-//
-// The fifth dialog is the only one that is not a refusal to act: `KeptFilesModal`
-// is where a decision taken by one of the other four is taken BACK, and its safe
-// answer — share nothing — is the one that leaves everything exactly as the user
-// last left it.
+// `DecisionModal` writes that settlement once, in `onClose`, which every exit
+// path goes through. A promise left pending for ever would hang the reconcile
+// pass, since `Deletions` awaits it, rather than fail safe.
 
 import { App, Modal, Setting } from 'obsidian';
 
@@ -59,8 +51,7 @@ abstract class DecisionModal<T> extends Modal {
 
   override onClose(): void {
     this.contentEl.empty();
-    // Escape, the close button, and a workspace teardown all land here. Whatever
-    // brought us here, the question has to stop being open.
+    // Escape, the close button, and a workspace teardown all land here.
     if (this.answered) return;
     this.answered = true;
     this.settle(this.safeAnswer);
@@ -77,13 +68,13 @@ abstract class DecisionModal<T> extends Modal {
   }
 }
 
-// ============================================================ §4.5 step 8
+// ============================================================ first sync
 
 /**
  * The first-sync confirmation. Mandatory the first time a device sees a
  * workspace, and skipped afterwards unless there is something new to share.
  *
- * Dismissing it does NOT mean "start anyway with nothing shared": it means
+ * Dismissing it does not mean "start anyway with nothing shared": it means
  * cancel. `Bootstrap` treats a cancelled first sync as a read-only state that a
  * reconnect cannot lift, precisely so a network blip a minute later does not
  * quietly do the thing the user just declined.
@@ -103,8 +94,8 @@ class FirstSyncModal extends DecisionModal<BootstrapDecision> {
       text: `Shared folder: ${info.shareRoot}`,
     });
 
-    // §7.5: counts AND byte totals, because "412 files" and "412 files, 3.1 GB"
-    // are different decisions — and the second one is the one being asked for.
+    // Counts and byte totals, because "412 files" and "412 files, 3.1 GB" are
+    // different decisions, and the second is the one being asked for.
     const summary = contentEl.createEl('ul');
     summary.createEl('li', {
       text: `${info.adopt.size} local file(s) already match this workspace and will be adopted.`,
@@ -119,18 +110,14 @@ class FirstSyncModal extends DecisionModal<BootstrapDecision> {
       });
     }
     if (info.downloadDeferred.count > 0) {
-      // §7.2's three refusals stay ONE COUNT here, because `Bootstrap.classify`
-      // buckets them together and "the file will not arrive yet" is one fact to
-      // the person reading this.
+      // The three reasons a download is refused stay one count here, because
+      // `Bootstrap.classify` buckets them together and "the file will not arrive
+      // yet" is one fact to the person reading this.
       //
-      // The REMEDY is not one thing, and this line used to say it was. "Over the
-      // auto-fetch ceiling" and "past this session's budget" are both lifted by
-      // the download command; "larger than this device can hold" is not — the cap
-      // is tested before an approval is consulted, so pressing that command for
-      // an oversized file does nothing, however many times. Promising otherwise
-      // sent the user to a command that answered "already downloaded" about a file
-      // that is not on the disk, which is two shipped surfaces contradicting each
-      // other with the wrong one winning.
+      // The remedy is not one thing. "Over the auto-fetch ceiling" and "past this
+      // session's budget" are both lifted by the download command; "larger than
+      // this device can hold" is not: the cap is tested before an approval is
+      // consulted, so that command does nothing for an oversized file.
       summary.createEl('li', {
         text: `${info.downloadDeferred.count} attachment(s) `
           + `(${sizeOf(info.downloadDeferred.bytes)}) will not be downloaded here yet. `
@@ -148,11 +135,10 @@ class FirstSyncModal extends DecisionModal<BootstrapDecision> {
       });
     }
     if (info.uploadAttachmentsTooLarge.count > 0) {
-      // §7.4's device arm, and its own line rather than a footnote on the one
-      // above. These files are not merely uncounted: agreeing to this dialog
-      // TOMBSTONES each of them — node dead, binding dropped, path recorded as
-      // oversized — and produces one notice per file saying it is not being
-      // shared. Counting them as uploadable promised the opposite of that.
+      // Its own line rather than a footnote on the one above: agreeing to this
+      // dialog tombstones each of these files (node dead, binding dropped, path
+      // recorded as oversized) and produces one notice per file saying it is not
+      // being shared.
       //
       // No remedy is offered because there is none here: the cap is compiled in,
       // no setting raises it, and the file has to be smaller or opened somewhere
@@ -174,9 +160,8 @@ class FirstSyncModal extends DecisionModal<BootstrapDecision> {
       contentEl.createEl('p', { text: 'Local files that would be shared:' });
       this.listPaths(info.upload);
 
-      // The promise in the second sentence is only true because the command
-      // exists, and it names the command so it can be acted on: an escape hatch
-      // nobody can find is the same as no escape hatch (spec §5.4, risk R6).
+      // The second sentence names the command so it can be acted on: an escape
+      // hatch nobody can find is the same as none.
       new Setting(contentEl)
         .setName('Share my local files with this workspace')
         .setDesc(
@@ -206,10 +191,10 @@ export function confirmFirstSync(
   return new FirstSyncModal(app, info).ask();
 }
 
-// ============================================================ §5.4
+// ============================================================ remote bulk delete
 
 /**
- * The aggregated remote-delete dialog. The default action is KEEP, and so is
+ * The aggregated remote-delete dialog. The default action is keep, and so is
  * every way of not answering.
  */
 class BulkDeleteModal extends DecisionModal<BulkChoice> {
@@ -224,7 +209,7 @@ class BulkDeleteModal extends DecisionModal<BulkChoice> {
     const who = summary.deletedBy.length > 0 ? summary.deletedBy.join(', ') : 'someone';
     // The size is named only when there is one: a batch of notes carries no bytes
     // in the tree, and "(0 KB)" would be a claim about the files rather than about
-    // what this dialog actually knows.
+    // what this dialog knows.
     const how = summary.bytes > 0
       ? `${summary.count} file(s) (${sizeOf(summary.bytes)})`
       : `${summary.count} file(s)`;
@@ -255,14 +240,14 @@ export function confirmBulkDelete(app: App, summary: BulkSummary): Promise<BulkC
   return new BulkDeleteModal(app, summary).ask();
 }
 
-// ============================================================ §4.1 step 5
+// ============================================================ local bulk delete
 
 /**
- * The LOCAL bulk-delete gate: a `git checkout`, a Syncthing conflict resolution
+ * The local bulk-delete gate: a `git checkout`, a Syncthing conflict resolution
  * or a Dropbox mass delete arrives here as hundreds of `delete` events.
  *
- * The default action is CANCEL. Declining writes nothing to the tree, so the tree
- * still says the files should exist and the next reconcile puts them back — which
+ * The default action is cancel. Declining writes nothing to the tree, so the tree
+ * still says the files should exist and the next reconcile puts them back, which
  * is the correct outcome for an external tool having removed them.
  */
 class LocalBulkDeleteModal extends DecisionModal<boolean> {
@@ -299,10 +284,10 @@ export function confirmLocalBulkDelete(app: App, count: number): Promise<boolean
   return new LocalBulkDeleteModal(app, count).ask();
 }
 
-// ============================================================ §5.5
+// ============================================================ unshare
 
 /**
- * Dragging something OUT of the shared folder. The default action is UNDO: the
+ * Dragging something out of the shared folder. The default action is undo: the
  * file comes back where it was, and nobody else loses anything.
  */
 class UnshareModal extends DecisionModal<'unshare' | 'undo'> {
@@ -343,14 +328,14 @@ export function confirmUnshare(
   return new UnshareModal(app, rootPath, count).ask();
 }
 
-// ============================================================ §5.4 / R6
+// ============================================================ kept files
 
 /**
  * The escape hatch: everything this device is refusing to share, with a checkbox
- * each.
+ * each. This is where a decision taken in one of the other dialogs is taken back.
  *
  * Nothing is pre-selected and dismissing shares nothing, because every entry here
- * is a file the user already chose to keep — the burden is on the new decision,
+ * is a file the user already chose to keep: the burden is on the new decision,
  * not on the old one. `KeptFiles.share` is what acts on the answer; this dialog
  * only collects it.
  */
@@ -403,18 +388,17 @@ export function chooseKeptFiles(
   return new KeptFilesModal(app, entries).ask();
 }
 
-// ============================================================ §7.3
+// ============================================================ deferred attachments
 
 /**
  * Everything this device decided not to download, with a Download for each.
  *
- * The sixth dialog, and the second that is not a refusal to act. Its safe answer
- * is DOWNLOAD NOTHING, for the ordinary reason: the state it is showing — a file
- * in the workspace that is not on this disk — costs the user nothing to stay in,
- * and every entry in it is a size somebody may not want to spend.
+ * Its safe answer is download nothing: the state it shows, a file in the
+ * workspace that is not on this disk, costs the user nothing to stay in, and
+ * every entry in it is a size somebody may not want to spend.
  *
- * The sizes are the whole point of listing them at all. "12 attachments are not
- * downloaded" is a fact; "12 attachments, 340 MB, here they are" is a decision.
+ * The sizes are the point of listing them. "12 attachments are not downloaded"
+ * is a fact; "12 attachments, 340 MB, here they are" is a decision.
  */
 class DeferredAttachmentsModal extends DecisionModal<string[]> {
   private readonly selected = new Set<string>();
@@ -464,23 +448,20 @@ export function chooseAttachments(
   return new DeferredAttachmentsModal(app, entries).ask();
 }
 
-// ============================================================ §7.5
+// ============================================================ attachment folder
 
 /**
- * The attachment-folder warning: one check, one string, and the reason this
- * feature is usable at all on a default install.
+ * The attachment-folder warning.
  *
- * ShadowLink shares one FOLDER. Obsidian's "Default location for new attachments"
- * is VAULT-GLOBAL, and its default is the vault root — so the very first image a
- * user drags into a shared note lands outside the share, `![[diagram.png]]`
- * resolves to a file no peer will ever see, and the conclusion they draw is that
- * attachment sync does not work.
+ * ShadowLink shares one folder, but Obsidian's "Default location for new
+ * attachments" is vault-global and defaults to the vault root, so the first image
+ * a user drags into a shared note lands outside the share and `![[diagram.png]]`
+ * resolves to a file no peer will see.
  *
- * It names the exact setting, and the exact value to choose, because "check your
- * attachment settings" is advice nobody can act on. The safe answer — Escape, the
- * close button, a workspace teardown — is KEEP WARNING: this dialog is not asking
- * permission for anything, and the cost of showing it again is a click, while the
- * cost of hiding it is a feature that silently does not work.
+ * It names the exact setting and the value to choose, because "check your
+ * attachment settings" is advice nobody can act on. The safe answer is keep
+ * warning: this dialog asks permission for nothing, showing it again costs a
+ * click, and hiding it leaves a feature that silently does not work.
  */
 class AttachmentFolderModal extends DecisionModal<'dismiss' | 'later'> {
   constructor(

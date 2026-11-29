@@ -1,26 +1,26 @@
 // src/sync/ObsidianBlobPort.ts
-// `BlobPort` (spec §8.3) over the server's HTTP blob routes (§6.3).
+// `BlobPort` over the server's HTTP blob routes.
 //
 // Every request goes through `send()` and Obsidian's `requestUrl`, which no CORS
 // rule applies to; it is injected, so this file still runs against the real server.
 //
-// THE THREE FAILURE SHAPES, which are the whole reason this file is long:
+// Three failure shapes:
 //
-//  * `has` THROWS for anything that is not a definite 200 or 404. It must never
+//  * `has` throws for anything that is not a definite 200 or 404. It must never
 //    answer `false` for "I could not ask": a definite false at deletion time means
-//    RESCUE and a true means the local bytes are safe to trash (I2).
-//  * `put` returns FALSE for 413 / 507 / 422 — refusals a human has to be told
-//    about — with `lastError` carrying which, and THROWS for transport and for 503,
+//    rescue and a true means the local bytes are safe to trash.
+//  * `put` returns false for 413 / 507 / 422 — refusals a human has to be told
+//    about — with `lastError` carrying which, and throws for transport and for 503,
 //    which the publish ladder retries on its persisted backoff.
-//  * `get` returns NULL for every failure, and verifies the LENGTH and the DIGEST
+//  * `get` returns null for every failure, and verifies the length and the digest
 //    before returning anything at all. An incomplete or unverifiable fetch is a
 //    no-op, never a partial write.
 //
-// AND BOTH ENDS VERIFY. The server rehashes what it assembled before renaming it
-// into place; this port rehashes what it received before handing it to the vault,
-// and rehashes what it is about to send before sending it. Neither end trusts the
-// other's arithmetic, which is what makes "the hash in the tree names these exact
-// bytes" enforceable rather than conventional.
+// Both ends verify. The server rehashes what it assembled before renaming it into
+// place; this port rehashes what it received before handing it to the vault, and
+// what it is about to send before sending it. Neither end trusts the other's
+// arithmetic, which is what makes "the hash in the tree names these exact bytes"
+// enforceable rather than conventional.
 
 import { hashOfBytes } from '../tree/paths.ts';
 import {
@@ -94,7 +94,7 @@ export class ObsidianBlobPort implements BlobPort {
 
   /**
    * The dedup probe before an upload, and the confirmation before a local
-   * deletion. THROWS for anything that is not a definite answer.
+   * deletion. Throws for anything that is not a definite answer.
    */
   async has(sha256: string): Promise<BlobPresence> {
     const res = await this.send('HEAD', this.blobUrl(sha256));
@@ -132,7 +132,7 @@ export class ObsidianBlobPort implements BlobPort {
       // is exactly what the publish settle check refuses.
       return this.refuse(new BlobDigestMismatch(`put(${sha256}): refusing a zero-length object`));
     }
-    // The port recomputes the digest ITSELF rather than trusting the caller's:
+    // The port recomputes the digest itself rather than trusting the caller's:
     // sending bytes under a name they do not hash to would burn the whole upload
     // on a 422 the server can only discover at the very end.
     if (await hashOfBytes(data) !== sha256) {
@@ -219,9 +219,9 @@ export class ObsidianBlobPort implements BlobPort {
   // ------------------------------------------------------------------ get
 
   /**
-   * Range-based and resumable, verified before it returns. NULL for every failure,
-   * including an abort: invariant I2 makes an incomplete fetch a no-op, and the
-   * caller must never be handed bytes it could then write to the vault unverified.
+   * Range-based and resumable, verified before it returns. Null for every failure,
+   * including an abort: an incomplete fetch is a no-op, and the caller must never
+   * be handed bytes it could then write to the vault unverified.
    */
   async get(
     sha256: string,
@@ -251,8 +251,8 @@ export class ObsidianBlobPort implements BlobPort {
         });
 
         if (res.status === 404) {
-          // The ONLY answer that is about the bytes — and even it is never a
-          // delete: it becomes a permanently pending materialization (I2).
+          // The only answer that is about the bytes, and even it is never a
+          // delete: it becomes a permanently pending materialization.
           return this.fail(new BlobUnavailable(`get(${sha256}): the store does not hold it`));
         }
         if (res.status !== 200 && res.status !== 206) {
@@ -288,9 +288,9 @@ export class ObsidianBlobPort implements BlobPort {
         onProgress?.(received, expectBytes);
       }
 
-      // BOTH ends verify. What came back is checked against the name it was asked
-      // for, so a corrupted store, a truncating proxy or a mistaken server cannot
-      // put wrong bytes at the canonical path.
+      // What came back is checked against the name it was asked for, so a
+      // corrupted store, a truncating proxy or a mistaken server cannot put wrong
+      // bytes at the canonical path.
       if (await hashOfBytes(out) !== sha256) {
         return this.fail(new BlobDigestMismatch(
           `get(${sha256}): what arrived does not hash to that name`,
@@ -371,7 +371,7 @@ export class ObsidianBlobPort implements BlobPort {
     options: { body?: ArrayBuffer; headers?: Record<string, string>; signal?: AbortSignal } = {},
   ): Promise<BlobResponse> {
     const headers: Record<string, string> = {
-      // A HEADER, never a query parameter: a query string lands in access logs,
+      // A header, never a query parameter: a query string lands in access logs,
       // proxy logs and browser history, and this endpoint is hit hundreds of times
       // per session where the WebSocket upgrade is hit once.
       authorization: `Bearer ${this.serverKey}`,

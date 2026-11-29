@@ -1,5 +1,5 @@
 // server/test/e2e.mjs
-// End-to-end runtime proof for P0: boot the real server, connect two Yjs
+// End-to-end runtime proof: boot the real server, connect two Yjs
 // clients over real WebSockets speaking the standard y-protocols sync protocol,
 // and assert they converge. Also assert a wrong SERVER_KEY is rejected.
 //

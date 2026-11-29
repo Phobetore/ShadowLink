@@ -1,5 +1,5 @@
 // src/sync/FetchPolicy.test.ts
-// Spec §7.2, as a truth table.
+// The fetch and publish policies, as a truth table.
 //
 // The predicate is a pure function precisely so `Reconciler.materializeBlob` and
 // `Bootstrap.classify` cannot drift apart: the first-sync modal says how many
@@ -29,11 +29,10 @@ test('the per-file ceiling defers, and the memory cap refuses outright', () => {
 });
 
 // Every comparison in the policy is `>`, so a file exactly at a ceiling is allowed.
-// There are THREE of them, and each line below is arranged so the ceiling its
-// message names is the only one that byte count can be sitting at: the other two
-// are pushed far out of reach. Turn any single `>` into `>=` and exactly one of
-// these three flips — which is the property the earlier version of this test
-// claimed and did not have, because two of its lines were the same call twice.
+// There are three ceilings, and each line below is arranged so the one its message
+// names is the only one that byte count can be sitting at: the other two are
+// pushed far out of reach. Turn any single `>` into `>=` and exactly one of these
+// three lines fails.
 test('a ceiling is inclusive: exactly at the limit still passes', () => {
   // The auto-fetch ceiling: 100 is a tenth of the memory cap and a fifth of the
   // budget, so `needsApproval` is the only verdict within reach of these bytes.
@@ -53,8 +52,8 @@ test('a ceiling is inclusive: exactly at the limit still passes', () => {
   assert.equal(fetchVerdict(500, atTheBudget, false, 0), 'yes', 'exactly the session budget');
 });
 
-// The whole reason there are TWO gates. Four thousand files of one megabyte each
-// pass every per-file check ever written and still eat a data plan.
+// Why there are two gates: four thousand files of one megabyte each pass every
+// per-file check and still eat a data plan.
 test('the session budget refuses a file every per-file check would allow', () => {
   assert.equal(fetchVerdict(50, LIMITS, false, 460), 'sessionBudget');
   assert.equal(fetchVerdict(50, LIMITS, false, 450), 'yes', 'and exactly filling it is allowed');
@@ -65,15 +64,11 @@ test('approval lifts the per-file ceiling and the session budget', () => {
   assert.equal(fetchVerdict(50, LIMITS, true, 499), 'yes');
 });
 
-// §7.4: the memory cap gates every WHOLE-FILE allocation, and an approval is not
-// more memory. A device that says yes to a 200 MB video it cannot hold does not
-// download it — it dies holding half of it, which is the one outcome the cap
-// exists to make impossible. So the cap is tested BEFORE the approval, which is
-// the one place this deviates from §7.2's pseudocode order.
-//
-// That deviation is defensible only while the cap is a fact about the hardware.
-// §7.4 as amended says so — `memoryCapBytes()` = `platformCap`, folded with
-// nothing — which is what makes the paragraph above true rather than roughly true.
+// The memory cap gates every whole-file allocation, and an approval is not more
+// memory. A device that says yes to a 200 MB video it cannot hold does not
+// download it: it dies holding half of it, which is the outcome the cap exists to
+// prevent. So the cap is tested before the approval. That order is sound only
+// while the cap is a fact about the hardware, with no server value folded into it.
 test('approval does NOT lift the memory cap', () => {
   assert.equal(fetchVerdict(1_001, LIMITS, true, 0), 'tooLarge');
 });
@@ -85,14 +80,14 @@ test('an unlimited-looking budget still refuses above the cap', () => {
   assert.equal(fetchVerdict(11, wide, false, 0), 'tooLarge');
 });
 
-// ------------------------------------------------------------ §3.2: publishing
+// ------------------------------------------------------------------ publishing
 
-// The OTHER direction, deliberately in this file and immediately below the one
-// above, because the difference between the two signatures IS the design: the
-// server's per-file ceiling is a PARAMETER of `publishVerdict` and structurally
-// absent from `FetchLimits`. Acceptance governs WRITING and is a policy the
-// operator can change at any moment; memory governs BOTH directions and is a
-// fact about the hardware. Folding them types the second as the first.
+// The other direction, kept next to the fetch tests because the difference
+// between the two signatures is the design: the server's per-file ceiling is a
+// parameter of `publishVerdict` and absent from `FetchLimits`. Acceptance governs
+// writing and is a policy the operator can change at any moment; memory governs
+// both directions and is a fact about the hardware. Folding them would type the
+// second as the first.
 
 test('publishVerdict: inside both ceilings, the bytes are offered', () => {
   assert.equal(publishVerdict(50, 1_000, 500), 'ok');
@@ -105,16 +100,16 @@ test('publishVerdict: the DEVICE arm wins when both ceilings are exceeded', () =
   assert.deepEqual(publishVerdict(5_000, 1_000, 100), { refused: 'device', cap: 1_000 });
 });
 
-// §7.5 promises the user a remedy and the two refusals have different ones —
-// "shrink it" against "ask whoever runs the server" — so which ceiling bound it
-// travels with the verdict instead of being re-derived by the caller.
+// The user is offered a remedy, and the two refusals have different ones ("shrink
+// it" against "ask whoever runs the server"), so which ceiling refused travels
+// with the verdict instead of being re-derived by the caller.
 test('publishVerdict: the server arm refuses only what the device arm allowed', () => {
   assert.deepEqual(publishVerdict(2_000, 1e9, 1_024), { refused: 'server', cap: 1_024 });
 });
 
-// I2, in the one place it cannot be undone by a later pass: an unknown ceiling is
-// never a small one. Reading "I could not ask" as "no" tombstones a publishable
-// file because the network blinked.
+// An unknown ceiling is never a small one, and here a wrong answer cannot be
+// undone by a later pass: reading "I could not ask" as "no" tombstones a
+// publishable file because the network blinked.
 test('publishVerdict: a null server ceiling never returns a server refusal', () => {
   assert.equal(publishVerdict(1e9, 2e9, null), 'ok');
   assert.equal(publishVerdict(0, 0, null), 'ok');
@@ -128,20 +123,20 @@ test('publishVerdict: both ceilings are inclusive', () => {
   assert.deepEqual(publishVerdict(1_025, 1e9, 1_024), { refused: 'server', cap: 1_024 });
 });
 
-// ---------------------------------------------------------------- §7.4's shape
+// ------------------------------------------------------------- the cap's shape
 
 /**
- * The cap rule as a SHAPE rather than a sentence, because a sentence is what went
- * wrong here: §7.4 wrote `memoryCapBytes() = min(platformCap, maxFileBytes)`,
- * which types an acceptance policy as a memory fact.
+ * The cap rule as a shape rather than a sentence: `FetchLimits` holds device
+ * numbers only, so nothing like `min(platformCap, maxFileBytes)` can type an
+ * acceptance policy as a memory fact.
  *
- * A fourth field on `FetchLimits` is the only way that formula could reach this
+ * A fourth field on `FetchLimits` is the only way a server value could reach this
  * module, and the consequence would not be cosmetic: `MAX_FILE_SIZE_MB` floors at
- * 1 in `server/config.js`, BELOW the 10 MB desktop / 2 MB mobile auto-fetch
- * ceiling. A folded server value therefore turns every attachment in that gap
- * from the recorded, remediable `needsApproval` into the unrecorded, unfixable
- * `tooLarge` — and the cap is tested before an approval is consulted, so nothing
- * the user presses can lift it.
+ * 1 in `server/config.js`, below the 10 MB desktop / 2 MB mobile auto-fetch
+ * ceiling. A folded server value would turn every attachment in that gap from the
+ * recorded, remediable `needsApproval` into the unrecorded, unfixable `tooLarge`,
+ * and since the cap is tested before an approval is consulted, nothing the user
+ * presses could lift it.
  *
  * Read off the source rather than off a literal, because the test runner strips
  * types without checking them: a literal would still satisfy a widened interface.

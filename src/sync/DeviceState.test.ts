@@ -4,8 +4,8 @@
 // by Obsidian Sync and by every git-based vault sync, so another machine's state
 // file routinely lands in this machine's plugin directory. Applying one machine's
 // `materialized` path map on another drives mass file relocation, and applying its
-// `declinedNodes` silently disables deletes. A cold start is always recoverable
-// (spec §4.5); an inherited path map is not.
+// `declinedNodes` silently disables deletes. A cold start is always recoverable;
+// an inherited path map is not.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -104,12 +104,11 @@ test('the storage key is namespaced by workspace and device', () => {
 
 // ---------------------------------------------------------------- the id
 
-// The settings tab refuses a workspace id the charset forbids, and that is not
-// what makes this safe. A screen protects ids typed after it started checking,
-// while `data.json` is a plain file people open, is replicated between machines
-// by everything that syncs `.obsidian/`, and was written by whatever version of
-// this plugin ran last. So the site that turns the id into a FILENAME checks it
-// too, and it is this one that is the safety property.
+// The settings tab refuses a workspace id the charset forbids, but that is not
+// what makes this safe: `data.json` is a plain file people open, is replicated
+// between machines by everything that syncs `.obsidian/`, and was written by
+// whatever version of this plugin ran last. So the site that turns the id into a
+// filename checks it too, and that check is the safety property.
 //
 // `ObsidianStatePort` joins whatever comes back here onto
 // `.obsidian/plugins/shadowlink/` with `normalizePath`, and `normalizePath` tidies
@@ -121,10 +120,10 @@ test('an unusable workspace id never becomes a state filename', () => {
   }
 });
 
-// A THROW, never a substitute name. A refusal here costs a cold start, which is
-// recoverable by construction (spec §4.5) and loses nothing; quietly falling back
-// to some other filename would let two workspaces share one state file, each
-// discarding the other's on load, for ever and without a word (I15).
+// A throw, never a substitute name. A refusal here costs a cold start, which is
+// recoverable by construction and loses nothing; quietly falling back to some
+// other filename would let two workspaces share one state file, each discarding
+// the other's on load, for ever and without a word.
 test('a DeviceState cannot be built on an id it could not name a file for', () => {
   const port = new MemoryStatePort();
 
@@ -278,7 +277,7 @@ test('a debounced write failure is captured rather than thrown into the event lo
   s.schedulePersist();
   await delay(DEBOUNCE * 8);
 
-  // Invariant I15: persistence runs in a finally and must never take down a pass.
+  // Persistence runs in a finally and must never take down a pass.
   assert.match(String((s.lastPersistError as Error)?.message), /ENOSPC/);
 });
 
@@ -305,8 +304,8 @@ test('flushIfChanged writes once and then skips a state that has not moved', asy
   assert.match(port.store.get(s.key)!, /Shared\/b\.md/);
 });
 
-// I2, applied to persistence: a write that THREW did not reach the disk, so the
-// next call must not skip it on the strength of having tried.
+// A write that threw did not reach the disk, so the next call must not skip it on
+// the strength of having tried.
 test('flushIfChanged retries after a write that failed', async () => {
   const port = new MemoryStatePort();
   const s = new DeviceState(port, DEVICE, WORKSPACE, () => 0, DEBOUNCE);
@@ -371,8 +370,8 @@ test('the delete budget is exhausted at the cap and recovers after the window', 
   assert.equal(s.deletionsInWindow(), REMOTE_DELETE_BUDGET);
   assert.equal(s.deleteBudgetExhausted(), true);
 
-  // The budget is persisted precisely so a restart cannot reset it — both
-  // obsidian-livesync mass-deletion incidents would have been contained by this.
+  // The budget is persisted so a restart cannot reset it: a runaway mass deletion
+  // stays contained across restarts.
   await s.flush();
   const restarted = new DeviceState(port, DEVICE, WORKSPACE, () => t);
   assert.deepEqual(await restarted.load(), { coldStart: false });
@@ -413,11 +412,11 @@ test('recordDeletion and the window accept an explicit timestamp', async () => {
   assert.equal(s.deletionsInWindow(6_000 + REMOTE_DELETE_WINDOW_MS), 0);
 });
 
-// ---------------------------------------------------------------- P2 §8.4 fields
+// ---------------------------------------------------------------- attachment fields
 
-// Spec test A12. A persisted map that `normalize` does not know about is silently
-// discarded on every reload — which for `contentHash.mtime` means re-hashing the
-// whole share on every restart, and for `oversized` means re-showing every Notice
+// A persisted map that `normalize` does not know about is silently discarded on
+// every reload, which for `contentHash.mtime` means re-hashing the whole share on
+// every restart, and for `oversized` means re-showing every Notice
 // the user already dismissed.
 test('the attachment maps round-trip through the port', async () => {
   const sha = 'a'.repeat(64);

@@ -1,18 +1,16 @@
 // src/ui/DeferredEmbeds.ts
-// Spec §7.3 — the difference between "ShadowLink is broken" and "this is deferred".
+// The difference between "ShadowLink is broken" and "this is deferred".
 //
-// A deferred attachment is NOTHING on disk (§7.3, I6 applied literally), so a note
-// that embeds one renders Obsidian's ordinary broken embed. That is honest, and it
-// is exactly what P1 did — but it is indistinguishable from a bug, and a user who
-// reads it as one goes looking for the file, does not find it, and concludes the
-// plugin lost their diagram.
+// A deferred attachment has nothing on disk, so a note that embeds one renders
+// Obsidian's ordinary broken embed. That is honest but indistinguishable from a
+// bug: a user who reads it as one goes looking for the file, does not find it,
+// and concludes the plugin lost their diagram.
 //
 // So an unresolved embed that points at a node this device deliberately did not
 // fetch is replaced by a button that says so and offers to fetch it. This is
-// PRESENTATION ONLY: it writes nothing to disk, mints nothing, touches no tree
-// field, and breaks no invariant. Clicking it does one thing — set
-// `fetchApproved[id]` and ask for a pass — which is the same thing the two
-// download commands do.
+// presentation only: it writes nothing to disk, mints nothing and touches no tree
+// field. Clicking it sets `fetchApproved[id]` and asks for a pass, the same thing
+// the two download commands do.
 //
 // No `obsidian` import. `main.ts` hands the result to
 // `registerMarkdownPostProcessor`; everything decided here is decided from a link
@@ -45,7 +43,7 @@ function dirOf(path: string): string {
  * `![[my diagram.png|300]]` reaches a post-processor as `my diagram.png|300` in
  * some render paths and as `my diagram.png` in others; a markdown embed's URL is
  * percent-encoded; and a subpath (`#heading`) is not part of the file's name at
- * all. All three are stripped, because none of them changes WHICH file is meant.
+ * all. All three are stripped, because none of them changes which file is meant.
  */
 function linkTarget(src: string): string {
   let out = src.trim();
@@ -64,13 +62,13 @@ function linkTarget(src: string): string {
 /**
  * Which deferred attachment, if any, this embed is asking for.
  *
- * TWO REFUSALS ARE THE POINT, because the alternative to refusing is putting a
+ * Two refusals are the point, because the alternative to refusing is putting a
  * "Download — 180 MB" button underneath an embed of a different file:
  *
- *  - a bare name that TWO deferred attachments carry matches neither, unless one
- *    of them sits in the note's own folder — which is how Obsidian resolves it as
+ *  - a bare name that two deferred attachments carry matches neither, unless one
+ *    of them sits in the note's own folder, which is how Obsidian resolves it as
  *    well, so the button lands where the file would have;
- *  - a tail match is on whole path SEGMENTS. `agram.png` is not a match for
+ *  - a tail match is on whole path segments. `agram.png` is not a match for
  *    `diagram.png`, however conveniently the string ends the same way.
  *
  * A markdown embed is never matched: a note that has not arrived is `pending`,
@@ -115,8 +113,8 @@ export function downloadLabel(entry: DeferredAttachment): string {
  * Deliberately thin, and deliberately the only part of this file that touches a
  * DOM: everything it decides comes from `matchDeferred` above, which is tested,
  * and everything it does is replace the contents of one element that Obsidian
- * has already given up on rendering. Spec §11's GUI list carries the rendering
- * itself, in reading and live-preview modes.
+ * has already given up on rendering. The rendering itself, in reading and
+ * live-preview modes, can only be checked inside Obsidian.
  */
 export function deferredEmbedProcessor(
   deps: DeferredEmbedDeps,
@@ -128,7 +126,7 @@ export function deferredEmbedProcessor(
     for (const node of Array.from(el.querySelectorAll('.internal-embed'))) {
       const src = node.getAttribute('src');
       if (src === null) continue;                          // never `return`: the next one may match
-      // Only an embed Obsidian could NOT resolve. One it could resolve is a file
+      // Only an embed Obsidian could not resolve. One it could resolve is a file
       // that is on disk, and replacing that would hide the user's own image.
       if (!node.classList.contains('is-unresolved') && node.childElementCount > 0) continue;
       const match = matchDeferred(src, ctx.sourcePath, entries);

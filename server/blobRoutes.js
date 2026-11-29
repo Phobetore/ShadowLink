@@ -1,7 +1,7 @@
 // server/blobRoutes.js
-// The five blob routes (spec §6.3), dispatched from `server/index.js` ahead of
-// the existing 404 and riding the same `createServer` the WebSocket upgrade uses,
-// so self-hosters open one port and P1's SERVER_KEY model is unchanged.
+// The five blob routes, dispatched from `server/index.js` ahead of the existing
+// 404 and riding the same `createServer` the WebSocket upgrade uses, so
+// self-hosters open one port and the SERVER_KEY model is unchanged.
 //
 //   HEAD /blob/<ws>/<sha>             200 + content-length, or 404. The dedup probe.
 //   HEAD /blob/<ws>/<sha>?partial=1   204 + x-shadowlink-received: <n>, the resume offset.
@@ -9,24 +9,22 @@
 //   PATCH /blob/<ws>/<sha>            content-range: bytes a-b/total. Appends iff a === received.
 //   GET  /blob/<ws>/limits            {"maxFileBytes":N,"freeBytes":N|null}
 //
-// There is NO DELETE. The server never removes a blob because a client asked.
+// There is no DELETE. The server never removes a blob because a client asked.
 //
-// `DocHub`, `upgradeAuth.js` and `auth.js` are untouched by this file — that is
-// load-bearing rather than incidental: the most dangerous surface in P1 (the
-// initial-seed race on content docs) gains no new callers here.
+// `DocHub`, `upgradeAuth.js` and `auth.js` are untouched by this file on purpose:
+// the initial-seed race on content docs gains no new callers here.
 //
-// THE STATUS CODES MEAN GENUINELY DIFFERENT THINGS and the client branches on all
-// of them:
+// The status codes mean different things and the client branches on all of them:
 //
 //   413  too large            the object exceeds MAX_FILE_SIZE_MB
 //   507  quota exhausted      the store is full; the node stays unpublished and retries
 //   422  digest mismatch      what arrived is not what the name says
 //   409  wrong offset         + x-shadowlink-received, so the client re-seeks
-//   404  not stored           the ONLY answer that is about the bytes…
+//   404  not stored           the only answer that is about the bytes…
 //   503  busy                 + Retry-After
 //   everything else           transport
 //
-// …and even 404 is never a delete (invariant I2): it becomes a permanently-pending
+// …and even 404 is never a delete: it becomes a permanently-pending
 // materialization plus a diagnostic, never a tombstone.
 
 import { createReadStream } from 'node:fs';
@@ -39,8 +37,8 @@ const RANGE_RE = /^bytes=(\d*)-(\d*)$/;
 const CONTENT_RANGE_RE = /^bytes (\d+)-(\d+)\/(\d+)$/;
 
 /** Per workspace. Four large uploads plus a Range download otherwise share the
- *  event loop with every Y.applyUpdate, and real-time text — P0's whole feature —
- *  degrades to visible keystroke latency for everyone on the deployment. */
+ *  event loop with every Y.applyUpdate, and real-time text degrades to visible
+ *  keystroke latency for everyone on the deployment. */
 const MAX_BLOB_CONCURRENCY = 6;
 /** Per connection, so one client cannot take every slot in its workspace. */
 const MAX_PER_CONNECTION = 2;
@@ -93,16 +91,15 @@ export function createBlobRoutes(deps) {
     } catch {
       return false;
     }
-    // Ownership is decided on the NORMALIZED path, so `/blob/../secret` is not a
+    // Ownership is decided on the normalized path, so `/blob/../secret` is not a
     // blob route at all: it resolves out of the namespace and falls through to the
-    // caller's 404, rather than being claimed and then argued with.
+    // caller's 404.
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts[0] !== 'blob') return false;
 
-    // AUTH FIRST, and it reads nothing but headers: a 401 is answered before a
-    // single byte of body is read. `connection: close` because an unauthenticated
-    // peer does not keep a socket — otherwise a refused upload still streams its
-    // whole body into the dump.
+    // Auth first, from headers only: a 401 is answered before any body byte is
+    // read. `connection: close` because an unauthenticated peer does not keep a
+    // socket; otherwise a refused upload still streams its whole body into the dump.
     const auth = authorizeBearer(req, isValidKey);
     if (!auth.ok) {
       send(res, auth.code, {
@@ -131,8 +128,7 @@ export function createBlobRoutes(deps) {
 
     const ws = parts[1];
     const tail = parts[2];
-    // Charset-validated, and therefore safe as filesystem path components by
-    // construction — the same discipline `upgradeAuth.js` applies.
+    // Charset-validated, so safe as a filesystem path component.
     if (!WS_RE.test(ws)) return send(res, 400, { 'cache-control': 'no-store' });
 
     if (tail === 'limits') {
@@ -163,7 +159,7 @@ export function createBlobRoutes(deps) {
 
   async function headBlob(req, res, url, ws, sha) {
     // `?partial=1`: the resume offset. The partial is keyed by the content hash,
-    // so the upload IS its own session — a client that slept for two hours issues
+    // so the upload is its own session: a client that slept for two hours issues
     // one HEAD, learns the offset, and continues, with no server-side state.
     if (url.searchParams.get('partial') === '1') {
       const received = await store.received(ws, sha);
@@ -175,7 +171,7 @@ export function createBlobRoutes(deps) {
 
     const found = await store.stat(ws, sha);
     if (found === null) return send(res, 404, { 'cache-control': 'no-store' });
-    // Never answered from a cache: this is the dedup probe AND the `proven`
+    // Never answered from a cache: this is the dedup probe and the `proven`
     // confirmation before a deletion, and a stale yes there is a lost file.
     return send(res, 200, {
       'content-length': String(found.bytes),
@@ -192,21 +188,18 @@ export function createBlobRoutes(deps) {
     const found = await store.stat(ws, sha);
     if (found === null) return send(res, 404, { 'cache-control': 'no-store' });
 
-    // THE PEER MAY HAVE GONE AWAY DURING THAT await, and it is the only place in
-    // `getBlob` where that can happen unobserved: everything from here down to
-    // `stream.pipe(res)` runs in one synchronous tick. `res` emits its one and
-    // only 'close' the moment the socket dies, which is BEFORE the release
-    // listeners below are attached, and an EventEmitter never replays a fired
-    // event for a listener that arrives late — so a slot taken now would never be
-    // given back. That is not a leak the process recovers from: after
+    // The peer may have gone away during that await, the only point in `getBlob`
+    // where that goes unobserved: from here to `stream.pipe(res)` is one
+    // synchronous tick. `res` emits its single 'close' when the socket dies,
+    // before the release listeners below exist, and an EventEmitter never replays
+    // a fired event, so a slot taken now would never be given back; after
     // `maxConcurrency` of them every GET and PATCH in the workspace answers 503
-    // for ever, while HEAD keeps reporting the bytes are present. `patchBlob`
-    // needs no such check because its whole body sits in a `finally`; a piped
-    // response outlives this function call, so here it has to be explicit.
+    // for ever. (`patchBlob` releases in a `finally`; a piped response outlives
+    // this call.)
     //
-    // Both halves are load-bearing. For a PIPELINED response Node leaves `res`
-    // UNdestroyed and fires no event on it at all, so only the socket knows.
-    // Nothing can be written to either state, which is why this answers nothing.
+    // Both checks are needed: for a pipelined response Node leaves `res`
+    // undestroyed and fires no event on it, so only the socket knows. Nothing can
+    // be written in either state, so nothing is answered.
     if (res.destroyed || req.socket?.destroyed) return undefined;
 
     const release = acquire(ws, req.socket);
@@ -234,7 +227,7 @@ export function createBlobRoutes(deps) {
       'content-length': String(end - start + 1),
       etag: `"${sha}"`,
       'accept-ranges': 'bytes',
-      // The bytes ARE the name, so they may be cached for ever, but only by the
+      // The bytes are the name, so they may be cached for ever, but only by the
       // caller and only for its key: a client's own cache otherwise hands them to
       // a request with a key the server would refuse.
       'cache-control': 'private, max-age=31536000, immutable',
@@ -274,7 +267,7 @@ export function createBlobRoutes(deps) {
     }
 
     try {
-      // The store makes every refusal decision BEFORE it touches the stream, so a
+      // The store makes every refusal decision before it touches the stream, so a
       // 413 or a 507 is answered without the body ever being read.
       const result = await store.appendChunk(ws, sha, {
         offset: range.start,

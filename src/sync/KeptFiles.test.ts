@@ -1,21 +1,19 @@
 // src/sync/KeptFiles.test.ts
 //
-// Group B for the escape hatch spec §5.4 and risk R6 both promise and P1 did not
-// have: `declinedPaths` / `declinedNodes` were append-only, so the first-sync
-// dialog's "You can share them later" was false and one unchecked box unshared a
-// vault's worth of notes for ever.
+// The escape hatch for kept files. Without it `declinedPaths` / `declinedNodes`
+// only grow, the first-sync dialog's "You can share them later" is false, and one
+// unchecked box unshares a vault's worth of notes for ever.
 //
-// Everything here runs against the same fakes the rest of Group B uses, and each
-// test is written so that it FAILS if the corresponding half of `KeptFiles` is
-// removed:
+// Everything here runs against the shared fakes, and each test is written so that
+// it fails if the corresponding half of `KeptFiles` is removed:
 //
 //  * clearing without unbinding a dead node turns "share this again" into "delete
-//    it after all" — test 4 watches `Deletions` for exactly that;
-//  * clearing without adopting publishes nothing at all, because a file at a dead
-//    node's path is excluded from the reconciler's step 6 by invariant I13 — tests
-//    1 and 4 assert the bytes actually reach the content doc;
+//    it after all"; test 4 watches `Deletions` for exactly that;
+//  * clearing without adopting publishes nothing at all, because the reconciler
+//    never publishes an untracked file that sits at a dead node's path; tests 1
+//    and 4 assert the bytes actually reach the content doc;
 //  * persisting after the upload would let a crash re-decline a file every peer
-//    has already seen — test 3 asserts the write lands FIRST.
+//    has already seen; test 3 asserts the write lands first.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,7 +46,7 @@ function file(d: string, n: string, extra: Partial<NodeFields> = {}): NodeFields
   return { k: 'f', d, n, g: 1, c: 0, ...extra };
 }
 
-/** A tombstone old enough that §5.6's resurrect window cannot reuse the node. */
+/** A tombstone old enough that the resurrect window cannot reuse the node. */
 function dead(f: NodeFields, by = 'Ann'): NodeFields {
   return { ...f, x: f.g, xa: NOW - 86_400_000, xb: by };
 }
@@ -249,7 +247,7 @@ test('a first-sync opt-out is listed, and sharing it publishes the file', async 
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
   h.vault.seed(`${SHARE}/Kept.md`, 'f', 'my private note');
-  // Exactly what Bootstrap's `decline` writes: the folded VAULT path, no node.
+  // Exactly what Bootstrap's `decline` writes: the folded vault path, no node.
   h.state.data.declinedPaths = [fold(`${SHARE}/Kept.md`)];
 
   // Before: the watcher refuses the path, which is what makes the state a one-way

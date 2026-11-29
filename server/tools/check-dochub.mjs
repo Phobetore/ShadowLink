@@ -1,26 +1,22 @@
 #!/usr/bin/env node
 // server/tools/check-dochub.mjs
-// `server/DocHub.js` is byte-identical to the version P3 slice 1 was measured
-// against, and this is what says so.
+// Checks that `server/DocHub.js` is byte-identical to the version the mux
+// transport was measured against.
 //
-// Why it exists. The whole P3 transport claim rests on one measured fact: the
-// mux works against an UNMODIFIED DocHub. The prototype's four phases ran the
-// shipped class, not a patched one, and the spec (§4) states the change as
-// "`server/DocHub.js` changes by ZERO lines, and the diff proves it". A claim
-// that nobody re-checks stops being true quietly, so it is checked.
+// The mux is meant to work against an unmodified DocHub, and was measured that
+// way. A claim that nobody re-checks stops being true quietly, so it is checked.
 //
-// Why a pinned hash and not `git diff`. `git diff` in CI compares the working
+// A pinned hash rather than `git diff`: `git diff` in CI compares the working
 // tree to the commit under test, so it is empty by construction and proves
 // nothing about whether the commit itself moved DocHub. A pin compares against
-// the exact bytes the measurement was taken over, on any checkout, forever, and
-// it fails in a developer's own `npm test` rather than only on a pull request.
+// the exact bytes the measurement was taken over, on any checkout, and it fails
+// in a developer's own `npm test` rather than only on a pull request.
 //
-// Why the LINE ENDINGS are normalized first. The working tree is CRLF on
-// Windows (`core.autocrlf=true`) and LF on Linux CI, so a hash over the file as
-// it sits on disk is two different numbers on two platforms. Normalizing to LF
-// and hashing that is exactly the equivalence class git itself stores — the
-// value below IS `git rev-parse HEAD:server/DocHub.js`, and this script
-// re-derives it without needing a git checkout at all.
+// Line endings are normalized first. The working tree is CRLF on Windows
+// (`core.autocrlf=true`) and LF on Linux CI, so a hash over the file as it sits
+// on disk differs between platforms. LF is what git itself stores: the value
+// below is `git rev-parse HEAD:server/DocHub.js`, and this script re-derives it
+// without needing a git checkout.
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -35,10 +31,9 @@ export const DOCHUB_PATH = join(SERVER_DIR, 'DocHub.js');
 export const DOCHUB_REPO_PATH = 'server/DocHub.js';
 
 /**
- * The git blob id of `server/DocHub.js` as P3 slice 1 measured it, at master
- * `fd06a1b`. If you are here because this failed: DocHub is not yours to change
- * on a mux slice. If a later phase genuinely changes it, that phase re-measures
- * the transport claim and updates this line in the same commit.
+ * The git blob id of `server/DocHub.js` that the mux transport was measured
+ * against. If this failed: a change that genuinely needs to touch DocHub
+ * re-measures the transport and updates this line in the same commit.
  */
 export const DOCHUB_BLOB_SHA1 = '231c3ff43bbbfa76ab1bd7de4a300059ed097ef6';
 
@@ -64,7 +59,7 @@ export function checkDocHubContent() {
 // ------------------------------------------------------------------ as a script
 
 /**
- * Run git from the REPOSITORY ROOT, not from `server/`. A `--` pathspec is
+ * Run git from the repository root, not from `server/`. A `--` pathspec is
  * resolved relative to the current directory, so running this from `server/`
  * would silently ask about `server/server/DocHub.js` — a pathspec that matches
  * nothing, an empty diff, and a check that passes by looking at nothing at all.
@@ -85,8 +80,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileUR
   }
 
   // The same question asked of git, when there is a git to ask. This catches the
-  // case the content pin cannot see on its own — a file staged or committed
-  // differently from what is on disk — and it is the spec's own sentence.
+  // case the content pin cannot see on its own: a file staged or committed
+  // differently from what is on disk.
   try {
     const committed = git(['rev-parse', `HEAD:${DOCHUB_REPO_PATH}`]);
     console.log(`committed blob id: ${committed}`);

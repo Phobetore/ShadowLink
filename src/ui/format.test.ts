@@ -33,7 +33,7 @@ test('a small non-zero size never reads as nothing', () => {
   assert.equal(formatBytes(100), '1 KB');
 });
 
-// ---------------------------------------------------------------- §7.3
+// ---------------------------------------------------------------- the synced line
 
 test('a share with nothing outstanding says plain "synced"', () => {
   assert.deepEqual(syncedStatus('Shared', []), {
@@ -42,10 +42,10 @@ test('a share with nothing outstanding says plain "synced"', () => {
   });
 });
 
-// ⚠ §7.3, and the reason the wording is in a tested function rather than inline
-// in a template string. The tree can agree on every peer that a path holds hash H
-// while exactly ONE peer holds the bytes, so an indicator that says "synced" while
-// twelve attachments were deliberately not downloaded is not shorthand — it is
+// The reason the wording is in a tested function rather than inline in a
+// template string. The tree can agree on every peer that a path holds hash H
+// while exactly one peer holds the bytes, so an indicator that says "synced" while
+// twelve attachments were deliberately not downloaded is not shorthand: it is
 // false, and false in the direction that stops the user looking for a file that
 // really is not there.
 test('a share with undownloaded attachments never says just "synced"', () => {
@@ -62,12 +62,12 @@ test('a share with undownloaded attachments never says just "synced"', () => {
   assert.match(line.tooltip, /Download attachments/);
 });
 
-// ---------------------------------------------------------------- §7.5
+// ---------------------------------------------------------------- refusals
 
 const MB = 1024 * 1024;
 
-// ⚠ §7.5 verbatim: "the fetch is refused before any request is made, with a
-// diagnostic naming the file, its size and the cap". All three have to land
+// A fetch over this device's memory cap is refused before any request is made,
+// with a diagnostic naming the file, its size and the cap. All three have to land
 // somewhere a person can read, and this is the surface they already have.
 test('an attachment this device cannot hold never reads as just "synced"', () => {
   const line = syncedStatus('Shared', [], [{ path: 'Shared/report.pdf', bytes: 40 * MB }], [],
@@ -77,13 +77,13 @@ test('an attachment this device cannot hold never reads as just "synced"', () =>
   assert.match(line.tooltip, /report\.pdf/, '§7.5: the file');
   assert.match(line.tooltip, /40 MB/, '§7.5: its size');
   assert.match(line.tooltip, /32 MB/, '§7.5: the cap');
-  // The download command tests the cap BEFORE an approval, so it cannot fetch
-  // this file however many times it is pressed. Naming it here would be the same
-  // broken promise the first-sync modal was making.
+  // The download command tests the cap before an approval, so it cannot fetch
+  // this file however many times it is pressed. Naming it here would be a
+  // promise that cannot be kept.
   assert.doesNotMatch(line.tooltip, /Download attachments/);
 });
 
-// §6.5. The one refusal of the three that nothing done on this device can lift:
+// The one refusal of the three that nothing done on this device can lift:
 // a self-hoster ran the orphan sweeper with a short TTL, or the volume lost a
 // file. Offering a Download button for it would be a button that can only fail.
 test('an attachment the store no longer holds is reported, and never offered as a download', () => {
@@ -95,9 +95,9 @@ test('an attachment the store no longer holds is reported, and never offered as 
   assert.doesNotMatch(line.tooltip, /Download attachments/);
 });
 
-// The three refusals are three different user-actionable states (§7.2, §7.4,
-// §6.5) and exactly one of them has a remedy on this device. Collapsing them into
-// one count would send the user to a command that cannot help for two of them.
+// The three refusals are three different user-actionable states and exactly one
+// of them has a remedy on this device. Collapsing them into one count would send
+// the user to a command that cannot help for two of them.
 test('the three refusals are counted apart, and only the fetchable one names the command', () => {
   const line = syncedStatus(
     'Shared',
@@ -126,18 +126,18 @@ test('a long oversized list is sampled, and says how much it left out', () => {
   assert.match(line.tooltip, /more/, 'the ones it did not list are still accounted for');
 });
 
-// ------------------------------------------- §7.3, the download commands' answer
+// ------------------------------------------------- the download commands' answer
 
 test('a command with nothing outstanding at all may say "already downloaded"', () => {
   assert.match(nothingToDownload('Shared', 'this workspace', [], []), /already downloaded/);
   assert.match(nothingToDownload('Shared', 'this note', [], []), /this note/);
 });
 
-// ⚠ The other half of the §7.3 wording rule. The download command tests the
-// memory cap BEFORE it consults an approval, so an oversized attachment is one it
-// can never fetch — and answering "every attachment here is already downloaded"
-// is the same false statement the status bar was just stopped from making, said
-// by the very command the first-sync modal sends the user to.
+// The other half of the wording rule. The download command tests the memory cap
+// before it consults an approval, so an oversized attachment is one it can never
+// fetch, and answering "every attachment here is already downloaded" would be the
+// false statement the synced line refuses to make, said by the very command the
+// first-sync modal sends the user to.
 test('a command that cannot fetch an oversized attachment never calls it downloaded', () => {
   const line = nothingToDownload('Shared', 'this note',
     [{ path: 'Shared/clip.mov', bytes: 400 * MB }], [], 32 * MB);
@@ -159,12 +159,11 @@ test('a command that cannot fetch a missing blob says so instead of claiming suc
 
 // ------------------------------------------------- the wiring these strings need
 
-// ⚠ Both functions above are only honest if their CALLER hands them everything,
-// and the caller is `main.ts` — which imports `obsidian` and so cannot be loaded
+// Both functions above are only honest if their caller hands them everything,
+// and the caller is `main.ts`, which imports `obsidian` and so cannot be loaded
 // here. Both take their extra buckets as optional parameters, so forgetting one is
 // not a type error and not a test failure: it is a status bar that says "synced"
-// beside a file that is not on the disk, which is the defect this whole section
-// exists to have ended.
+// beside a file that is not on the disk.
 const MAIN = readFileSync(fileURLToPath(new URL('../../main.ts', import.meta.url)), 'utf8');
 
 test('the status bar is handed all three buckets, not just the fetchable one', () => {
@@ -186,24 +185,22 @@ test('no download command claims an attachment is downloaded on its own authorit
   assert.match(MAIN, /nothingToDownload\(/, 'and main.ts has to actually call it');
 });
 
-// -------------------------------------------- §7.5: "on this disk, but unchecked"
+// ---------------------------------------------------- "on this disk, but unchecked"
 
 const UNCHECKABLE = [{ path: 'Shared/clip.mov', bytes: 220 * 1024 * 1024 }];
 
 /**
- * ⚠ THE FOURTH BUCKET, and the one rule that makes it different from the other
- * three: the bytes ARE here.
+ * The fourth bucket differs from the other three in one way: the bytes are here.
  *
  * Every other refusal on this page means "this version is not on this disk", so
  * they belong in the visible count and in the download command's answer. This one
- * means "the file is here and this device cannot look at it", which has three
- * consequences for the wording and each of them is a separate way to get it wrong:
+ * means "the file is here and this device cannot look at it", so its wording:
  *
- *  - It must NOT claim the file changed. The branch never computed a hash, and it
+ *  - must not claim the file changed. The branch never computed a hash, and it
  *    fires just as readily for a file nobody has touched since it arrived.
- *  - It must NOT send the user to the download command. There is nothing to
+ *  - must not send the user to the download command. There is nothing to
  *    download, and a command that answers "already downloaded" would be right.
- *  - It must say what the actual consequence is, which no other bucket has: a
+ *  - must say what the actual consequence is, which no other bucket has: a
  *    change made here cannot be detected, so it would not be shared.
  */
 test('an unchecked local attachment is a tooltip line and never a visible count', () => {
@@ -251,11 +248,10 @@ test('the unchecked bucket is added to the tooltip without disturbing the three 
 });
 
 /**
- * ⚠ And the reason this bucket is NOT folded into `unfetchableLines`.
- *
- * "Nothing in this note can be downloaded here" would be false: everything in it
- * already is. The honest answer is the one the command has always given, with the
- * consequence the user cannot otherwise learn appended to it.
+ * Why this bucket is not folded into `unfetchableLines`: "Nothing in this note
+ * can be downloaded here" would be false, since everything in it already is. The
+ * answer stays "already downloaded", with the consequence the user cannot
+ * otherwise learn appended to it.
  */
 test('a download command with only unchecked attachments still says everything is downloaded', () => {
   const answer = nothingToDownload('Shared', 'this note', [], [], 100 * 1024 * 1024, UNCHECKABLE);
@@ -294,14 +290,12 @@ test('main.ts hands the unchecked bucket to both surfaces', () => {
   assert.match(MAIN, /uncheckableAttachments/, 'and the reconciler getter has to be read');
 });
 
-// ---------------------------------------------------------------- §6.2.6, the bar
+// ---------------------------------------------------------------- parked entries
 //
-// This wording had NO test at all until it moved here, and the reason is on
-// record: it lived in `main.ts`, `main.ts` imports `obsidian`, and so the only
-// thing that could check it was a guard that reads the file as text. That guard
-// had a fail-open bug of its own. Plural forms, the branch between the two
-// parked sentences, and whether a parked entry reaches the tooltip at all were
-// all invisible — and every one of them is a sentence a user acts on.
+// This wording lives in `format.ts` because `main.ts` imports `obsidian` and
+// cannot be loaded here. Plural forms, the branch between the parked sentences,
+// and whether a parked entry reaches the tooltip at all are each a sentence a
+// user acts on.
 
 test('a parked note asks for the thing that would actually end it', () => {
   assert.equal(
@@ -335,9 +329,10 @@ test('the parked reasons are one line each, never one merged count', () => {
 });
 
 test('an empty attachment is not told to type into it', () => {
-  // I6 reaches the tooltip on the attachment arm too, and it asks for the thing
-  // that would actually end it. "It will be shared as soon as you type" is an
-  // instruction, and typing is not what puts bytes in a .png.
+  // An empty attachment is held back from publishing like an empty note, and the
+  // tooltip asks for the thing that would actually end it. "It will be shared as
+  // soon as you type" is an instruction, and typing is not what puts bytes in a
+  // .png.
   assert.equal(
     parkedLine([{ reason: 'empty-attachment' }]),
     '1 attachment is empty and has not been shared yet — it will be shared once the file '
@@ -444,8 +439,8 @@ test('a pass in flight with nothing owed says what it is doing', () => {
 });
 
 test('a parked entry never reads as waiting to upload', () => {
-  // §6.2.6. Waiting is not what fixes either park, so neither may be counted —
-  // and a bare "synced" beside a note that is not being shared is false in the
+  // Waiting is not what fixes a park, so a parked entry is never counted, and a
+  // bare "synced" beside a note that is not being shared is false in the
   // direction that stops the user looking. It reaches the tooltip and stops.
   const line = statusLine({ ...bar, parked: [{ reason: 'empty' }] });
   assert.equal(line.text, 'ShadowLink: synced', 'the count is untouched');
@@ -468,8 +463,8 @@ test('nothing parked leaves the synced line exactly as it was', () => {
 });
 
 test('the synced line is not built unless it is going to be shown', () => {
-  // It walks three attachment buckets. A paused or syncing bar has no use for it
-  // and never asked for it before this moved; the thunk keeps that true.
+  // It walks the attachment buckets, and a paused or syncing bar has no use for
+  // it: the thunk keeps it from being built there.
   let built = 0;
   const synced = (): StatusLine => { built += 1; return SYNCED; };
   statusLine({ ...bar, paused: 'stopped', synced });
@@ -530,16 +525,13 @@ test('attachments that keep failing say so, instead of syncing for ever', () => 
   );
 });
 
-// ------------------------------------------- the transport's own sentence (§4)
+// ------------------------------------------------ the transport's own sentence
 
 test('a route delivering nothing says THAT, not "could not reach the workspace"', () => {
-  // ⚠ THE STATE THE PREVIOUS ROUND LEFT WITH NOTHING TO SAY. Measured on the
-  // parent branch through a proxy that upgrades `/_mux` for real and drops every
-  // server frame: 70 s, 3 sockets, 2 idle closures, 18 frames out, 0 in, no
-  // verdict, no notice, and this bar reading "ShadowLink could not reach the
-  // workspace" while a control client synced with that same server on the
-  // per-room route. The pause is the one claim measurement has ruled out, so the
-  // specific line outranks it.
+  // A proxy that upgrades `/_mux` for real and drops every server frame leaves
+  // frames going out, none coming back, no verdict and no notice, while the same
+  // server answers on the per-room route. "Could not reach the workspace" is the
+  // one claim the probe has ruled out, so the specific line outranks the pause.
   const line = statusLine({
     ...bar,
     paused: 'ShadowLink could not reach the workspace. Editing locally; sync is paused.',
@@ -561,9 +553,8 @@ test('the sentence claims only what was measured, and names the lever', () => {
   assert.match(line, /Nothing is syncing/);
   assert.match(line, /"Use the compatibility connection"/,
     'a state with no automatic remedy must name the one the user has');
-  // ⚠ NOT A DIAGNOSIS, and this half is the whole round. Three previous versions
-  // of this state inferred a cause from how long an answer took, and every one of
-  // them told somebody their current server was old.
+  // Not a diagnosis: nothing here can see the cause, and a cause inferred from
+  // how long an answer took tells people with a current server that it is old.
   for (const forbidden of [/older/, /out of date server/, /update the server/i, /version/]) {
     assert.equal(forbidden.test(line), false,
       `the honest line made a claim about the server: ${String(forbidden)}`);
@@ -578,10 +569,9 @@ test('the count in the sentence is the link\'s own, not a fixed phrase', () => {
 });
 
 test('a route that never opened at all does not report "0 messages"', () => {
-  // ⚠ TWO DEPLOYMENTS REACH THIS STATE. One upgrades the socket and swallows
-  // every frame; the other never answers the upgrade, so nothing was ever
-  // written. Measured on the second at 12,900 ms with `framesOut` still zero,
-  // where the counted sentence is true and reads as a bug.
+  // Two deployments reach this state. One upgrades the socket and swallows every
+  // frame; the other never answers the upgrade, so nothing is ever written,
+  // `framesOut` stays zero, and the counted sentence is true but reads as a bug.
   const line = unservedLine(0);
   assert.equal(/0 message\(s\)/.test(line), false);
   assert.match(line, /not carried a single message, in either direction/);
@@ -595,17 +585,10 @@ test('no unserved state leaves every other line exactly as it was', () => {
 });
 
 test('the sentence is a function of four current facts and holds no memory', () => {
-  // ⚠ THE ROUND, IN ONE TEST. Five rounds gave this sentence a stored home and
-  // then tried to enumerate every moment it had to be taken back; each round found
-  // a real retraction, shipped it, and left the same defect in a new fork, because
-  // every retraction needed the link to still be TALKING. A path that goes dark
-  // talks to nobody: measured on the previous branch, statement at 45,170 ms, path
-  // black-holed and RST at 45,188 ms, still on the bar at 105,236 ms with
-  // `dialsRefused` 0 and the watchdog frozen at one closure.
-  //
-  // There is nothing to retract here. Each fact is read where the bar is drawn,
-  // and flipping any one of them ends the sentence in the same statement that
-  // produced it.
+  // Nothing is stored, so there is nothing to retract. A stored claim could only
+  // be taken back while the link was still talking, and a path that goes dark
+  // talks to nobody. Each fact is read where the bar is drawn, and flipping any
+  // one of them ends the sentence in the same statement that produced it.
   const live = DELIVERING_NOTHING(11);
   assert.equal(routeUnserved(live), true);
 
@@ -622,12 +605,9 @@ test('the sentence is a function of four current facts and holds no memory', () 
 });
 
 test('a probe that is not answering cannot suppress the sentence that is true', () => {
-  // ⚠ THE PRECEDENCE FAILURE, AND WHY THE ORDERING IS SAFE AGAIN. `routeUnserved`
-  // outranks `paused`, so while it was a stored record it could hide "ShadowLink
-  // could not reach the workspace" using evidence that had expired a minute
-  // earlier — measured, 60 s of it over a path that was dark the whole time. A
-  // claim that stops being computable the instant the probe stops answering cannot
-  // hide anything it can no longer support.
+  // `routeUnserved` outranks `paused`. That is safe because the claim stops being
+  // computable the instant the probe stops answering, so it cannot hide the
+  // paused line on evidence that has expired.
   const paused = 'ShadowLink could not reach the workspace. Editing locally; sync is paused.';
   const dark = statusLine({
     ...bar,
@@ -669,16 +649,12 @@ test('compatibility off adds nothing at all', () => {
 // ------------------------------------ the lever, reported as what it actually did
 
 test('the bar reports the transport that was built, never the setting alone', () => {
-  // ⚠ MEASURED IN BOTH DIRECTIONS, against a real deaf proxy. The transport is
-  // chosen once, when the plugin loads, so from the moment the toggle is touched
-  // until the reload the setting is an INTENTION and the bar was reading it as a
-  // fact. Thrown ON at 40,146 ms with no reload, one tooltip told the user to
-  // turn the setting on and, two lines later, that it was already in force and
-  // they could turn it off — while `MuxLink` was still the transport and still
-  // delivering nothing, so a user who believed "is using" never reloaded. Turned
-  // OFF at 20,138 ms in a session that started in compatibility mode, the only
-  // sentence disclosing that unopened notes were going stale simply vanished,
-  // while `mux.stats.socketsOpened` was still 0.
+  // The transport is chosen once, when the plugin loads, so from the moment the
+  // toggle is touched until the reload the setting is an intention, not a fact.
+  // Read as a fact, turning it on claims a fix is in force while `MuxLink` is
+  // still the transport and still delivering nothing, so the user never reloads;
+  // turning it off in a compatibility session drops the only sentence disclosing
+  // that unopened notes are going stale while that cost is still being paid.
   assert.equal(
     compatibilityLine({ active: false, requested: true, chosen: false }),
     COMPATIBILITY_PENDING_LINE,
@@ -721,11 +697,10 @@ test('every compatibility sentence names what to do, and none contradicts anothe
 });
 
 test('the fallback the software threw is disclosed like the one the user threw', () => {
-  // ⚠ THE SESSION PAYS THE IDENTICAL COST EITHER WAY. Before this the automatic
-  // fallback got a fifteen-second Notice and then no persistent marker at all,
-  // because the bar read the setting — which is false for a fallback nobody asked
-  // for. It names no cause: the verdict's own Notice already named one, and this
-  // line outlives it.
+  // The session pays the identical cost either way, and the setting is false for
+  // a fallback nobody asked for, so the bar has to read the transport. The line
+  // names no cause: the verdict's own Notice already named one, and this line
+  // outlives it.
   const line = statusLine({
     ...bar, compatibility: { active: true, requested: false, chosen: false },
   });
@@ -750,7 +725,7 @@ test('the pending line rides the unserved sentence, which is where it is wanted'
 });
 
 test('main.ts states the bar rather than composing it', () => {
-  // The point of the move: the strings are gone from the file no test can load.
+  // The strings belong in `format.ts`, which the suite can load, not in `main.ts`.
   assert.match(MAIN, /statusLine\(/, 'main.ts must call the tested function');
   assert.equal(
     MAIN.includes('none have come back'), false,

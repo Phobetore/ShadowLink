@@ -1,8 +1,8 @@
 // src/sync/DiskIndex.test.ts
 //
 // DiskIndex is the fold-safe substrate every reconciler occupancy check goes
-// through (invariant I11). These tests are adversarial about exactly the traps
-// its header comment calls out: a case-variant neighbour a naive lookup misses,
+// through. These tests are adversarial about the traps its header comment calls
+// out: a case-variant neighbour a naive lookup misses,
 // a share filter a naive prefix check gets wrong (`SharedNotes` vs `Shared`),
 // and folder mutations that must carry descendants without capturing a sibling
 // that merely shares a prefix (`Notes` vs `Notes2`).
@@ -33,7 +33,7 @@ test('build finds a case-variant path and literal() returns the real on-disk cas
 test('entries outside the share are excluded, including the SharedNotes/Shared prefix trap', () => {
   const idx = buildFrom((v) => {
     v.seed('Shared/a.md', 'f');
-    v.seed('SharedNotes/x.md', 'f');   // prefix trap: NOT inside `Shared`
+    v.seed('SharedNotes/x.md', 'f');   // prefix trap: not inside `Shared`
     v.seed('Other/b.md', 'f');
   });
 
@@ -57,10 +57,9 @@ test('a dot path is invisible to the index because FakeVault.list() hides it', (
     v.seed('Shared/visible.md', 'f');
   });
 
-  // list() -- and therefore build() -- never sees dot paths (VaultPort's own doc
-  // comment: "list() ... Never sees dot paths"). The reconciler's folder sweep
-  // (step 5, spec test 39) has to reach past this index and call vault.listDir()
-  // directly to see a surviving `.git`; DiskIndex by construction cannot see it.
+  // list(), and therefore build(), never sees dot paths (VaultPort's doc comment
+  // says so). The reconciler's folder sweep has to call vault.listDir() directly
+  // to see a surviving `.git`; DiskIndex by construction cannot see it.
   assert.equal(idx.hasFold('Shared/.git/config'), false);
   assert.equal(idx.hasFold('Shared/.git'), false);
   assert.equal(idx.hasFold('Shared/visible.md'), true);

@@ -1,24 +1,20 @@
 // src/sync/ObsidianStatePort.test.ts
 //
-// The adapter that persists device state (§2.5) and the offline tree snapshot
-// (§2.6), against a hand-rolled `DataAdapter`.
+// The adapter that persists device state and the offline tree snapshot, against
+// a hand-rolled `DataAdapter`.
 //
-// This header used to open "both files are written ATOMICALLY — a `.tmp` sibling,
-// then a rename over the target". They are not, and saying so is what let the
-// fake below model Node's `rename` instead of Obsidian's for three phases. Only
-// the FIRST write of each file is atomic, because only there is the destination
-// free; every write after it stages a `.tmp` and then overwrites the live file in
-// place. `ObsidianStatePort.ts`'s header carries the full reasoning, including
-// why the removal call that would change this was weighed and refused.
+// Only the first write of each file is atomic, because only there is the
+// destination free; every write after it stages a `.tmp` and then overwrites the
+// live file in place. `ObsidianStatePort.ts`'s header has the reasoning,
+// including why the removal call that would change this is not made.
 //
-// What is at stake is unchanged: a torn device-state file read back on the next
-// start is indistinguishable from a corrupt one, so `DeviceState.load`
-// cold-starts, and a cold start rebuilds `materialized`, `owned` and
-// `declinedPaths` from nothing — the client believes it owns no node at all until
-// the first reconcile finishes. A truncated tree snapshot is worse:
-// `Y.applyUpdate` throws on it.
+// What is at stake: a torn device-state file read back on the next start is
+// indistinguishable from a corrupt one, so `DeviceState.load` cold-starts, and a
+// cold start rebuilds `materialized`, `owned` and `declinedPaths` from nothing —
+// the client believes it owns no node at all until the first reconcile finishes.
+// A truncated tree snapshot is worse: `Y.applyUpdate` throws on it.
 //
-// So the assertions here are about the ORDER of the writes, the fallbacks when a
+// So the assertions here are about the order of the writes, the fallbacks when a
 // step fails, and the one answer a missing file must produce: null, never an
 // exception, because `DeviceState.load` treats an unreadable file as a cold start
 // and a throw from here would abort boot instead.
@@ -31,7 +27,7 @@ import type { DataAdapter } from 'obsidian';
 /**
  * `module.register()` and a lazy load, for the same two reasons as the vault
  * adapter's tests: the pinned `@types/node` does not declare `register`, and
- * `target: ES6` forbids top-level await. Neither file is this branch's to change.
+ * `target: ES6` forbids top-level await.
  */
 const register = (nodeModule as unknown as {
   register: (specifier: string, parentURL: string) => void;
@@ -61,24 +57,22 @@ interface Call {
 /**
  * The five `DataAdapter` methods this port uses, and nothing else.
  *
- * ⚠ `rename` MODELS OBSIDIAN'S, NOT NODE'S — and that is the whole reason this
- * defect shipped. The fake used to replace an existing destination, justified in
- * a comment as "what Node's `fs.rename` does on every platform the plugin runs
- * on". True of Node, and irrelevant: this port never calls Node. It calls
- * `vault.adapter`, and `FileSystemAdapter.prototype.rename` checks the
- * destination itself and throws BEFORE it reaches `fsPromises.rename`:
+ * `rename` models Obsidian's, not Node's. Node's `fs.rename` replaces an existing
+ * destination, but this port never calls Node. It calls `vault.adapter`, and
+ * `FileSystemAdapter.prototype.rename` checks the destination itself and throws
+ * before it reaches `fsPromises.rename`:
  *
  *     if (await this._exists(newPath, false)
  *         && (!this.insensitive || path.toLowerCase() !== newPath.toLowerCase()))
  *       throw new Error('Destination file already exists!');
  *
- * So an occupied destination is refused DETERMINISTICALLY, on every platform,
+ * So an occupied destination is refused deterministically, on every platform,
  * and the mobile adapter carries the identical check. It is not a transient
  * Windows `EPERM` and no amount of retrying will clear it. The one carve-out is
  * a rename that changes only case; `x.json.tmp` → `x.json` is never that.
  *
- * A fake that replaced the destination made every overwrite in this suite take
- * the atomic path that production has never once taken.
+ * A fake that replaced the destination would send every overwrite in this suite
+ * down an atomic path production never takes.
  */
 class FakeAdapter {
   readonly calls: Call[] = [];
@@ -95,7 +89,7 @@ class FakeAdapter {
     else this.failures.set(op, [error]);
   }
 
-  /** Make EVERY call of `op` throw — a failure no retry budget can outlast. */
+  /** Make every call of `op` throw — a failure no retry budget can outlast. */
   failAlways(op: string, error: Error): void {
     this.always.set(op, error);
   }
@@ -161,13 +155,11 @@ class FakeAdapter {
   }
 
   /**
-   * Offered so the port CAN call it, and so a test can prove it does not.
+   * Offered so the port can call it, and so a test can prove it does not.
    *
-   * Freeing the destination and then renaming into it is the one shape that would
-   * turn the in-place overwrite into something a crash cannot tear, and it is the
-   * first thing a reader of this file thinks of. `ObsidianStatePort.ts`'s header
-   * records why it was weighed and refused; the test below is what makes that
-   * decision hold rather than merely being written down.
+   * Freeing the destination and then renaming into it is the first thing a reader
+   * of this file thinks of. `ObsidianStatePort.ts`'s header says why the port does
+   * not; the test below is what holds that decision.
    */
   async remove(path: string): Promise<void> {
     this.record('remove', [path]);
@@ -216,10 +208,10 @@ test('a key that was never written reads as null, and never throws', async () =>
 
 // ---------------------------------------------------------------- the id
 
-// Same rule as `deviceStateKey`, and here for the same reason: this name is built
-// out of a string a human typed, and it is joined onto the plugin's own directory
+// Same rule as `deviceStateKey`, and for the same reason: this name is built out
+// of a string a human typed, and it is joined onto the plugin's own directory
 // with `normalizePath`, which tidies slashes and does not resolve `..`. The
-// settings tab checks the id as well, but only for ids typed since it started to.
+// settings tab checks the id as well, but not an id saved before it did.
 test('an unusable workspace id never becomes a snapshot filename', async () => {
   const { treeSnapshotKey } = await statePortModule();
 
@@ -231,10 +223,9 @@ test('an unusable workspace id never becomes a snapshot filename', async () => {
 });
 
 // The boundary itself, independent of who derived the key. Both keys this port is
-// handed are built from a charset-checked id, so nothing here should ever fire —
-// that is the point of it. A boundary that holds only while its callers are
-// correct is not a boundary, and this is the exact line where a name becomes a
-// path.
+// handed are built from a charset-checked id, so nothing here should ever fire;
+// but a boundary that holds only while its callers are correct is not a boundary,
+// and this is the line where a name becomes a path.
 test('a key that is not a plain filename is refused rather than joined onto the directory',
   async () => {
     const { adapter, port } = await makePort();
@@ -274,11 +265,8 @@ test('a write stages a .tmp sibling and renames it over the target', async () =>
   assert.equal(await port.read('state.json'), '{"v":1}');
 });
 
-// RENAMED, and the old name was the bug. It read "a second write replaces the
-// first, ATOMICALLY AGAIN" and passed only because the fake replaced an occupied
-// destination. Obsidian's adapter refuses one, so the second write has never once
-// been atomic on any machine — which is why both live vaults hold a `state-….json`
-// whose mtime is 1 ms AFTER its own `.tmp`.
+// Obsidian's adapter refuses an occupied destination, so a second write is never
+// atomic on any machine: the live file is overwritten in place.
 test('a second write cannot be atomic — Obsidian’s adapter offers no atomic overwrite', async () => {
   const { adapter, port } = await makePort();
 
@@ -301,19 +289,16 @@ test('a second write cannot be atomic — Obsidian’s adapter offers no atomic 
     'so the copy the read path falls back to is never a stale revision');
 });
 
-// THE DECISION, pinned here rather than only argued in a comment.
-//
 // The port could free the destination and rename into it, and `banned-calls`'
-// existing exemption for this file — it writes the plugin's own two files inside
-// the plugin's own directory and can name nothing of the user's — covers the
-// removal call word for word. It was refused: remove-then-rename is not atomic
-// either, it only trades a torn target for an absent one, and buying it costs a
-// hole in three separate I1 guards, one of which asserts that an adapter-shaped
+// exemption for this file — it writes the plugin's own two files inside the
+// plugin's own directory and can name nothing of the user's — covers the removal
+// call. The port does not do it: remove-then-rename is not atomic either, it only
+// trades a torn target for an absent one, and it would cost a hole in three
+// separate no-hard-delete guards, one of which asserts that an adapter-shaped
 // receiver "may never be allowlisted".
 //
-// So the overwrite is IN PLACE, on purpose, and this is the exact call sequence
-// that decision produces. A future reader who reaches for a removal to make the
-// write safe will change this list, which is where they will find out.
+// So the overwrite is in place, on purpose, and this is the call sequence it
+// produces. Reaching for a removal to make the write safe changes this list.
 test('the overwrite recycles no name: the port never removes the file it replaces', async () => {
   const { adapter, port } = await makePort();
   await port.write('state.json', 'first');
@@ -330,9 +315,9 @@ test('the overwrite recycles no name: the port never removes the file it replace
   assert.equal(await port.read('state.json'), 'second');
 });
 
-// One attempt, then the documented in-place path. The refusal is a destination
-// check inside the adapter, not a filesystem race: retrying it burns the budget
-// that the transient failures below actually need.
+// One attempt, then the in-place path. The refusal is a destination check inside
+// the adapter, not a filesystem race: retrying it burns the budget that the
+// transient failures below need.
 test('an occupied destination is refused once, not retried', async () => {
   const { adapter, port } = await makePort();
   await port.write('state.json', 'first');
@@ -387,15 +372,10 @@ test('an existing target always wins over a stale .tmp sibling', async () => {
 
 // ---------------------------------------------------------------- the rename
 
-// REPLACES 'an adapter that refuses the rename still keeps the caller’s data',
-// which asserted that a failed rename silently becomes a direct write of the LIVE
-// file and called that success. It was wrong twice over. It treated "the bytes
-// reached some file" as the property worth having, when the property this port
-// exists for is that the live file is never the half-written one; and by swallowing
-// EVERY rename error it turned a one-off transient failure — the exact `EPERM` a
-// Windows scanner produces on a file it has open — into a permanent, silent
-// downgrade for that write. The two tests below split those apart: a transient
-// failure is a retry, an unclearable one is an exception.
+// A failed rename never becomes a direct write of the live file: the property
+// this port exists for is that the live file is never the half-written one. A
+// transient failure — the `EPERM` a Windows scanner produces on a file it has
+// open — is a retry, and one that never clears is an exception.
 test('a transient rename failure is retried, not downgraded to an in-place write', async () => {
   const { adapter, port } = await makePort();
   adapter.failNext('rename', transient('EBUSY'));
@@ -431,7 +411,7 @@ test('the rename budget is finite — a permanently stuck destination does not h
   assert.equal(adapter.callsTo('rename').length, 3, 'attempted exactly the budget, then gave up');
 });
 
-// ---------------------------------------------------------------- §2.6 binary
+// ---------------------------------------------------------------- binary
 
 test('the tree snapshot round-trips through the same atomic dance', async () => {
   const { adapter, port } = await makePort();
@@ -462,10 +442,8 @@ test('a snapshot written from a view of a larger buffer keeps only its own bytes
   assert.deepEqual([...read], [1, 2, 3], 'the neighbours in the buffer are not part of the update');
 });
 
-// Was: force a failed rename and read back whatever the fallback happened to
-// leave. That tested the fallback, not the recovery. The case it MEANT to cover
-// is the crash between the staged write and the rename, so stage that state
-// directly — a complete snapshot that was never linked into place.
+// The crash between the staged write and the rename, staged directly: a complete
+// snapshot that was never linked into place.
 test('a snapshot recovers from its .tmp sibling too', async () => {
   const { adapter, port } = await makePort();
   adapter.binaries.set(`${DIR}/tree.bin.tmp`, new Uint8Array([7, 7]));
@@ -477,9 +455,9 @@ test('a snapshot recovers from its .tmp sibling too', async () => {
 
 // The binary arm has the same one atomic case and the same overwrite limitation
 // as the text arm, and `tree-<workspaceId>.bin` is the file where a torn write
-// hurts most: `Y.applyUpdate` throws on a truncated update, and §2.6's whole
-// purpose is being able to re-merge full tree history into a server whose
-// snapshot was lost.
+// hurts most: `Y.applyUpdate` throws on a truncated update, and the snapshot
+// exists so full tree history can be re-merged into a server whose own snapshot
+// was lost.
 test('a second snapshot refreshes the staged copy before overwriting the live one', async () => {
   const { adapter, port } = await makePort();
 

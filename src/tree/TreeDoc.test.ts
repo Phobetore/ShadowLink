@@ -29,11 +29,11 @@ test('createNode writes every field in ONE transaction', () => {
   assert.equal(fires, 1);
 });
 
-// `NODE_FIELD_KEYS` is an ALLOWLIST: a field missing from it is never written and
+// `NODE_FIELD_KEYS` is an allowlist: a field missing from it is never written and
 // is stripped on read, so a `b` left out of the list would leave every peer with a
-// `'b'` node carrying no bytes reference — silently, with nothing else failing.
-// Asserted through a real replica, because a projection can be right locally while
-// the CRDT holds nothing.
+// `'b'` node carrying no bytes reference, with nothing else failing. Asserted
+// through a real replica, because a projection can be right locally while the
+// CRDT holds nothing.
 test('a binary node carries its blob reference through the field allowlist and across a sync', () => {
   const ref = `${'a'.repeat(64)}:2048:-`;
   const a = new TreeDoc();
@@ -135,8 +135,8 @@ test('the unsubscribe returned by observe stops further callbacks', () => {
 
 // ---------------------------------------------------------------- convergence
 
-// The assigned hard case in miniature (spec §1.3): rename and move are disjoint
-// Y.Map keys, so both land and neither client loses the other's intent.
+// Rename and move are disjoint Y.Map keys, so both land and neither client loses
+// the other's intent.
 test('per-key LWW: A renames while B moves the same node offline, and both changes survive', () => {
   const a = new TreeDoc();
   const id = a.createNode({ k: 'f', d: 'Projects', n: 'note.md', s: 1 }, 0);
@@ -180,10 +180,10 @@ test('initMeta sets v:2 once, never clobbers existing meta, and isFutureSchema f
   assert.equal(future.isFutureSchema(), true);
 });
 
-// Spec §2.5. A P1 client reads `validateRel` as TRUE for an unrecognized kind, so
-// it would treat a `'b'` node as valid, derive no path for it, and then sweep an
-// attachment-only folder as unclaimed and empty. The version bump is what makes
-// such a client report `isFutureSchema()` and go read-only instead.
+// A client that only knows schema v:1 reads `validateRel` as true for an
+// unrecognized kind, so it would treat a `'b'` node as valid, derive no path for
+// it, and then sweep an attachment-only folder as unclaimed and empty. Stamping
+// v:2 is what makes such a client report `isFutureSchema()` and go read-only.
 test('a v:1 tree is not a future schema for this client, and v:2 is what it writes', () => {
   const old = new TreeDoc();
   old.doc.getMap('meta').set('v', 1);
@@ -217,7 +217,7 @@ test('raiseMeta on an unstamped tree records the version, and re-raising writes 
   assert.deepEqual(seen, [true]);
 
   // Idempotent: Bootstrap calls this after every proven sync, and a write per
-  // reconnect would be a tree update — and a peer-wide reconcile — for nothing.
+  // reconnect would be a tree update, and a peer-wide reconcile, for nothing.
   td.raiseMeta(2);
   assert.deepEqual(seen, [true], 'raising to the version already recorded is a no-op');
 });
@@ -276,12 +276,10 @@ test('TreeDoc adopts an existing Y.Doc and tags its own writes with LOCAL_ORIGIN
   assert.deepEqual(origins, [LOCAL_ORIGIN]);
 });
 
-// ── Regressions found in review of this slice ────────────────────────────────
-
 // The public projection filters undefined, so asserting through get() cannot tell
 // "key deleted" from "key set to undefined". A stored undefined would replicate as
-// a real CRDT key and, once tombstone clearing matters (resurrect), a peer could
-// read a node as still-deleted. Assert on the raw Y.Map.
+// a real CRDT key, and a peer could read a resurrected node as still deleted.
+// Assert on the raw Y.Map.
 test('patching a field to undefined deletes the CRDT key, not just the projection', () => {
   const a = new TreeDoc();
   const id = a.createNode({ k: 'f', d: 'Archive', n: 'k.md', x: 1, xp: 'Archive' }, 1000);
@@ -300,7 +298,7 @@ test('patching a field to undefined deletes the CRDT key, not just the projectio
   assert.equal(isLive(b.get(id)!), true);
 });
 
-// I9: handlers always run. One failing consumer must not silence structural sync.
+// Handlers always run: one failing consumer must not silence structural sync.
 test('a throwing observe subscriber does not starve the others', () => {
   const td = new TreeDoc();
   const errors: unknown[] = [];

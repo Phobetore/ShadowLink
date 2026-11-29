@@ -1,21 +1,20 @@
 // src/sync/MuxLink.test.ts
 //
-// The link, without a document in sight (P3 spec §1.1, §2, §9 slice 2).
+// The link, without a document in sight.
 //
 // `MuxLink` is deliberately ignorant of Yjs, so everything here is about the four
-// promises the spec makes for the transport itself:
+// promises the transport itself makes:
 //
 //   1. the frame is `varString(room) + varUint8Array(payload)` and nothing else;
-//   2. a room's frames reach that room's handler and NO OTHER;
-//   3. reconnect is ONE backoff loop with jitter, not one per room;
+//   2. a room's frames reach that room's handler and no other;
+//   3. reconnect is one backoff loop with jitter, not one per room;
 //   4. a server that does not speak the protocol is detected, and the link then
 //      stops rather than retrying something that will never work.
 //
-// The fourth is the one measured against a real process: a server checked out
-// from before any P3 work ACCEPTS `/_mux`, answers with a raw y-websocket
-// SyncStep1, and then ignores every frame forever. So detection cannot be "the
-// socket refused" and cannot be a timeout in the common case; the tests below pin
-// both halves of what it actually is.
+// For the fourth: a server that predates the mux accepts `/_mux`, answers with a
+// raw y-websocket SyncStep1, and then ignores every frame forever. So detection
+// cannot be "the socket refused" and cannot be a timeout in the common case; the
+// tests below pin both halves of what it actually is.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,7 +58,7 @@ function makeLink(over: Partial<MuxLinkConfig> = {}): {
     workspaceId: WORKSPACE,
     openSocket: mux.openSocket,
     random: () => 0.5,                                   // no jitter unless asked
-    // Off by default so `timers` is the BACKOFF ladder and nothing else. The
+    // Off by default so `timers` is the backoff ladder and nothing else. The
     // liveness tests below build their own link and turn the one they are about
     // back on.
     idleTimeoutMs: 0,
@@ -108,7 +107,7 @@ test('an empty payload survives the round trip — a room with nothing to say', 
 });
 
 test('a frame with bytes after the payload is REFUSED, which is half the detector', () => {
-  // ⚠ These are the measured bytes a pre-P3 server writes on connect: a raw
+  // These are the bytes a server that predates the mux writes on connect: a raw
   // y-websocket SyncStep1 for an empty document. Read as a frame it is a
   // zero-length room name, a zero-length payload — and two bytes left over. A
   // decoder that ignored the tail would hand the link a frame for a room called
@@ -116,7 +115,7 @@ test('a frame with bytes after the payload is REFUSED, which is half the detecto
   const legacyFirstMessage = bytes(0x00, 0x00, 0x01, 0x00);
   assert.equal(decodeMuxFrame(legacyFirstMessage), null);
 
-  // And it is the TAIL that is refused, not the shape: the same prefix alone
+  // And it is the tail that is refused, not the shape: the same prefix alone
   // decodes fine.
   assert.notEqual(decodeMuxFrame(bytes(0x00, 0x00)), null);
 });
@@ -167,9 +166,8 @@ test('one socket carries several rooms, and each frame reaches exactly one handl
 });
 
 test('a room that was cut goes quiet while the others keep flowing — per-room partition', () => {
-  // The capability the spec demands of `FakeMux` by name, asserted on the fake
-  // itself before anything is built on top of it: five fakes in this repo have
-  // hidden a defect by not being able to say the failure.
+  // Asserted on `FakeMux` itself before anything is built on top of it: a fake
+  // that cannot express a partition hides every defect that needs one to show.
   const { link, mux } = makeLink();
   const cut = collector();
   const live = collector();
@@ -199,7 +197,7 @@ test('a cut room stops SENDING too, so a partition is not one-directional', () =
   assert.equal(link.send('n_cut', bytes(7)), true, 'the link should still write the frame');
   const socket = mux.sockets[0];
   assert.equal(socket.sent.length, 1, 'the frame never reached the wire at all');
-  // It reached the wire and the SERVER dropped it: the room was never opened.
+  // It reached the wire and the server dropped it: the room was never opened.
   assert.equal(socket.hasRoom('n_cut'), false, 'a cut room was opened on the server');
 });
 
@@ -214,7 +212,7 @@ test('an unsubscribed room stops being delivered to, and a later frame is harmle
   assert.equal(link.roomCount, 0);
   socket.push('n_a', bytes(1));
   assert.equal(room.payloads.length, 0, 'an unsubscribed room was still delivered to');
-  // ⚠ And it did NOT read as an old server. A straggler for a room we dropped is
+  // And it did not read as an old server. A straggler for a room we dropped is
   // an ordinary in-flight frame; treating it as evidence would make every
   // unsubscribe a race that can tear the whole topology down.
   assert.equal(link.unsupportedReason, null);
@@ -226,9 +224,8 @@ test('sending on an unsubscribed handle is refused, and does not resurrect the r
   link.connect();
   subscription.unsubscribe();
 
-  // ⚠ ONE frame went, and it is the LEAVE — the only thing an unsubscribe puts on
-  // the wire, and the thing whose absence cost this slice two measured
-  // regressions. Everything after it is still refused.
+  // One frame went, and it is the leave — the only thing an unsubscribe puts on
+  // the wire. Everything after it is refused.
   assert.deepEqual(
     mux.sockets[0].sent.map((f) => ({ room: f.room, len: f.payload.byteLength })),
     [{ room: 'n_a', len: 0 }],
@@ -241,11 +238,10 @@ test('sending on an unsubscribed handle is refused, and does not resurrect the r
 });
 
 test('a second unsubscribe leaves the room once, and a room re-taken since is not left by the old handle', () => {
-  // Both halves of the guard the leave now sits inside. Idempotence, because
-  // every borrower in this codebase releases in a `finally` and several reach it
-  // twice; and ownership, because a leave written by a stale handle would close
-  // the room the CURRENT subscriber is using — a fault the old map-delete could
-  // only ever have expressed locally.
+  // Both halves of the guard around the leave. Idempotence, because every
+  // borrower in this codebase releases in a `finally` and several reach it twice;
+  // and ownership, because a leave written by a stale handle would close the room
+  // the current subscriber is using.
   const { link, mux } = makeLink();
   const first = link.subscribe('n_a', collector());
   link.connect();
@@ -263,7 +259,7 @@ test('a second unsubscribe leaves the room once, and a room re-taken since is no
 });
 
 test('a room released while the link is DOWN sends no leave, and counts none', () => {
-  // ⚠ The server closed every room on that socket when it died, so there is
+  // The server closed every room on that socket when it died, so there is
   // nothing left to leave — and going through `send` anyway would tick
   // `droppedOutbound`, turning "a write was lost" into a counter that fires on
   // every ordinary teardown.
@@ -314,11 +310,11 @@ test('a handler that throws does not take the socket or the other rooms with it'
 // ------------------------------------------------------- the two silent sinks
 
 test('a straggler for a room this link let go is COUNTED, and is still not evidence', () => {
-  // ⚠ THE FIRST OF THE TWO SINKS, and the counter exists because from slice 4 it
-  // is meant to be unreachable for a subscribed room: the link's map entry is
-  // written once at subscribe and deleted once at tombstone, and a hydrate/evict
-  // switchover never touches it. Before this number, "the subscription survived
-  // the switch" and "it was rebuilt and happened to work" were one observation.
+  // The first of the two sinks. For a subscribed room it is meant to be
+  // unreachable: the link's map entry is written once at subscribe and deleted
+  // once at tombstone, and a hydrate/evict switchover never touches it. The
+  // counter is what tells "the subscription survived the switch" apart from "it
+  // was rebuilt and happened to work".
   const { link, mux } = makeLink();
   const room = collector();
   const subscription = link.subscribe('n_a', room);
@@ -332,7 +328,7 @@ test('a straggler for a room this link let go is COUNTED, and is still not evide
 
   assert.equal(room.payloads.length, 0, 'a released room was still delivered to');
   assert.equal(link.stats.droppedNoHandler, 2, 'the sink still leaves no trace');
-  // ⚠ AND THE HALF THAT MATTERS. `droppedInbound` is the one number the verdict
+  // And the half that matters. `droppedInbound` is the one number the verdict
   // reads, and a frame for a room we ourselves subscribed proves the peer speaks
   // this protocol — the opposite of evidence against it. Folding the two together
   // would make every ordinary unsubscribe a race that can condemn the transport.
@@ -343,9 +339,9 @@ test('a straggler for a room this link let go is COUNTED, and is still not evide
 });
 
 test('a handler that throws is COUNTED once per frame, and the count is not evidence either', () => {
-  // ⚠ THE SECOND SINK. The swallow is the containment promise and it stays; what
-  // was wrong is that it left nothing behind, so a hydrate that throws lost a
-  // frame with no number moving anywhere. Slice 3's class of defect exactly.
+  // The second sink. The swallow is the containment promise; the count is what
+  // keeps a hydrate that throws from losing a frame with no number moving
+  // anywhere.
   const { link, mux } = makeLink();
   const good = collector();
   link.subscribe('n_bad', { onPayload: () => { throw new Error('boom'); } });
@@ -369,7 +365,7 @@ test('a handler that throws is COUNTED once per frame, and the count is not evid
 });
 
 test('neither sink can reach a verdict, however many times it fires', () => {
-  // The rule stated as the rule: `noteLegacyEvidence` has exactly two inputs —
+  // `noteLegacyEvidence` has exactly two inputs —
   // a message that is not a frame, and a frame for a room nothing ever asked for.
   // These two counters are neither, and a hundred of each may not add up to one.
   const { link, mux } = makeLink();
@@ -410,7 +406,7 @@ test('the ladder climbs on each failed attempt and resets when a socket opens', 
   link.connect();
 
   // Every attempt from here fails to dial at all, which is what makes the rungs
-  // observable: a dial that SUCCEEDS resets the ladder, so a fake that always
+  // observable: a dial that succeeds resets the ladder, so a fake that always
   // connects would report rung one forever and pin nothing.
   mux.refuseConnect = true;
   mux.dropSockets();
@@ -424,11 +420,9 @@ test('the ladder climbs on each failed attempt and resets when a socket opens', 
   const top = MUX_RECONNECT_BACKOFF_MS[MUX_RECONNECT_BACKOFF_MS.length - 1];
   assert.deepEqual(rungs, [...MUX_RECONNECT_BACKOFF_MS, top, top],
     'the ladder did not climb, or did not saturate at the top rung');
-  // ⚠ And the top rung is a number a person waits out. It used to be 60 s, which
-  // is four times `TREE_SYNC_TIMEOUT_MS`: an ordinary outage ending inside that
-  // window put the plugin into read-only against a server that was up. Measured
-  // before the change: 52,703 ms to resync a 30-second outage, where a
-  // `WebsocketProvider` on the same server took 649 ms.
+  // And the top rung is a number a person waits out: a rung that outlasted
+  // `TREE_SYNC_TIMEOUT_MS` would let an ordinary outage ending inside it put the
+  // plugin into read-only against a server that is up.
   assert.ok(top + top * MUX_RECONNECT_JITTER < TREE_SYNC_TIMEOUT_MS,
     `the worst-case rung ${top}ms +jitter outlasts the tree's own deadline`);
 
@@ -491,11 +485,10 @@ test('a factory that refuses to dial is one failed attempt, not a spin', () => {
 });
 
 test('connect() while the ladder is waiting does not jump the queue', () => {
-  // ⚠ Not hypothetical: `Bootstrap.connectTree` calls `connect()` on every
-  // attempt, and `onReconnect` reaches it too. If each call dialled immediately,
-  // a client whose server is down would hammer it once per bootstrap attempt and
-  // the ladder would be decoration. Found by a mutation probe — the guard
-  // survived deletion until this existed.
+  // `Bootstrap.connectTree` calls `connect()` on every attempt, and
+  // `onReconnect` reaches it too. If each call dialled immediately, a client
+  // whose server is down would hammer it once per bootstrap attempt and the
+  // ladder would be decoration.
   const { link, mux, timers } = makeLink();
   link.subscribe('_tree', collector());
   link.connect();
@@ -563,9 +556,9 @@ test('the old server ACCEPTED the socket — detection cannot be "the dial faile
   const { link, mux } = makeLegacyLink();
   link.subscribe('_tree', collector());
   link.connect();
-  // The socket really did open, and this is the measured shape: `_mux` matches a
-  // pre-P3 server's own `DOC_RE`, so the upgrade is authorised and the socket is
-  // served as an ordinary room called `_mux`.
+  // The socket really did open: `_mux` matches an older server's own `DOC_RE`,
+  // so the upgrade is authorised and the socket is served as an ordinary room
+  // called `_mux`.
   assert.equal(mux.sockets.length, 1);
   await Promise.resolve();
   assert.equal(link.unsupportedReason, 'not-a-frame');
@@ -584,11 +577,9 @@ test('a detected legacy server stops the ladder: there is nothing to retry into'
 });
 
 test('a peer that took our frames and said nothing is RETRIED, never condemned', () => {
-  // ⚠ THE RULE, in the one place it used to be broken hardest. A ten-second
-  // timer used to turn this exact state into `'silent'` — a session-long verdict
-  // reached from the absence of an answer, which then told the user their server
-  // was older than their plugin. Measured false against the shipped server behind
-  // a proxy holding its first frame; the route had already answered twice.
+  // No verdict is reached from the absence of an answer: a current server behind
+  // a proxy holding its first frame looks exactly like this, and a verdict would
+  // tell the user their server is older than their plugin.
   //
   // What silence is worth is a retry, and the retry is the liveness watchdog: at
   // the idle timeout the socket is closed and the ladder dials again, for as long
@@ -638,14 +629,11 @@ test('a peer that took our frames and said nothing is RETRIED, never condemned',
 });
 
 test('a socket closed for saying nothing REPORTS it — retrying in silence is not enough', () => {
-  // ⚠ THE HOLE THE PREVIOUS ROUND LEFT. Deleting the ten-second verdict deleted
-  // the evidence-gathering with it, and the route it left behind produced
-  // nothing at all: measured on the parent branch through a proxy that upgrades
-  // `/_mux` for real and drops every server frame, 70 s gave 3 sockets, 2 idle
-  // closures, 18 frames out, 0 in, dialsFailed 0, no probe ever built and no
-  // sentence a user could act on. A closure here is not evidence about the peer —
-  // but it IS a reason to go and ask whether the server answers anywhere else,
-  // which is the question only the bridge can put.
+  // A closure here is not evidence about the peer, but it is a reason to go and
+  // ask whether the server answers anywhere else, which is the question only the
+  // bridge can put. Without the report, a path that upgrades `/_mux` and drops
+  // every server frame retries for ever and never gives a user a sentence to act
+  // on.
   const clock = { t: 0 };
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const seen: string[] = [];
@@ -679,7 +667,7 @@ test('a socket closed for saying nothing REPORTS it — retrying in silence is n
   assert.equal(link.stats.idleClosures, 1, 'the deaf socket was never closed');
   assert.deepEqual(seen, ['unanswered'],
     `a deaf socket on a route that never served reported ${JSON.stringify(seen)}`);
-  // ⚠ AND IT IS STILL NOT A VERDICT, which is the half the last round got right.
+  // And it is still not a verdict.
   assert.equal(link.unsupportedReason, null, 'a silence condemned the route');
   assert.equal(link.routeRefused, false, 'a silence was counted as a refusal');
 });
@@ -727,12 +715,10 @@ test('a deaf socket on a route that HAS served says nothing at all', () => {
 });
 
 test('onServed fires on a FRAME, never on a socket that merely opened', () => {
-  // ⚠ MEASURED AS A DEFECT. The bridge threw its probe away the moment the mux
-  // status went `connected`, on the argument that an open socket settles the
-  // question the probe was asking. It does not: against a real server behind a
-  // proxy that upgrades `/_mux` and drops every frame, the socket opened every
-  // 1.6 s, each open destroyed the probe before it could answer, and a fresh
-  // provider was built in its place for ever while the user was told nothing.
+  // An open socket does not settle whether the route delivers: a proxy can
+  // upgrade `/_mux` and drop every frame. A bridge that threw its probe away on
+  // `connected` would, on such a path, destroy the probe on every open before it
+  // could answer, rebuild it for ever, and never tell the user anything.
   const { link, mux } = makeLink();
   let served = 0;
   link.onServed(() => { served += 1; });
@@ -744,7 +730,7 @@ test('onServed fires on a FRAME, never on a socket that merely opened', () => {
   mux.sockets[0]?.push('_tree', bytes(0, 0));
   assert.equal(served, 1);
 
-  // Once per LINK, and a late arrival is told rather than left waiting for a
+  // Once per link, and a late arrival is told rather than left waiting for a
   // transition it has already missed.
   mux.sockets[0]?.push('_tree', bytes(0, 0));
   assert.equal(served, 1, 'a second frame announced the route again');
@@ -754,7 +740,7 @@ test('onServed fires on a FRAME, never on a socket that merely opened', () => {
 });
 
 test('a message that is NOT a frame does not announce the route as served', () => {
-  // The same clause that condemns a pre-P3 server: `onServed` sits on the far side
+  // The same clause that condemns an older server: `onServed` sits on the far side
   // of the decode, so the bytes an old server writes cannot be read as delivery.
   const { link, mux } = makeLink();
   let served = 0;
@@ -767,19 +753,17 @@ test('a message that is NOT a frame does not announce the route as served', () =
 });
 
 test('the link records what arrived, and nothing it was TOLD about the route', () => {
-  // ⚠ `noteRouteUnserved` / `forgetRouteUnserved` / `routeUnserved` WERE HERE, and
-  // deleting them is this round. They were a belief about the route, stored on the
-  // link by the bridge and read back out by the status bar, and five rounds were
-  // spent trying to give it a complete set of retractions. Every one of them needed
-  // this link to still be TALKING — a frame needs a socket, a refused dial needs the
-  // path to actively reject, a condemnation needs a verdict — so a path that simply
-  // went dark left the sentence standing for as long as the session ran. Measured
-  // against real processes: earned at 45,170 ms, path black-holed and RST at
-  // 45,188 ms, still on the bar at 105,236 ms with `dialsRefused` 0.
+  // The link may not hold a belief about the route that the bridge stores on it
+  // and the status bar reads back (`noteRouteUnserved` and its kin). Such a belief
+  // needs retractions, and every retraction needs this link to still be talking —
+  // a frame needs a socket, a refused dial needs the path to actively reject, a
+  // condemnation needs a verdict — so a path that simply went dark would leave the
+  // sentence standing for as long as the session ran.
   //
-  // What is left is what this link can say about itself without inferring anything:
-  // counts of messages that actually moved, and a verdict something SAID. The
-  // sentence is composed from those where it is rendered (`src/ui/format.ts`).
+  // What the link holds is what it can say about itself without inferring
+  // anything: counts of messages that actually moved, and a verdict something
+  // said. The sentence is composed from those where it is rendered
+  // (`src/ui/format.ts`).
   const { link, mux } = makeLink();
   link.subscribe('_tree', {
     ...collector(),
@@ -830,12 +814,11 @@ test('a link that asked NOTHING is not owed an answer either — no timer condem
 });
 
 test('a route that has served this link is never reported unreachable again', () => {
-  // ⚠ MEASURED, and the second half of the same rule. `unreachable` is the
-  // bridge's verdict, but the EVIDENCE for it is a run of dials that produced no
-  // socket — which is exactly what an outage, a slept radio or a proxy restart
-  // produces on a route that works. Before this clause, five seconds of
-  // `/_mux`-only trouble demoted a session permanently, 3/3, and a flaky path
-  // demoted one that had already synced over the mux.
+  // The second half of the same rule. `unreachable` is the bridge's verdict, but
+  // the evidence for it is a run of dials that produced no socket — which is
+  // exactly what an outage, a slept radio or a proxy restart produces on a route
+  // that works. Without this clause a few seconds of `/_mux`-only trouble could
+  // permanently demote a session that had already synced over the mux.
   const { link, mux, fire } = makeLink({ unreachableDials: 2 });
   let reports = 0;
   link.onUnreachable(() => { reports += 1; });
@@ -867,13 +850,11 @@ test('a route that has NEVER served is still reported, which is what 80f needs',
 });
 
 test('the dial deadline is a PATIENCE ladder, and it resets on any socket that opens', () => {
-  // ⚠ NOT A MEASUREMENT OF ANYTHING, which is the whole difference from what this
-  // replaces. The deadline used to be raised from what the bridge's legacy probe
-  // cost, so one slow start left it widened — up to a minute — for the life of the
-  // link, and a later black hole parked a dial for that whole minute on a path
-  // that had been fast the entire time between. Here nothing is timed: each dial
-  // that ran out of time makes the next one longer, exactly as the backoff ladder
-  // makes the next wait longer, and one open socket puts it back.
+  // Nothing is timed: each dial that ran out of time makes the next one longer,
+  // exactly as the backoff ladder makes the next wait longer, and one open socket
+  // puts it back. A deadline raised from a measurement would outlive the slow
+  // start that raised it, and park a later dial that long on a path that had
+  // been fast the whole time between.
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const made: Array<MuxSocket & { fire: (event: 'open' | 'close') => void }> = [];
   const link = new MuxLink({
@@ -912,17 +893,12 @@ test('the dial deadline is a PATIENCE ladder, and it resets on any socket that o
   drain();                                             // and the second deadline elapses
   assert.equal(link.dialTimeoutMs, 12_000);
 
-  // ⚠ AND IT DOES NOT STOP THERE, WHICH IS THE CORRECTION. This line used to read
-  // `assert.equal(link.dialTimeoutMs, 12_000, 'the ladder has no top rung')` — it
-  // PINNED the ceiling, so the defect had a passing test in front of it. A path
-  // whose upgrade costs more than the top rung could never complete a dial and the
-  // retry carried the same expired deadline, so the ladder re-ran the failure for
-  // ever. Measured at these shipped constants against a healthy CURRENT server
-  // behind a proxy that merely delayed each connection by 13 s: dead across 90 s,
-  // six abandoned dials, `framesIn` 0, no probe, no verdict, no notice — where
-  // pre-slice-2 master on the same path cost 13,244 ms. Past the shipped rungs the
-  // ladder DOUBLES, which is `probeDialPatience`'s shape for `probeDialPatience`'s
-  // reason: a dial that never opened is the absence of evidence.
+  // And it does not stop there. With a ceiling at the top rung, a path whose
+  // upgrade costs more than that rung could never complete a dial: every retry
+  // carried the same expired deadline and re-ran the failure for ever. Past the
+  // shipped rungs the ladder doubles, which is `probeDialPatience`'s shape for
+  // `probeDialPatience`'s reason: a dial that never opened is the absence of
+  // evidence.
   const climbed: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     drain();                                           // rung, next dial
@@ -943,12 +919,11 @@ test('the dial deadline is a PATIENCE ladder, and it resets on any socket that o
 });
 
 test('the ladder walks the SHIPPED rungs before it doubles, and doubles from the top one', () => {
-  // ⚠ THE CONSTANT IS STILL THE CONSTANT. `dialPatience` is three lines and two of
-  // them can go wrong quietly: skipping `MUX_DIAL_PATIENCE` and doubling from the
-  // first rung (4, 8, 16, 32 — plausible, and wrong at every rung the shipped list
-  // names), or doubling from the wrong end. The case above walks the ladder through
-  // the machine; this one reads it off the constant, so a change to
-  // `MUX_DIAL_PATIENCE` moves both together and neither can drift into a number
+  // `dialPatience` can go wrong quietly in two ways: skipping `MUX_DIAL_PATIENCE`
+  // and doubling from the first rung (4, 8, 16, 32 — plausible, and wrong at every
+  // rung the shipped list names), or doubling from the wrong end. The case above
+  // walks the ladder through the machine; this one reads it off the constant, so
+  // it follows a change to `MUX_DIAL_PATIENCE` and cannot drift into a number
   // somebody typed.
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const link = new MuxLink({
@@ -985,19 +960,12 @@ test('the ladder walks the SHIPPED rungs before it doubles, and doubles from the
 });
 
 test('a path whose upgrade costs MORE than the top shipped rung still opens, and syncs', () => {
-  // ⚠ THE BLOCKER, AS A CASE. The three rungs above are the mechanism; this is the
-  // thing a person on a tether, a cold-start backend or a captive portal actually
-  // needs, and until now it could not happen at all. With a ceiling at the top
-  // rung, every dial on a path costing 13 s ran out at 12 s and the retry carried
-  // the same deadline — so the ladder re-ran the same failure for ever against a
-  // server that was up. Measured at fully shipped constants, real `server/index.js`
-  // behind a real TCP proxy forwarding every byte 13 s late: DEAD across 90 s, six
-  // abandoned dials, `framesIn` 0, no probe, no verdict, no notice — where
-  // pre-slice-2 master on the same path cost 13,244 ms. With the ladder continued:
-  // synced at 43,429 ms.
+  // The cases above are the mechanism; this is what a person on a tether, a
+  // cold-start backend or a captive portal needs: a path slower than the top
+  // shipped rung, against a server that is up, still opens a socket.
   //
-  // Here the path is modelled rather than proxied, so the number is exact: a dial
-  // OPENS `PATH` ms after it was made, and the link's own deadline is what decides
+  // The path is modelled rather than proxied, so the number is exact: a dial
+  // opens `PATH` ms after it was made, and the link's own deadline is what decides
   // whether it lives that long. Nothing about the path changes during the run — it
   // is merely slow from the first dial to the last.
   const PATH = 13_000;
@@ -1033,7 +1001,7 @@ test('a path whose upgrade costs MORE than the top shipped rung still opens, and
     if (!Number.isFinite(next)) return false;
     clock.t = next;
     // The path delivers first when both are due at the same instant: a socket that
-    // arrives exactly on the deadline is one this client did NOT have to abandon.
+    // arrives exactly on the deadline is one this client did not have to abandon.
     const arrived = live.find((d) => d.at + PATH === next);
     if (arrived !== undefined) {
       arrived.socket.readyState = 1;
@@ -1067,13 +1035,9 @@ test('a path whose upgrade costs MORE than the top shipped rung still opens, and
 });
 
 test('a dial the CLIENT abandoned is never reported as a refusal', () => {
-  // ⚠ THE RULE THIS ROUND EXISTS FOR. A black-holed upgrade and an arbitrarily
-  // slow path produce the same observation — our own deadline elapsing — and one
-  // of them is a working server. Measured on the parent branch: a path drawing
-  // 75% of its connections from 5.5-8.5 s and 25% from 1.2-2.2 s reached a
-  // permanent false `unreachable` at 14,527 ms against a server serving `/_mux`
-  // normally, with framesIn 0 and a notice blaming a proxy that was forwarding
-  // every path.
+  // A black-holed upgrade and an arbitrarily slow path produce the same
+  // observation — our own deadline elapsing — and one of them is a working
+  // server.
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const link = new MuxLink({
     serverUrl: 'ws://host:1234',
@@ -1098,26 +1062,22 @@ test('a dial the CLIENT abandoned is never reported as a refusal', () => {
   assert.ok(link.stats.dialsAbandoned >= 2, 'no dial actually ran out of time');
   assert.equal(link.stats.dialsRefused, 0, 'a deadline was counted as a refusal');
   assert.equal(link.routeRefused, false, 'a run of deadlines became something a verdict may rest on');
-  // ⚠ AND IT REPORTS NOTHING AT ALL, which is the back door this round shut. A
-  // run of expired deadlines used to reach `onUnreachable`, and through the bridge
-  // a PERMANENT user-facing sentence about the route — with no socket, no frame
-  // and no byte behind it. Measured against a healthy server serving `/_mux`
-  // correctly behind a proxy that forwarded every byte and merely delayed each
-  // connection by 13 s: "nothing is coming back on its multiplexed connection",
-  // permanently, from 26,177 ms, `dialsRefused` 0, `dialsAbandoned` 5.
+  // And it reports nothing at all. Through the bridge, `onUnreachable` becomes a
+  // permanent user-facing sentence about the route, and a run of expired
+  // deadlines has no socket, no frame and no byte behind it.
   assert.deepEqual(seen, [],
     `the client's own deadline reported on the route: ${JSON.stringify(seen)}`);
   assert.equal(link.unsupportedReason, null);
 });
 
 test('an abandoned dial breaks the refusal run, because "in a row" has to mean in a row', () => {
-  // ⚠ `routeRefused` IS THE LAST THING THAT MAY CONDEMN A ROUTE, so what it counts
-  // has to be what its own sentence says. Before this it meant "since the last
-  // open", so a path that alternated between refusing a dial and outlasting one
-  // reached the verdict on two refusals with the client's own deadlines threaded
-  // through them. A refusal does NOT reset the ladder in return: patience is about
-  // how long to hold a dial open, and shrinking it back while dials are still
-  // failing is what makes a 404 behind nine seconds of latency alternate for ever.
+  // `routeRefused` is the last thing that may condemn a route, so what it counts
+  // has to be what its own sentence says. Counted "since the last open", a path
+  // that alternated between refusing a dial and outlasting one would reach the
+  // verdict on two refusals with the client's own deadlines threaded through them.
+  // A refusal does not reset the ladder in return: patience is about how long to
+  // hold a dial open, and shrinking it back while dials are still failing is what
+  // makes a 404 behind nine seconds of latency alternate for ever.
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   let refuse = true;
   const link = new MuxLink({
@@ -1162,22 +1122,19 @@ test('an abandoned dial breaks the refusal run, because "in a row" has to mean i
 });
 
 test('a REFUSAL does not shrink the ladder back, so an alternating path still climbs', () => {
-  // ⚠ THE HALF THAT IS NOT SYMMETRIC, AND A MUTATION SWEEP FOUND IT UNCOVERED. An
-  // abandoned dial breaks the refusal run — the case above — because "in a row"
-  // has to mean in a row. The reverse is deliberately NOT true: a refusal leaves
-  // the patience ladder exactly where it is, because patience is about how long to
-  // hold one dial open and a refusal says nothing about that.
+  // The half that is not symmetric. An abandoned dial breaks the refusal run —
+  // the case above — because "in a row" has to mean in a row. The reverse is
+  // deliberately not true: a refusal leaves the patience ladder exactly where it
+  // is, because patience is about how long to hold one dial open and a refusal
+  // says nothing about that.
   //
-  // It matters more now than it did, which is why it is pinned rather than merely
-  // written down. With the ceiling gone the ladder is the only thing that lets a
-  // slow path ever open, and a path that ALTERNATES — a 404 or an RST from one
-  // hop, a 13 s connect from the next — is the ordinary shape of a proxy in front
-  // of a cold-start backend. If a refusal reset the rung, such a path could never
-  // gather two abandoned dials in a row, the ladder would sit on its first rung
-  // for ever, and the blocker would be back with the fix still in the file.
-  //
-  // The sweep's mutant is one added line in `noteFailedDial`'s refused branch. It
-  // survived every suite before this case existed.
+  // The ladder is the only thing that lets a slow path ever open, and a path that
+  // alternates — a 404 or an RST from one hop, a 13 s connect from the next — is
+  // the ordinary shape of a proxy in front of a cold-start backend. If a refusal
+  // reset the rung, such a path could never gather two abandoned dials in a row
+  // and the ladder would sit on its first rung for ever. One added line in
+  // `noteFailedDial`'s refused branch would do that, and this case is what
+  // catches it.
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   let mode: 'refuse' | 'hang' = 'hang';
   const link = new MuxLink({
@@ -1232,17 +1189,14 @@ test('a REFUSAL does not shrink the ladder back, so an alternating path still cl
 });
 
 test('a refused dial no longer carries a retraction, because there is nothing to retract', () => {
-  // ⚠ THE FASTEST OF THE FOUR RETRACTIONS, DELETED WITH THE BELIEF IT RETRACTED.
-  // A refused dial used to clear "the server answers elsewhere" one line before it
-  // reported, and it was the only retraction that fired quickly — 1,855 ms against
-  // a real killed process. It was still not enough: it needs the path to ACTIVELY
-  // REJECT, and a firewall DROP, a drained load balancer or a dead VPN refuse
-  // nothing at all. What ends the sentence now is the probe's own `synced` going
-  // false, which happens on every one of those shapes without this file knowing
-  // they exist.
+  // A refused dial clears no belief about the route, because the link holds none.
+  // A retraction tied to refusals needs the path to actively reject, and a
+  // firewall DROP, a drained load balancer or a dead VPN refuse nothing at all.
+  // What ends the sentence is the probe's own `synced` going false, which happens
+  // on every one of those shapes without this file knowing they exist.
   //
-  // What a refused dial still does is exactly what its own name says: count towards
-  // a contiguous run, and report it.
+  // What a refused dial does is exactly what its own name says: count towards a
+  // contiguous run, and report it.
   const seen: MuxRouteEvidence[] = [];
   const { link, mux, fire } = makeLink({ unreachableDials: 2 });
   link.onUnreachable((evidence) => seen.push(evidence));
@@ -1263,11 +1217,10 @@ test('a refused dial no longer carries a retraction, because there is nothing to
 });
 
 test('connect({ immediate }) jumps a dial that has already had the first rung', () => {
-  // ⚠ MEASURED AS INERT. `open()` assigns `this.socket` before the socket opens
-  // and `connect()` returns early while one exists, so a dial parked on a widened
-  // deadline swallowed every immediate request behind it: on the previous round,
-  // an eight-second black hole left a client read-only for 48,037 ms of which
-  // 40,063 ms were after the path had fully recovered.
+  // `open()` assigns `this.socket` before the socket opens and `connect()`
+  // returns early while one exists, so without this a dial parked on a widened
+  // deadline would swallow every immediate request behind it, and a client would
+  // stay read-only long after the path had recovered.
   const clock = { t: 0 };
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   let dials = 0;
@@ -1287,7 +1240,7 @@ test('connect({ immediate }) jumps a dial that has already had the first rung', 
   link.connect();
   assert.equal(dials, 1);
 
-  // ⚠ THE FIRST RUNG IS LEFT ALONE. A dial that has not had the ordinary
+  // The first rung is left alone. A dial that has not had the ordinary
   // allowance may simply be on a slow path, and replacing it with an identical
   // one is the bias the patience ladder exists to remove.
   clock.t += 3_000;
@@ -1309,7 +1262,7 @@ test('a socket that HAS answered is not demoted by a later bad frame on it', () 
   link.subscribe('_tree', collector());
   link.connect();
 
-  // One good frame is the proof, and it is proof about THIS socket.
+  // One good frame is the proof, and it is proof about this socket.
   mux.sockets[0].push('_tree', bytes(0, 0));
   assert.equal(link.unsupportedReason, null);
 
@@ -1320,14 +1273,12 @@ test('a socket that HAS answered is not demoted by a later bad frame on it', () 
 });
 
 test('the latch is PER SOCKET: a server replaced underneath a reconnect is judged again', () => {
-  // ⚠ MEASURED, and the reason the latch moved. Against real processes: a current
-  // server, then stopped, then a pre-P3 server started on the SAME port and the
-  // SAME data dir. With a link-wide latch the ladder reconnected in 180 ms, the
-  // client stayed in mux mode, `unsupportedReason` stayed null, no notice fired,
-  // `whenSynced(15000)` was false and the post-swap edit never reached the
-  // server — silently, until Obsidian was restarted. A latch cannot tell a flaky
-  // reconnect from a different process on the other end; judging each socket on
-  // what IT says can.
+  // A current server can be stopped and an older one started on the same port
+  // and the same data dir. With a link-wide latch the client would reconnect,
+  // stay in mux mode with no verdict and no notice, and its edits would silently
+  // stop reaching the server until Obsidian was restarted. A latch cannot tell a
+  // flaky reconnect from a different process on the other end; judging each
+  // socket on what it says can.
   const { link, mux, fire } = makeLink();
   const reasons: MuxUnsupportedReason[] = [];
   link.onUnsupported((reason) => reasons.push(reason));
@@ -1337,7 +1288,7 @@ test('the latch is PER SOCKET: a server replaced underneath a reconnect is judge
   mux.sockets[0].push('_tree', bytes(0, 0));
   assert.equal(link.unsupportedReason, null, 'a peer that framed correctly was condemned');
 
-  // The server goes away and something that does NOT speak the protocol comes
+  // The server goes away and something that does not speak the protocol comes
   // back on the same address.
   mux.dropSockets();
   fire();
@@ -1421,12 +1372,12 @@ test('destroy releases the rooms and the socket, and a later frame reaches nothi
   assert.equal(room.payloads.length, 0, 'a destroyed link still delivered');
 });
 
-/** A transport that accepts everything and answers nothing. */
 /** A dial that is accepted at TCP and whose upgrade is never answered. */
 function hangingSocket(): MuxSocket {
   return { ...silentSocket(), readyState: 0 };
 }
 
+/** A transport that accepts everything and answers nothing. */
 function silentSocket(): MuxSocket {
   return {
     readyState: 1,
@@ -1457,12 +1408,10 @@ test('the codec agrees with lib0 written by hand — the wire is not our own dia
  * A socket whose readyState never leaves OPEN however dead the path is, plus a
  * hand-driven clock.
  *
- * ⚠ This is the shape the whole section is about, and it is not hypothetical: a
- * dropped NAT flow, a slept laptop and a wifi handover all stop the bytes without
- * a FIN or an RST, and `readyState` has no way to say so. Measured through a TCP
- * proxy that stops forwarding in both directions: a `WebsocketProvider` on the
- * frozen path dropped its socket at 30,266 ms; a link with no watchdog reported
- * `connected` and `synced` for the whole 78 s the probe watched.
+ * This is the shape the whole section is about: a dropped NAT flow, a slept
+ * laptop and a wifi handover all stop the bytes without a FIN or an RST, and
+ * `readyState` has no way to say so. Without a watchdog the link would report
+ * `connected` and `synced` on such a path for as long as anyone watched.
  */
 function livenessLink(over: Partial<MuxLinkConfig> = {}): {
   link: MuxLink;
@@ -1526,9 +1475,8 @@ test('bytes arriving reset the watchdog — a busy link is never closed', () => 
   link.subscribe('_tree', { onPayload: () => undefined });
   link.connect();
 
-  // A frame every twelve seconds, which is FASTER than the heartbeat a real idle
-  // link already gets: measured against the real server, an idle mux link
-  // received an awareness echo every 15.03 s, six times in 95 s.
+  // A frame every twelve seconds, which is faster than the heartbeat a real idle
+  // link already gets: an awareness echo about every 15 s.
   for (let i = 0; i < 12; i++) {
     tick(3_000);
     if (i % 4 === 3) sockets[0]?.onmessage?.({ data: encodeMuxFrame('_tree', bytes(1)) });
@@ -1549,7 +1497,7 @@ test('at half the idle timeout the link asks ONE room to provoke an answer', () 
   for (let i = 0; i < 4; i++) tick(3_000);
   assert.deepEqual(probes, [], 'the link nagged a peer that had not gone quiet');
 
-  // Past half: ONE room per poll, rotating, so a single room the server has
+  // Past half: one room per poll, rotating, so a single room the server has
   // stopped serving can neither mask a live link nor condemn one.
   tick(3_000);
   tick(3_000);
@@ -1557,11 +1505,10 @@ test('at half the idle timeout the link asks ONE room to provoke an answer', () 
 });
 
 test('a dial that HANGS is a failed attempt, not a link parked forever', () => {
-  // ⚠ `open()` assigns `this.socket` before the socket opens and `connect()`
-  // refuses to dial while one exists, so a TCP connection accepted with the HTTP
-  // upgrade never answered used to park the link with no timer armed at all.
-  // Measured against a black-holed upgrade: one dial, zero timers, still one dial
-  // forty-five seconds later.
+  // `open()` assigns `this.socket` before the socket opens and `connect()`
+  // refuses to dial while one exists, so without a connect timeout a TCP
+  // connection accepted with its HTTP upgrade never answered would park the link
+  // with no timer armed at all.
   const connecting: MuxSocket[] = [];
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const link = new MuxLink({
@@ -1604,10 +1551,9 @@ test('a dial that HANGS is a failed attempt, not a link parked forever', () => {
 });
 
 test('connect({ immediate }) jumps a waiting rung; a plain connect() still does not', () => {
-  // The rung protects the RETRY LOOP from hammering a server that is down. It is
-  // not a reason to make a person wait: measured against a real 30-second outage,
-  // resync took 52,703 ms before this existed and 5 ms after, on the path
-  // `Bootstrap.connectTree` takes.
+  // The rung protects the retry loop from hammering a server that is down. It is
+  // not a reason to make a person wait, which is why `Bootstrap.connectTree`
+  // dials with `immediate`.
   const { link, mux, timers } = makeLink();
   link.subscribe('_tree', collector());
   link.connect();
@@ -1643,12 +1589,10 @@ test('recycle() throws the socket away and the ladder dials a fresh one', () => 
 // ---------------------------------------------------------------- unreachable
 
 test('dials that never OPEN are reported, and an open socket clears the count', () => {
-  // ⚠ The evidence no other route into the verdict can carry: `onClose` and the
-  // detect timer both need a socket that OPENED, so a refused or black-holed
-  // `/_mux` upgrade reached nothing at all. Measured against a real server behind
-  // a proxy answering 404 on `/_mux`: `whenSynced(15000)` false, verdict empty,
-  // notice never shown, and the link dialling for ever — while a plain per-room
-  // client on the same path synced.
+  // The evidence no other route into the verdict can carry: the others need a
+  // socket that opened, so without this a refused or black-holed `/_mux` upgrade
+  // would reach nothing at all, and the link would dial for ever while a plain
+  // per-room client on the same path synced.
   const { link, mux, fire } = makeLink({ unreachableDials: 2 });
   let reports = 0;
   link.onUnreachable(() => { reports += 1; });
@@ -1662,7 +1606,7 @@ test('dials that never OPEN are reported, and an open socket clears the count', 
   fire();
   assert.equal(reports, 2, 'the report stopped repeating while the dials kept failing');
 
-  // ⚠ And it is NOT a verdict. A server that is merely down fails dials in
+  // And it is not a verdict. A server that is merely down fails dials in
   // exactly this shape, so the link keeps its ladder and stays usable.
   assert.equal(link.unsupportedReason, null, 'failed dials condemned the server on their own');
   mux.refuseConnect = false;
@@ -1680,7 +1624,7 @@ test('markUnsupported is the one way in from outside, and it tears the link down
   link.onUnsupported((reason) => reasons.push(reason));
   link.subscribe('_tree', collector());
   link.connect();
-  // The peer HAS framed correctly; an external verdict is about the ROUTE, not
+  // The peer has framed correctly; an external verdict is about the route, not
   // about what this socket said, so the per-socket latch must not veto it.
   mux.sockets[0]?.push('_tree', bytes(0, 0));
 
@@ -1693,12 +1637,11 @@ test('markUnsupported is the one way in from outside, and it tears the link down
 });
 
 test('a close on a socket that never OPENED is a failed dial; one that opened is not', () => {
-  // ⚠ This is the exact shape a refused `/_mux` upgrade has, and the only one:
+  // This is the exact shape a refused `/_mux` upgrade has, and the only one:
   // the TCP connection is made, the HTTP upgrade is answered with a 404, and the
   // socket closes without ever reaching OPEN. A counter that read every close as
   // a failed dial would report an ordinary dropped connection as an unreachable
-  // route; one that read none of them would never see a refused upgrade at all,
-  // which is where this started.
+  // route; one that read none of them would never see a refused upgrade at all.
   const made: Array<MuxSocket & { fire: (event: 'open' | 'close') => void }> = [];
   const timers: Array<{ fn: () => void; ms: number } | undefined> = [];
   const link = new MuxLink({
@@ -1733,7 +1676,7 @@ test('a close on a socket that never OPENED is a failed dial; one that opened is
   link.subscribe('_tree', { onPayload: () => undefined });
   link.connect();
 
-  // A socket that OPENED and then dropped is an ordinary disconnection.
+  // A socket that opened and then dropped is an ordinary disconnection.
   made[0]?.fire('open');
   made[0]?.fire('close');
   assert.equal(link.stats.dialsFailed, 0, 'a dropped connection was counted as a failed dial');
@@ -1802,7 +1745,7 @@ test('a frame over the limit is not sent, is reported once, and the link stays u
   assert.equal(link.connected, true, 'one room took the link down');
   assert.equal(timers.filter((t) => t !== undefined).length, 0, 'a reconnect was scheduled');
 
-  // ⚠ Everything after it for that room is refused on this socket too, or a flush's
+  // Everything after it for that room is refused on this socket too, or a flush's
   // SyncStep1 would be answered as though the refused frame had gone.
   assert.equal(big.send(bytes(0, 0, 1, 0)), false, 'a SyncStep1 went out behind a refused frame');
   assert.equal(big.send(new Uint8Array(100)), false);

@@ -4,18 +4,15 @@ import type ShadowLinkPlugin from '../../main';
 import { isValidWorkspaceId } from '../tree/ids.ts';
 
 /**
- * The compatibility toggle's own description (P3 spec §4).
+ * The compatibility toggle's own description.
  *
- * ⚠ IT HAS TO SAY WHEN TO REACH FOR IT, WHAT IT COSTS AND HOW TO UNDO IT, and
- * the reason is that nothing in the client can decide this. A deployment may
- * accept the multiplexed upgrade and carry nothing on it, which from inside is
- * indistinguishable from a path that is simply slow; three rounds of trying to
- * tell those apart each shipped a sentence telling somebody their current server
- * was old. So the plugin states what it measured, in the status bar, and this is
- * the switch the person who knows their own deployment throws.
+ * It has to say when to reach for it, what it costs and how to undo it, because
+ * nothing in the client can decide this. A deployment may accept the multiplexed
+ * upgrade and carry nothing on it, which from inside is indistinguishable from a
+ * path that is simply slow. So the plugin states what it measured, in the status
+ * bar, and this is the switch the person who knows their own deployment throws.
  *
- * Exported so `SettingsTab.test.ts` can hold the wording, which is the whole
- * point of putting it in a constant.
+ * Exported so `SettingsTab.test.ts` can hold the wording.
  */
 export const COMPATIBILITY_DESC =
   'Use the previous, one-connection-per-note transport instead of the multiplexed one. '
@@ -39,8 +36,8 @@ const WORKSPACE_ID_REJECTED =
   + 'of them. The server refuses any other ID, and this ID also names files in this vault.';
 
 /**
- * And what it says when the ID ALREADY in `data.json` breaks the rule — hand
- * edited, or written by a build that did not check.
+ * What it says when the ID already in `data.json` breaks the rule: hand edited,
+ * or written by a build that did not check.
  *
  * Nothing was typed, so nothing was rejected; what the user needs told is why a
  * share that looks completely filled in never connects. Without this line that
@@ -54,10 +51,9 @@ const WORKSPACE_ID_STORED_BAD =
 /**
  * The one line on this screen that reports state.
  *
- * It is REFRESHED IN PLACE rather than by re-running `display()`, and that is not
- * a micro-optimisation: `display()` starts with `containerEl.empty()`, so
- * re-rendering on a keystroke would destroy the box being typed into and take
- * the caret with it.
+ * It is refreshed in place rather than by re-running `display()`, because
+ * `display()` starts with `containerEl.empty()`: re-rendering on a keystroke
+ * would destroy the box being typed into and take the caret with it.
  */
 function statusDesc(configured: boolean): string {
   return configured
@@ -99,7 +95,7 @@ export class SettingsTab extends PluginSettingTab {
       );
 
     // Declared before the four fields that refresh it, assigned where it is built:
-    // the line reports on the fields ABOVE it and is drawn below them.
+    // the line reports on the fields above it and is drawn below them.
     let syncStatus: Setting | null = null;
     const refreshStatus = (): void => {
       syncStatus?.setDesc(statusDesc(this.plugin.configured));
@@ -139,11 +135,11 @@ export class SettingsTab extends PluginSettingTab {
         });
       });
 
-    // The ID is checked HERE, at the keystroke, and an ID that fails is not
+    // The ID is checked here, at the keystroke, and an ID that fails is not
     // persisted. Everything downstream of this field is too late to be the place a
     // user finds out: `configured` would already read the share as complete, so
     // `main.ts` starts a session, the sockets open, and the server's 400 at the
-    // upgrade reaches no screen at all — the status bar just stays on "starting…".
+    // upgrade reaches no screen at all (the status bar just stays on "starting…").
     // Before even that, the ID has become `state-<id>-<device>.json` and
     // `tree-<id>.bin` inside the plugin's own directory.
     const workspaceId = new Setting(containerEl).setName('Workspace ID');
@@ -179,8 +175,8 @@ export class SettingsTab extends PluginSettingTab {
 
     containerEl.createEl('h3', { text: 'This device' });
 
-    // Spec §2.5: the device-state file is named after this id and is trusted only
-    // when it names this id back. Showing it is what makes
+    // The device-state file is named after this id and is trusted only when it
+    // names this id back. Showing it is what makes
     // `state-<workspace>-<device>.json` in the plugin folder identifiable when
     // somebody is looking at a vault that several machines have written to.
     new Setting(containerEl)
@@ -194,7 +190,7 @@ export class SettingsTab extends PluginSettingTab {
         t.setDisabled(true);
       });
 
-    // ⚠ NOT under "Shared workspace", deliberately. Every field up there must be
+    // Not under "Shared workspace", deliberately. Every field up there must be
     // typed identically by every member; this one is a fact about this device's
     // path to the server, and putting it beside them would invite somebody to
     // tell their collaborators to turn it on too.

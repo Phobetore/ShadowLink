@@ -27,8 +27,8 @@ console.log('========================================\n');
 const docHub = new DocHub(config.persistenceDir);
 const snapshots = watchSnapshots(docHub);
 
-// The content-addressed attachment store (spec §6). It shares this process and
-// this port with the relay, and nothing else: `DocHub` gains no new callers.
+// The content-addressed attachment store. It shares this process and this port
+// with the relay, and nothing else: it never calls into `DocHub`.
 const blobStore = new BlobStore(config.persistenceDir, {
   maxFileBytes: config.maxFileSizeMb * 1024 * 1024,
   maxTotalBytes: config.maxTotalStorageGb * 1024 * 1024 * 1024,
@@ -61,11 +61,10 @@ httpServer.on('upgrade', (req, socket, head) => {
     return;
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
-    // P3 spec §4. `_mux` already matches the upgrade's `DOC_RE`, so this route is
-    // purely additive: it needs no grammar change, and a client that has not been
-    // upgraded takes the branch below and cannot tell the difference. The socket
-    // is authenticated exactly once, here, by the check every other socket faces,
-    // and `result.workspaceId` is the only workspace its frames can ever reach.
+    // `_mux` matches the upgrade's `DOC_RE`, so this route needs no grammar change
+    // and a client that never names it takes the branch below unaffected. The
+    // socket is authenticated once, here, by the check every other socket faces,
+    // and `result.workspaceId` is the only workspace its frames can reach.
     if (result.docId === MUX_DOC_ID) {
       attachMux(ws, { hub: docHub, workspaceId: result.workspaceId });
       return;
@@ -77,10 +76,10 @@ httpServer.on('upgrade', (req, socket, head) => {
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
 
-// Snapshots are written on a trailing debounce (DocHub, spec §1.5), so an
-// orderly shutdown must write the tail of the window before the process goes.
-// Synchronous — and still temp-file-then-rename, so an interrupted shutdown
-// cannot leave a truncated snapshot behind either.
+// DocHub writes snapshots on a trailing debounce, so an orderly shutdown must
+// write the tail of the window before the process goes. Synchronous, and still
+// temp-file-then-rename, so an interrupted shutdown cannot leave a truncated
+// snapshot behind.
 let shuttingDown = false;
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

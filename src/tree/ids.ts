@@ -1,5 +1,5 @@
 // src/tree/ids.ts
-// Node identity and document-room naming (spec §2.1).
+// Node identity and document-room naming.
 //
 // A nodeId is 22 chars from a 62-symbol alphabet (~131 bits) drawn with
 // rejection sampling so the distribution is uniform. It deliberately excludes
@@ -11,37 +11,26 @@ const NODE_ID_LEN = 22;
 /** Matches a well-formed nodeId. */
 export const NODE_ID_RE = /^[A-Za-z0-9]{22}$/;
 
-/** The server's docId charset (server/upgradeAuth.js DOC_RE) — kept in sync deliberately. */
+/** The server's docId charset (server/upgradeAuth.js DOC_RE), kept in sync by hand. */
 export const DOC_RE = /^[A-Za-z0-9_-]{1,300}$/;
 
 /**
- * The workspaceId charset — the CLIENT's single statement of it.
+ * The workspaceId charset, the client's only statement of it.
  *
- * `server/upgradeAuth.js` states the same rule independently as `ID_RE`, and that
- * duplication is correct rather than a copy waiting to rot, because the two sit on
- * opposite sides of a trust boundary and each side has to hold on its own:
- *
- *  - the server may not assume any client checked. Anything at all can open a
- *    socket to it, and it builds `<workspaceId>/<docId>` snapshot names out of
- *    whatever arrives, which is exactly what its own header says the check is for.
- *  - the client may not lean on the server's 400 to keep it safe. By the time an
- *    upgrade is answered it has already built `state-<workspaceId>-<deviceId>.json`
- *    and `tree-<workspaceId>.bin` under `.obsidian/plugins/`, and `normalizePath`
- *    tidies slashes without resolving `..`.
- *
- * One module imported by both would make a server depend on code its untrusted
- * clients also run, which is the thing a trust boundary exists to prevent. Two
- * independent statements of one rule, each enforced on its own side, is the shape
- * that is wanted. Inside the client there is exactly one statement, and this is it.
+ * `server/upgradeAuth.js` states the same rule independently as `ID_RE` on purpose:
+ * the two sit on opposite sides of a trust boundary and each has to hold on its own.
+ * The server builds `<workspaceId>/<docId>` snapshot names from whatever any socket
+ * sends. The client has already built `state-<workspaceId>-<deviceId>.json` and
+ * `tree-<workspaceId>.bin` under `.obsidian/plugins/` before any upgrade is
+ * answered, and `normalizePath` tidies slashes without resolving `..`.
  */
 export const WORKSPACE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * Is this a workspaceId the server would accept and the filesystem can hold?
  *
- * The empty string is refused, and callers give it its own meaning: it is what
- * `ShadowLinkPlugin.configured` reads as "not set up yet", so the settings tab must
- * treat an empty field as unfinished rather than as an error.
+ * The empty string is refused, but `ShadowLinkPlugin.configured` reads it as "not
+ * set up yet", so the settings tab treats an empty field as unfinished, not an error.
  */
 export function isValidWorkspaceId(id: string): boolean {
   return WORKSPACE_ID_RE.test(id);

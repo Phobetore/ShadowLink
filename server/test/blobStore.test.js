@@ -1,5 +1,5 @@
 // server/test/blobStore.test.js
-// The content-addressed store (spec §6.4, §6.5).
+// The content-addressed store.
 //
 // The store is where "these bytes exist and they are the bytes the tree names"
 // is decided, so the cases below are weighted towards the failures that would be
@@ -95,7 +95,7 @@ test('an object round-trips and lands under two levels of fan-out', async () => 
 });
 
 test('the store is per-workspace: the same hash in another workspace is absent', async () => {
-  // Bytes are deliberately NOT shared across workspaces even though the hash is
+  // Bytes are deliberately not shared across workspaces even though the hash is
   // global. Under one shared SERVER_KEY a cross-workspace store would let any key
   // holder use HEAD to prove a specific file exists in a workspace they cannot
   // read. Duplicating the bytes is the cheaper price.
@@ -137,9 +137,9 @@ test('bytes that do not hash to the URL sha are refused with 422 and leave nothi
 });
 
 test('a mismatch detected only at the last chunk still leaves nothing behind', async () => {
-  // The single most important property of the whole store: the server rehashes
-  // what it assembled, so a client that lies about its digest — or a chunk that
-  // arrived corrupted — cannot get bad bytes into the store under a good name.
+  // The store's most important property: the server rehashes what it assembled,
+  // so a client that lies about its digest, or a chunk that arrived corrupted,
+  // cannot get bad bytes into the store under a good name.
   await withStore({}, async (store) => {
     const good = bytes(8192);
     const hash = sha256(good);
@@ -506,7 +506,7 @@ test('a rescan ignores files that are not objects at their fanned-out path', asy
     writeFileSync(join(wsDir, 'stray.txt'), 'not an object');
     mkdirSync(join(wsDir, 'zz', 'zz'), { recursive: true });
     writeFileSync(join(wsDir, 'zz', 'zz', 'nonsense'), 'not a hash');
-    // A correctly-named object in the WRONG fan-out bucket is not addressable and
+    // A correctly-named object in the wrong fan-out bucket is not addressable and
     // must not be counted either.
     const other = sha256(bytes(400, 5));
     mkdirSync(join(wsDir, '00', '00'), { recursive: true });
@@ -532,10 +532,10 @@ function seedObjects(root, perBucket = 4) {
 }
 
 test('a rescan racing a finalisation must not erase its delta', async () => {
-  // `rescan` walks the tree OUTSIDE the per-workspace usage chain and then writes
-  // an ABSOLUTE total. An upload that finalises mid-walk is therefore counted by
+  // `rescan` walks the tree outside the per-workspace usage chain and then writes
+  // an absolute total. An upload that finalises mid-walk would be counted by
   // nobody: the walk had already passed its bucket, and the absolute write lands
-  // last on the chain and overwrites the delta — in memory and in usage.json,
+  // last on the chain and overwrites the delta, in memory and in usage.json,
   // which every later delta then reads back as its base. Boot is safe because
   // `start()` completes before `listen`, but the 6-hour maintenance timer runs
   // while the server is serving uploads.
@@ -595,13 +595,13 @@ test('a real upload that finalises during a rescan is still counted exactly once
 });
 
 test('a rescan with nothing in flight still repairs a drifted total', async () => {
-  // The other half of the guard: abandoning is only acceptable because a QUIET
+  // The other half of the guard: abandoning is only acceptable because a quiet
   // rescan still does its job. This is the repair path for a total that drifted
-  // from the objects — the offline sweeper moving bytes to `.attic`, or an
-  // operator clearing objects by hand — so a guard that abandoned
+  // from the objects (the offline sweeper moving bytes to `.attic`, or an
+  // operator clearing objects by hand), so a guard that abandoned
   // unconditionally, or one left armed by a delta that has already landed, would
-  // be a silent regression here. Note the drift has to be real on disk: `rescan`
-  // deliberately skips the write when its walk agrees with the in-memory copy.
+  // fail here. The drift has to be real on disk: `rescan` deliberately skips the
+  // write when its walk agrees with the in-memory copy.
   await withStore({}, async (store, dir) => {
     const a = bytes(1500);
     const b = bytes(2500, 31);
@@ -691,9 +691,9 @@ test('the sweep can be driven on demand and reports what it removed', async () =
 test('renameWithRetry retries the transient Windows failures and then succeeds', async () => {
   // POSIX rename over an existing path cannot fail because somebody is reading the
   // destination; Windows fails with EPERM/EACCES/EBUSY when any other handle is
-  // open — an antivirus scanner, a backup agent, a concurrent reader. Here that
-  // would corrupt a store rather than a snapshot. This is the same retry DocHub
-  // carries, and the same reason: CI on windows-latest caught it.
+  // open (an antivirus scanner, a backup agent, a concurrent reader). Here that
+  // would corrupt a store rather than a snapshot. DocHub carries the same retry
+  // for the same reason.
   const attempts = [];
   let calls = 0;
   const rename = async () => {
@@ -760,10 +760,9 @@ test('a finalisation whose rename never succeeds leaves no half-stored object', 
 
 test('a finalisation retries a transient rename failure and still stores the object', async () => {
   // The unit test above proves `renameWithRetry` retries. This proves the
-  // FINALISER goes through it — the mutation that hard-codes one attempt there is
-  // invisible to every other case in this file, and on Windows it is the
-  // difference between a stored object and a lost upload under ordinary
-  // antivirus contention.
+  // finaliser goes through it: hard-coding one attempt there is invisible to
+  // every other case in this file, and on Windows it is the difference between a
+  // stored object and a lost upload under ordinary antivirus contention.
   await withStore({}, async (store) => {
     const buf = bytes(2048);
     const hash = sha256(buf);
@@ -837,7 +836,7 @@ test('a large object round-trips through many chunks', async () => {
 
 test('there is no delete API on the store', () => {
   // The server never removes a blob because a client asked. The only removals are
-  // the .part sweep and the offline admin sweeper (P2-f).
+  // the .part sweep and the offline admin sweeper.
   const names = new Set(Object.getOwnPropertyNames(BlobStore.prototype));
   for (const banned of ['delete', 'remove', 'unlink', 'destroy', 'purge']) {
     assert.equal(names.has(banned), false, `BlobStore must not expose ${banned}()`);

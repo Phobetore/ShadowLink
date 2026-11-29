@@ -1,24 +1,24 @@
 // server/test/harness/rooms.mjs
-// P3 slice 3, against real processes: `RoomRegistry` driving BOTH consumers over
-// one socket, and the fallback that keeps an old server's notes syncing.
+// `RoomRegistry` against real processes: both consumers over one socket, and the
+// fallback that keeps an old server's notes syncing.
 //
-// ⚠ WHY THESE ARE STRUCTURAL AND NOT UNIT CASES. Two of the three claims here are
-// about things a double cannot have:
+// These are structural cases rather than unit cases because two of the three
+// claims here are about things a double cannot have:
 //
-//  * THE SOCKET COUNT. It is the point of the slice, so it is taken at the socket
-//    FACTORY — the one place a socket can come into existence — with real `ws`
-//    sockets against the real `server/index.js`. `FakeMux` counts its own sockets
-//    honestly, but "one socket" against a real accept path, a real HTTP upgrade
-//    and a real `DocHub` is a different sentence.
-//  * THE OLD SERVER. Slice 2 measured that a pre-P3 server ACCEPTS
+//  * The socket count. It is taken at the socket factory, the one place a socket
+//    can come into existence, with real `ws` sockets against the real
+//    `server/index.js`. `FakeMux` counts its own sockets honestly, but "one
+//    socket" against a real accept path, HTTP upgrade and `DocHub` is a different
+//    claim.
+//  * The old server. A server that predates the mux accepts
 //    `ws://…/_mux?t=…&w=…` and serves it as an ordinary room named `_mux`, so a
-//    flag proves nothing at all here. From slice 3 the link carries the note rooms
-//    as well, and a link that server condemns makes `connect()` a permanent no-op
-//    for every one of them — so "an old server does not lose note sync" has to be
-//    asked of that server's own bytes.
+//    flag proves nothing here. The link carries the note rooms as well, and a
+//    link that server condemns makes `connect()` a permanent no-op for every one
+//    of them, so "an old server does not lose note sync" has to be asked of that
+//    server's own bytes.
 //
-// The third is the S10 fix end to end: one document, two consumers, and a peer
-// reading what they wrote through a connection neither of them owns.
+// The third: one document for one room, two consumers, and a peer reading what
+// they wrote through a connection neither of them owns.
 
 import * as Y from 'yjs';
 import { WebSocket } from 'ws';
@@ -41,7 +41,7 @@ import { FakeEditorBinding, FakeVault } from '../../../src/sync/fakes.ts';
 import { WorkspaceSession } from '../../../src/sync/WorkspaceSession.ts';
 import { TreeDoc } from '../../../src/tree/TreeDoc.ts';
 
-// The same override `muxtree.mjs` makes and for the same measured reason: Node's
+// The same override `muxtree.mjs` makes, for the same reason: Node's
 // global (undici) `WebSocket` never fires `close` on a refused connection, so the
 // per-room fallback would be a one-shot under it. Obsidian is Chromium, which
 // behaves as `ws` does.
@@ -72,15 +72,14 @@ async function until(predicate, ms) {
 }
 
 /**
- * A `MuxLink` over real `ws` sockets, counting every one it opens — and every
+ * A `MuxLink` over real `ws` sockets, counting every one it opens, and every
  * frame that arrives on one, by room.
  *
- * ⚠ THE PER-ROOM COUNT IS TAKEN AT THE SOCKET, not from `link.stats`. What 81g
- * measures is frames for a room this client has LEFT, and the link's own counters
- * cannot express that: `framesIn` is every room together, and `droppedInbound`
+ * The per-room count is taken at the socket, not from `link.stats`. 81g counts
+ * frames for a room this client has left, and the link's own counters cannot
+ * express that: `framesIn` is every room together, and `droppedInbound`
  * deliberately excludes a straggler for a room we once subscribed, which is
- * exactly what those frames are. Reading the wire is the only honest instrument,
- * and reading it is what turned "silently dropped" into a number.
+ * exactly what those frames are.
  */
 function realLink(server, workspace, opts = {}) {
   const opened = [];
@@ -125,7 +124,7 @@ function runtime(server, workspace, opts = {}) {
   };
   const { link, socketCount, framesFor } = realLink(server, workspace, opts);
   const registry = new RoomRegistry(new MuxRoomTransport(link));
-  // ⚠ THE SECOND SWITCH, wired exactly as `main.ts` wires it. Without it a server
+  // The second switch, wired as `main.ts` wires it. Without it a server
   // that cannot serve `/_mux` keeps its tree through the bridge and loses every
   // note room, because a condemned link's `connect()` is a permanent no-op.
   const switched = [];
@@ -153,9 +152,8 @@ function runtime(server, workspace, opts = {}) {
 }
 
 /**
- * The same two consumers over the COMPATIBILITY route — one `WebsocketProvider`
- * per room, which is the topology master shipped and the control every
- * measurement here is read against.
+ * The same two consumers over the compatibility route: one `WebsocketProvider`
+ * per room, the control every measurement here is read against.
  */
 function compatRuntime(config) {
   const registry = new RoomRegistry(new LegacyRoomTransport(config));
@@ -188,24 +186,20 @@ class MemoryStatePort {
 }
 
 /**
- * A runtime with the REAL `WorkspaceSession` on top of it — the layer every
- * `81x` case so far has done without.
+ * A runtime with the real `WorkspaceSession` on top of it.
  *
- * ⚠ WHY IT HAS TO EXIST, AND WHY IT IS WORTH A PROCESS. Every case above drives
- * `RegistryProviderPort` directly and calls `announcePresence` itself. That is
- * the registry's half, and it is pinned; the line that actually shipped slice 3's
- * defect is the session's — the one that used to write
- * `provider.awareness.setLocalStateField('user', …)` and announced nothing at all
- * against the null a previous departure left. It is pinned today only by a unit
- * case against a double, and a double is precisely what let that defect through
- * 1,098 green tests. With this the same question is asked of a real peer, across
- * a real server, with the session doing its own open and its own close.
+ * The other `81x` cases drive `RegistryProviderPort` directly and call
+ * `announcePresence` themselves, which pins the registry's half. The session
+ * makes its own announcement, and an announcement that writes nothing against
+ * the null a previous departure left looks right to every local object. With
+ * this the question is asked of a real peer, across a real server, with the
+ * session doing its own open and its own close.
  *
- * Everything the session needs that is not the network is a fake, exactly as the
- * unit harness builds it: the vault, the editor (which keeps a real
- * `EditorState` and runs the shipped `CodeMirrorBinding` over it), the tree and
- * the device state. The network — the part a fake cannot settle — is the caller's
- * `rt`, which is either route.
+ * Everything the session needs that is not the network is a fake, as the unit
+ * harness builds it: the vault, the editor (which keeps a real `EditorState` and
+ * runs the shipped `CodeMirrorBinding` over it), the tree and the device state.
+ * The network, the part a fake cannot settle, is the caller's `rt`, on either
+ * route.
  */
 function sessionRuntime(rt, over = {}) {
   const vault = new FakeVault();
@@ -279,12 +273,9 @@ export function registerRoomCases(getServer, basePort) {
   let legacy = null;
 
   test('81a the session and the queue share one document, one room and one socket', async () => {
-    // ⚠ THIS IS THE COUNT THE SLICE IS ABOUT. Case 80d measured that a second
-    // ROOM costs no second socket; this measures that a second CONSUMER costs no
-    // second anything. On the shipped topology before slice 3 the same two calls
-    // were a `WebsocketProvider` for the session and a pooled one for the queue —
-    // two sockets, two handshakes, and two `Y.Doc`s for one room, which is the
-    // S10 state.
+    // Case 80d measures that a second room costs no second socket; this measures
+    // that a second consumer costs no second anything: no socket, no handshake,
+    // no `Y.Doc`.
     const server = getServer();
     const workspace = 'rooms81a';
     const rt = runtime(server, workspace);
@@ -312,7 +303,8 @@ export function registerRoomCases(getServer, basePort) {
         'the seed did not reach the document the editor is bound through');
       assert.equal(await rt.docs.flush(opened.handle), true, 'the server never acknowledged it');
 
-      // And I5's guard, asked of the one document that exists.
+      // And the guard that seeds only an empty document, asked of the one
+      // document that exists.
       assert.equal(await rt.docs.insertIfEmpty(opened.handle, 'again'), false);
 
       const read = await textOnServer(server, ROOM, workspace);
@@ -329,9 +321,8 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81b the room goes when the LAST consumer lets go, against the real server', async () => {
-    // Refcount-to-zero closes, which is what both consumers already did — and the
-    // half that could not be asked before is what happens when the OTHER one is
-    // still holding it. Asked here of a real socket and a real `DocHub`.
+    // The room closes when its refcount reaches zero, and not while the other
+    // consumer still holds it. Asked of a real socket and a real `DocHub`.
     const server = getServer();
     const workspace = 'rooms81b';
     const rt = runtime(server, workspace);
@@ -343,7 +334,7 @@ export function registerRoomCases(getServer, basePort) {
       bound.doc.getText('content').insert(0, 'typed into the editor');
       assert.equal(await rt.docs.flush(opened.handle), true);
 
-      // The leaf closes. The room must NOT go: the queue is still publishing.
+      // The leaf closes. The room must not go: the queue is still publishing.
       bound.provider.destroy();
       assert.equal(rt.registry.liveDocs(ROOM), 1, 'the room went while the queue held it');
       assert.equal(rt.link.roomCount, 1, 'and its subscription with it');
@@ -365,22 +356,20 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81c a server that predates the mux keeps its NOTE sync, not only its tree', async () => {
-    // ⚠ THE ONE THE SPEC ASKED FOR BEFORE THIS SLICE FOUND IT (§4: "either
-    // `RoomRegistry` grows a second switch or an old server loses note sync
-    // entirely"). Against a REAL pre-P3 server process, because such a server
-    // ACCEPTS the `/_mux` upgrade and serves it as an ordinary room — so the
-    // failure this case exists for is silent, and a flag would prove nothing.
+    // Against a real server process that predates the mux, because such a server
+    // accepts the `/_mux` upgrade and serves it as an ordinary room: the failure
+    // this case exists for is silent, and a flag would prove nothing.
     //
-    // Without the switch: the bridge moves `_tree` to the per-room route, the
-    // link is condemned, and every note room sits on a link whose `connect()` is
-    // a permanent no-op. The document survives, the socket never comes back, and
-    // nothing the user types is ever published.
+    // Without the second switch, the bridge moves `_tree` to the per-room route,
+    // the link is condemned, and every note room sits on a link whose `connect()`
+    // is a permanent no-op. The document survives, the socket never comes back,
+    // and nothing the user types is ever published.
     const workspace = 'rooms81c';
     const rt = runtime(legacy, workspace);
     const tree = new TreeDoc();
     const treeLink = openTreeTransport(rt.link, tree.doc, rt.config, () => undefined);
     try {
-      // A room taken BEFORE the verdict, which is the ordinary case: the plugin
+      // A room taken before the verdict, which is the ordinary case: the plugin
       // opens a note while the link is still being judged.
       const bound = rt.providers.connect(ROOM);
       const doc = bound.doc;
@@ -412,7 +401,7 @@ export function registerRoomCases(getServer, basePort) {
       assert.equal(read.text, 'typed before the verdict, and after it',
         'the note never reached a server the tree was reaching perfectly well');
 
-      // The tree is fine too, which is what slice 2 already promised.
+      // The tree syncs too.
       assert.equal(await treeLink.whenSynced(8_000), true, 'the fallback never synced the tree');
 
       rt.docs.close(opened.handle);
@@ -425,9 +414,9 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81d a room acquired AFTER the verdict opens on the route that works', async () => {
-    // The other order, and it is not the same code path: the first case exercises
-    // `switchTransport` moving a live room, this one exercises the registry having
-    // taken the new transport as its default.
+    // The other order, and not the same code path: 81c exercises
+    // `switchTransport` moving a live room, this one the registry having taken the
+    // new transport as its default.
     const workspace = 'rooms81d';
     const rt = runtime(legacy, workspace);
     const tree = new TreeDoc();
@@ -453,17 +442,14 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81e the cursor set through a lease reaches a peer on EITHER route', async () => {
-    // ⚠ THE AWARENESS HAS TO BE THE REGISTRY'S ON BOTH ROUTES, and a transport that
-    // builds its own looks perfectly healthy from inside: `lease.awareness` exists,
+    // The awareness has to be the registry's on both routes, and a transport that
+    // builds its own looks healthy from inside: `lease.awareness` exists,
     // `setLocalStateField` succeeds, and the object it wrote into is one nothing
     // sends. The failure is every remote cursor disappearing, with no error
-    // anywhere — and on the compatibility route it would appear only after a
-    // fallback, on somebody else's deployment.
-    //
-    // Found by a mutation sweep: the mux half was pinned by a unit case and the
-    // LEGACY half was not, and the mutant that lets `WebsocketProvider` build its
-    // own `Awareness` survived every suite. So it is asked the way a user would
-    // notice it — a second client, on the same room, on the same server.
+    // anywhere, and on the compatibility route it would appear only after a
+    // fallback, on somebody else's deployment. A `WebsocketProvider` building its
+    // own `Awareness` is that failure, so it is asked the way a user would notice
+    // it: a second client, on the same room, on the same server.
     const server = getServer();
     const workspace = 'rooms81e';
     const config = {
@@ -501,28 +487,16 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81f a departed cursor leaves a peer AT ONCE, on either route and whoever else holds the room', async () => {
-    // ⚠ THE DEPARTURE SIDE OF 81e, and it is measured rather than asserted,
-    // because the failure it exists for is not "the cursor never goes" but "the
-    // cursor goes thirty seconds later" — which every green suite and two of
-    // three review lenses walked straight past.
+    // The departure side of 81e, measured rather than asserted, because the
+    // failure it exists for is not "the cursor never goes" but "the cursor goes
+    // thirty seconds later".
     //
-    // What it was, on the shipped branch, against this same server:
-    //
-    //   route          leaf closed          leaf closed, queue still holding
-    //   master seam        0-1 ms                       0-1 ms
-    //   compat            0-1 ms            NEVER (>45 s, and unbounded)
-    //   mux            29,842 / 29,860 ms   NEVER (>45 s, and unbounded)
-    //
-    // Two different causes with one symptom. The 29.8 s is the awareness
-    // protocol's own staleness sweep, reached because nothing ever told the
-    // server this client had left the room — `unsubscribe()` deleted a
-    // client-side map entry and wrote nothing. The NEVER is worse and is not
-    // about the mux at all: the `Awareness` is the REGISTRY's now, shared by
-    // both consumers, so the session's state outlives the leaf whenever the
-    // publish queue is still holding the same room — and `y-protocols` renews a
-    // live local state every 15 s, so the peer's 30 s sweep never fires either.
-    // On master the session owned its own provider and its own socket, and
-    // closing the leaf closed it.
+    // Two causes give that symptom. If nothing tells the server this client left
+    // the room, the peer drops the cursor only at the awareness protocol's own
+    // staleness sweep, about 30 s later. And the `Awareness` is the registry's,
+    // shared by both consumers, so the session's state outlives the leaf whenever
+    // the publish queue still holds the same room; `y-protocols` renews a live
+    // local state every 15 s, so the peer's 30 s sweep never fires at all.
     const server = getServer();
     for (const route of ['mux', 'compat']) {
       for (const holding of [false, true]) {
@@ -584,13 +558,13 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81g a room this client has left stops arriving on its socket', async () => {
-    // ⚠ THE FAN-OUT LEAK, against a real `DocHub`. With no leave on the wire the
-    // server kept this client registered in every room it had ever opened for the
-    // life of the vault socket: measured here before the verb existed, 20 frames
-    // for a departed room after 20 peer edits, dropped client-side and counted
-    // NOWHERE — `droppedInbound` stayed 0, because a straggler for a room we once
-    // subscribed is deliberately not evidence of anything. It grows with every
-    // note a session opens, and it defeats `DocHub`'s flush-on-last-peer-left.
+    // The fan-out leak, against a real `DocHub`. Without a leave on the wire the
+    // server keeps this client registered in every room it ever opened, for the
+    // life of the vault socket: every peer edit arrives for the departed room, is
+    // dropped client-side and counted nowhere, since a straggler for a room we
+    // once subscribed is deliberately not evidence of anything. That grows with
+    // every note a session opens, and it defeats `DocHub`'s flush when the last
+    // peer leaves.
     const server = getServer();
     const workspace = 'rooms81g';
     const rt = runtime(server, workspace);
@@ -645,26 +619,17 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81h a note REOPENED while another consumer holds the room is visible to a peer again', async () => {
-    // ⚠ THE ARRIVAL SIDE OF 81f, AND IT IS THE CASE 81f CANNOT REACH. Every rig
-    // this slice built opened a room once and watched it close; none of them opened
-    // it, closed it and opened it AGAIN, which is the ordinary thing a user does
-    // and the one sequence in which the departure and the announcement have to
-    // agree about what they are writing into.
+    // The arrival side of 81f, and the case 81f cannot reach: open a room, close
+    // it and open it again, which is the ordinary thing a user does and the one
+    // sequence in which the departure and the announcement have to agree about
+    // what they are writing into.
     //
-    // What it was, against this same server, before the announcement became the
-    // provider's own:
-    //
-    //   route          reopen, queue still holding the room
-    //   master seam                16 ms
-    //   compat            NEVER (watched 20 s, unbounded)
-    //   mux               NEVER (watched 20 s, unbounded)
-    //
-    // The mechanism is entirely client-side and nothing on the wire shows it: the
-    // session's teardown nulled the SHARED local state, and the next mount used
-    // `setLocalStateField`, which `y-protocols` makes a no-op when the state is
-    // null. So the reopening user edited normally — no keystroke was ever at risk —
-    // while every peer went on believing they had left, for the life of the room
-    // entry. Only a peer's view can see it; the local objects all look right.
+    // The failure is client-side and nothing on the wire shows it. A departure
+    // nulls the shared local state, and `y-protocols` makes `setLocalStateField`
+    // a no-op when the state is null, so a reopen announced that way leaves the
+    // user editing normally while every peer believes they left, for the life of
+    // the room entry. Only a peer's view can see it; the local objects all look
+    // right.
     const server = getServer();
     for (const route of ['mux', 'compat']) {
       const workspace = `rooms81h${route}`;
@@ -686,8 +651,8 @@ export function registerRoomCases(getServer, basePort) {
         if (rt.link !== null) rt.link.connect();
         assert.equal(await until(() => peer.synced, 8_000), true, `${route}: the peer never synced`);
 
-        // The publish queue takes the room FIRST and never lets go, which is what
-        // closing a note actually schedules — so the entry survives the close and
+        // The publish queue takes the room first and never lets go, which is what
+        // closing a note actually schedules, so the entry survives the close and
         // the reopen lands on the very same shared `Awareness`.
         const held = await rt.docs.openHeadless(ROOM);
         assert.equal(held.synced, true, `${route}: the queue's handle never synced`);
@@ -732,24 +697,19 @@ export function registerRoomCases(getServer, basePort) {
   });
 
   test('81j the SESSION\'s own arrive / leave / arrive is visible to a real peer, on either route', async () => {
-    // ⚠ THE HALF 81h CANNOT REACH, and the gap the slice-3 follow-up round flagged
-    // as the honest slice-4 addition. 81h drives `RegistryProviderPort` and calls
-    // `announcePresence` itself, so what it pins is the REGISTRY's write. The line
-    // that shipped the defect is the SESSION's: `doOpen` used to announce with
-    // `provider.awareness.setLocalStateField('user', …)`, which `y-protocols`
-    // makes a silent no-op against the null a previous departure left on a shared
-    // `Awareness`. Every `81x` case, and every one of 1,098 client cases, was
-    // green while a real peer saw nothing at all.
+    // The half 81h cannot reach. 81h drives `RegistryProviderPort` and calls
+    // `announcePresence` itself, so what it pins is the registry's write. The
+    // session's `doOpen` makes its own announcement, and one made with
+    // `provider.awareness.setLocalStateField('user', …)` is a silent no-op against
+    // the null a previous departure left on a shared `Awareness`, while every
+    // local object looks right.
     //
-    // So this one asks the session to do the whole thing — open the note, close
-    // it, open it again — and asks a real peer, on a real server, whether it can
-    // see the user. On BOTH routes, because a mutation sweep in slice 3 found the
-    // mux half pinned and the compatibility half not, and the mutant that
-    // survived was the one that lived on the route nobody was measuring.
+    // So the session does the whole thing (open the note, close it, open it
+    // again) and a real peer, on a real server, is asked whether it can see the
+    // user, on both routes.
     //
-    // It is a PIN ON TODAY'S BEHAVIOUR, green as written against the shipped
-    // registry: nothing in slice 4 is supposed to move it, and if slice 4 moves
-    // it, that is the finding.
+    // A pin on current behaviour, passing against the shipped registry: a change
+    // that makes it fail is the finding.
     const server = getServer();
     for (const route of ['mux', 'compat']) {
       const workspace = `rooms81j${route}`;
@@ -768,13 +728,12 @@ export function registerRoomCases(getServer, basePort) {
         const id = rt.add('note.md', 'first body', { s: 1, owned: true });
         const room = `n_${id}`;
 
-        // ⚠ The publish queue takes the room FIRST and never lets go, which is
-        // what closing a note actually schedules — so the entry survives the
+        // The publish queue takes the room first and never lets go, which is
+        // what closing a note actually schedules, so the entry survives the
         // close and the reopen lands on the very same shared `Awareness`. Without
         // a second holder the entry is destroyed at refcount zero and the
-        // `Awareness` is rebuilt with a `{}` local state, which the broken field
-        // setter can write into perfectly well. That is not the case the user
-        // hits, and it is not the one that shipped.
+        // `Awareness` is rebuilt with a `{}` local state, which even
+        // `setLocalStateField` writes into, so the failure could not show.
         const held = await rt.docs.openHeadless(room);
         assert.equal(held.synced, true, `${route}: the queue's handle never synced`);
         assert.equal(await rt.docs.insertIfEmpty(held.handle, 'first body'), true,

@@ -1,29 +1,27 @@
 // src/sync/ObsidianDocPort.test.ts
 //
-// The adapter that talks to the network, against the REAL server process — the
+// The adapter that talks to the network, against the real server process, the
 // same one the structural end-to-end suite boots (`server/test/harness/server.mjs`).
 //
-// Until this file existed, `ObsidianDocPort` was referenced by nothing but a
-// source-text lint guard: mutating `flush` to `return true` left 354 tests
-// passing. That is the single most expensive function in the branch to get wrong.
-// `flush`'s answer sets `s` on a node and `contentHash` on this device, both of
-// which claim the WORKSPACE holds the content, and a node whose `s` is set is
-// never offered for publication again by anybody (I17). A false confirmation is
-// permanent content loss, not a retry.
+// `flush` is the most expensive function here to get wrong. Its answer sets `s`
+// on a node and `contentHash` on this device, both of which claim the workspace
+// holds the content, and a node whose `s` is set is never offered for
+// publication again by anybody. A false confirmation is permanent content loss,
+// not a retry.
 //
 // So the assertions here are about the two directions of that answer:
 //
-//  * TRUE means the server really has the bytes — proven by reading them back
+//  * true means the server really has the bytes, proven by reading them back
 //    through a second, independent client rather than by trusting the port;
-//  * FALSE means anything else. Two of the tests take the connection away at the
+//  * false means anything else. Two of the tests take the connection away at the
 //    moment it matters, through a TCP proxy that can hold the client's frames
 //    and cut the socket on demand, so "the server never acknowledged this" is
 //    produced rather than simulated.
 //
 // `openHeadless` is held to the same standard: a room that genuinely holds text,
 // reached over a connection whose sync cannot complete, must report `synced:
-// false` and hand back NOTHING. An unsynced document reads as empty when it is
-// not, and seeding into that is what doubles a note on reconnect (I4).
+// false` and hand back nothing. An unsynced document reads as empty when it is
+// not, and seeding into that is what doubles a note on reconnect.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,7 +37,7 @@ import { DocLink } from '../../server/test/harness/net.mjs';
 
 const WORKSPACE = 'wsdocport';
 
-/** The server accepts `_tree` and `n_` plus 22 characters (spec test 78). */
+/** The server accepts `_tree` and `n_` plus 22 characters. */
 function room(seed: string): string {
   return `n_${seed}${'0'.repeat(22 - seed.length)}`;
 }
@@ -60,7 +58,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * A TCP proxy that can stop forwarding the CLIENT's bytes, and cut the link.
+ * A TCP proxy that can stop forwarding the client's bytes, and cut the link.
  *
  * `holdAfterChunks` is what makes "connected but never synced" reproducible: the
  * first chunk is the HTTP upgrade request, so forwarding exactly one chunk gets a
@@ -132,9 +130,8 @@ async function startProxy(targetPort: number): Promise<Proxy> {
  * The server and its proxy, booted once for the whole file.
  *
  * Lazily rather than in a `before` hook, and torn down by the last test rather
- * than an `after` one, because the pinned `@types/node` predates both — and the
- * branch's rules put `package.json` out of scope. Tests in one file run in order,
- * which is all this needs.
+ * than an `after` one, because the pinned `@types/node` predates both. Tests in
+ * one file run in order, which is all this needs.
  */
 interface Fixture {
   server: Awaited<ReturnType<typeof startServer>>;
@@ -197,7 +194,7 @@ test('flush returns true only once the server really holds the bytes', async () 
     // The whole meaning of that `true`, checked independently of the port.
     assert.equal(await textOnServer(fx, name), 'the published bytes');
 
-    // I5: a second seed into a non-empty document is refused.
+    // A second seed into a non-empty document is refused.
     assert.equal(await port.insertIfEmpty(opened.handle, 'again'), false);
     port.close(opened.handle);
     assert.equal(await port.flush(opened.handle), false, 'a released handle confirms nothing');
@@ -258,7 +255,7 @@ test('flush returns false when the server is gone', async () => {
 test('flush returns false when the socket is cut mid-flush', async () => {
   const fx = await ready();
   const name = room('cut');
-  // A long deadline: the point is that the CLOSE ends the flush, not the clock.
+  // A long deadline: the point is that the close ends the flush, not the clock.
   const port = portTo(fx, fx.proxy.port, { flushTimeoutMs: 20_000 });
   try {
     const opened = await port.openHeadless(name);
@@ -285,7 +282,7 @@ test('flush returns false when the socket is cut mid-flush', async () => {
   }
 });
 
-// -------------------------------------------------------------- I4
+// -------------------------------------------------------------- unproven sync
 
 test('openHeadless reports synced:false and withholds the text on a timeout', async () => {
   const fx = await ready();
@@ -311,7 +308,7 @@ test('openHeadless reports synced:false and withholds the text on a timeout', as
     const opened = await blind.openHeadless(name);
     assert.equal(opened.synced, false, 'a timeout is not a sync (I3/I4)');
     assert.equal(opened.text, '', 'and an unproven document is handed back empty');
-    // A handle is still returned: branching on `synced` is the CALLER's job.
+    // A handle is still returned: branching on `synced` is the caller's job.
     assert.notEqual(opened.handle, undefined);
     assert.equal(await blind.flush(opened.handle), false, 'nor can it confirm anything');
   } finally {

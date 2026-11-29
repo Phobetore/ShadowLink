@@ -1,17 +1,14 @@
 // src/sync/Reconciler.test.ts
 //
-// Spec §10 Group B, tests 19-30 and 39-43, plus test 44 (carry-forward CF-1).
-//
-// Every test drives `reconcile()` directly against the in-memory fakes: no
+// Most tests drive `reconcile()` directly against the in-memory fakes: no
 // timers, no debounce, no Yjs. That is deliberate — the reconciler is the code
 // that writes the user's real notes, and a test that needs a clock is a test
 // nobody can trust to have caught a data-loss bug.
 //
-// Two of these are load-bearing beyond their own scenario. Test 41 (twenty
-// replays produce zero mutations and byte-identical device state) and test 42
-// (the same tree changes in fifty shuffled orders converge identically) are what
-// stop the pass being "optimized" into incremental delta application, which is
-// spec risk R12.
+// Tests 41 (twenty replays produce zero mutations and byte-identical device
+// state) and 42 (the same tree changes in fifty shuffled orders converge
+// identically) are what stop the pass being "optimized" into incremental delta
+// application.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +55,7 @@ function dir(d: string, n: string, extra: Partial<NodeFields> = {}): NodeFields 
   return { k: 'd', d, n, g: 1, c: 0, ...extra };
 }
 
-/** Tombstone a node exactly as §5.3 does: x = g, plus the display-only fields. */
+/** Tombstone a node: x = g, plus the display-only fields. */
 function dead(f: NodeFields): NodeFields {
   return { ...f, x: f.g, xa: NOW - 60_000, xb: 'Ann' };
 }
@@ -111,10 +108,7 @@ function wrapVault(inner: FakeVault, overrides: Partial<VaultPort>): VaultPort {
  * A ticket book that remembers what was armed.
  *
  * The reconciler clears the whole book in its `finally`, so "was a ticket armed
- * before that write?" cannot be answered after the pass by looking at the book —
- * and the echo it suppresses belongs to a handler (`onModify`) that does not
- * exist until P2-d. Recording the arms is the only way to hold this slice to a
- * promise the next one depends on.
+ * before that write?" cannot be answered after the pass by looking at the book.
  */
 class RecordingTickets extends Tickets {
   readonly armed: string[] = [];
@@ -245,7 +239,7 @@ test('20: a content doc that did not sync creates nothing and is retried', async
   const id = nid('A');
   h.nodes.set(id, file('', 'note.md', { s: 1 }));
   h.docs.setText(`n_${id}`, 'real content');
-  h.docs.setSynced(`n_${id}`, false);              // a timeout is not a sync (I4)
+  h.docs.setSynced(`n_${id}`, false);              // a timeout is not a sync
 
   const first = await h.reconciler.reconcile('sync');
 
@@ -420,7 +414,7 @@ test('27: a crash between stageOut and unstageAll loses nothing', async () => {
     },
   });
 
-  // The state port writes into the SAME log, so the journal-before-move ordering
+  // The state port writes into the same log, so the journal-before-move ordering
   // is observable rather than assumed.
   const port = new MemoryStatePort(log);
   const state = new DeviceState(port, 'device-1', 'ws-1', () => NOW, 0);
@@ -442,7 +436,7 @@ test('27: a crash between stageOut and unstageAll loses nothing', async () => {
 
   await crashed.reconcile('remote');
 
-  // The journal is written BEFORE the move, so a crash between the two is replayable.
+  // The journal is written before the move, so a crash between the two is replayable.
   assert.equal(log[0], 'state:write', 'device state was persisted before any rename');
   assert.equal(log[1], 'vault:rename:1');
   const journalled = JSON.parse(port.writes[0]) as { staging: Record<string, unknown> };
@@ -718,7 +712,7 @@ test('43: every createFolder the pass issues is covered by an armed ticket', asy
   assert.equal(h.tickets.size(), 0, 'the finally block cleared every armed ticket');
 });
 
-// ---------------------------------------------------------------- 44: carry-forward CF-1
+// ---------------------------------------------------------------- 44: a suffixed dead file
 
 test('44: a collision-suffixed dead file is not republished', async () => {
   const h = makeHarness();
@@ -738,8 +732,8 @@ test('44: a collision-suffixed dead file is not republished', async () => {
   assert.equal(h.state.data.materialized[high], 'Shared/todo (2).md');
 
   // The high node is tombstoned; its file survives on disk (the user declined the
-  // delete, or the deletion pass was interrupted). `deadFold` only knows the PLAIN
-  // path `Shared/todo.md`, which a LIVE node still owns — so only the device
+  // delete, or the deletion pass was interrupted). `deadFold` only knows the plain
+  // path `Shared/todo.md`, which a live node still owns — so only the device
   // state's record of where the dead node actually lived can save this file.
   h.nodes.set(high, dead(file('', 'todo.md', { s: 1 })));
   h.published.length = 0;
@@ -829,12 +823,12 @@ test('the deletion collaborator receives the context its slice needs', async () 
 
 // ---------------------------------------------------------------- step 4, wired for real
 //
-// Everything above drives step 4 as a stub. These three run the REAL `Deletions`
+// Everything above drives step 4 as a stub. These tests run the real `Deletions`
 // inside a full pass, because the collaborator and the pass have to agree about
 // four things that neither one can verify alone: which path a dead node actually
 // occupies, that the disk index stays in step, that a failing removal is
 // contained rather than fatal, and that nothing removed here is handed straight
-// back to the publisher in the same pass (I13).
+// back to the publisher in the same pass.
 
 interface Wired {
   h: Harness;
@@ -978,7 +972,7 @@ test('a collision-suffixed dead node is removed where it actually sits, and step
     'Shared/note (2).md': 'from B',
   });
 
-  // The dead node's DERIVED path is `Shared/note.md` — the live node's file. Only
+  // The dead node's derived path is `Shared/note.md` — the live node's file. Only
   // `state.materialized` knows it actually lives at the suffixed path, and keying
   // on anything else here removes somebody else's note.
   h.nodes.set(high, dead(file('', 'note.md', { s: 1 })));
@@ -1039,14 +1033,12 @@ test('a wired bulk batch is refused wholesale and never re-prompts', async () =>
   assert.equal(Object.keys(inShare(h.vault)).length, 12, 'every local copy is still there');
 });
 
-// ---------------------------------------------------------------- §5.5: awaiting an unshare answer
+// ---------------------------------------------------------------- awaiting an unshare answer
 
 // The watcher parks a node in `pendingDecision` from the moment the user drags it
-// out of the share until they answer "stop sharing?". Spec §5.5: while it sits
-// there the reconciler must treat it exactly like an INVALID node — do nothing,
-// report it, and above all do not put the file back where the user just took it
-// from. These four tests are the only thing standing between an open modal and a
-// pass that undoes the user's drag.
+// out of the share until they answer "stop sharing?". While it sits there the
+// reconciler treats it exactly like an invalid node: do nothing, report it, and
+// above all do not put the file back where the user just took it from.
 
 test('a node awaiting an unshare decision is never materialized, and converges once answered', async () => {
   const frozen = new Set<string>();
@@ -1165,13 +1157,11 @@ test('an unshared FOLDER and its cascade are frozen together, implying nothing o
   assert.deepEqual(r.diagnostics.invalid, [folder, child].sort());
 });
 
-// ---------------------------------------------------------------- CF-4: file vs implied folder
+// ---------------------------------------------------------------- file vs implied folder
 
-// Carry-forward CF-4, closed. `Notes.md` is claimed by a file node AND implied as
-// an ancestor folder by another node's `d`. Before the fix `adopt` refused the
-// folder as "not a file" and the item landed in `failures` on EVERY pass, for
-// ever. The folder wins — it is a container other nodes live inside — and the
-// file materializes at a deterministic suffix instead.
+// `Notes.md` is claimed by a file node and implied as an ancestor folder by
+// another node's `d`. The folder wins — it is a container other nodes live
+// inside — and the file materializes at a deterministic suffix instead.
 
 test('CF-4: a file colliding with an implied folder is suffixed, not failed for ever', async () => {
   const h = makeHarness();
@@ -1216,7 +1206,7 @@ test('CF-4: a file colliding with an implied folder is suffixed, not failed for 
  *
  * `s: 1` is set at the same moment because the publish queue seeds the content
  * doc and patches `s` before the next pass runs; the point of the fixture is the
- * BINDING, and a node without `s` would never reach `desired` and so could never
+ * binding, and a node without `s` would never reach `desired` and so could never
  * exercise the mount guard that the missing binding trips.
  */
 function publisher(h: Harness): (paths: string[]) => Promise<void> {
@@ -1254,7 +1244,7 @@ test('a first join that publishes its own notes keeps the bindings the pass crea
     'the bindings step 6 created survive the pass that created them',
   );
 
-  // The very next pass is the one that used to wedge the client for the session.
+  // The very next pass is the one the mount guard would refuse if those bindings were lost.
   const second = await h.reconciler.reconcile('remote');
 
   assert.equal(second.ran, true, 'the mount guard must not fire on a client that just published');
@@ -1273,7 +1263,7 @@ test('a transient content-doc failure on first join is not evidence of a wrong m
   for (let i = 0; i < ids.length; i++) {
     h.nodes.set(ids[i], file('', names[i], { s: 1 }));
     h.docs.setText(`n_${ids[i]}`, `body of ${names[i]}`);
-    h.docs.setSynced(`n_${ids[i]}`, false);        // the transient condition I4 requires us to tolerate
+    h.docs.setSynced(`n_${ids[i]}`, false);        // a transient condition the pass must tolerate
     seeded[`${SHARE}/${names[i]}`] = `body of ${names[i]}`;
     h.vault.seed(`${SHARE}/${names[i]}`, 'f', `body of ${names[i]}`);
   }
@@ -1351,12 +1341,10 @@ test('clearReadOnly resumes a self-diagnosed pause but an imposed one survives i
 
 // ---------------------------------------------------------------- the directory a rename empties
 
-// A folder rename converges as one `d`/`n` rewrite per node (spec §4.1):
-// `applyMoves` relocates the FILES, and step 1 creates the folder they are moving
-// into. Nothing relocates the directory itself, so the old one is left standing —
-// and step 5's sweep only ever visited folders whose NODE was dead, which a
-// renamed folder's is not. Every peer that did not perform the rename accumulated
-// one empty directory per rename, permanently.
+// A folder rename converges as one `d`/`n` rewrite per node: `applyMoves`
+// relocates the files, and step 1 creates the folder they are moving into.
+// Nothing relocates the directory itself, so the old one has to be swept as a
+// directory the pass emptied, although its folder node is not dead.
 
 test('a remote folder rename removes the directory it emptied', async () => {
   const h = makeHarness();
@@ -1408,7 +1396,7 @@ test('a directory a rename emptied is kept when a dot path is still inside it', 
 
   await h.reconciler.reconcile('bootstrap');
   // Invisible to `vault.list()` and therefore to the DiskIndex; visible to
-  // `listDir`, which is exactly why emptiness is decided by the adapter (I2).
+  // `listDir`, which is exactly why emptiness is decided by the adapter.
   h.vault.seed('Shared/X/.git/config', 'f', 'gitdir');
 
   h.nodes.set(folder, dir('', 'Y'));
@@ -1433,7 +1421,7 @@ test('a directory a live node still claims is never swept, even after a move out
 
   await h.reconciler.reconcile('bootstrap');
 
-  // Only the FILE moves out; the folder node is untouched and still wants to exist.
+  // Only the file moves out; the folder node is untouched and still wants to exist.
   h.nodes.set(note, file('', 'a.md', { s: 1 }));
 
   const r = await h.reconciler.reconcile('remote');
@@ -1455,7 +1443,7 @@ test('a renamed folder that never held a file still leaves no directory behind',
   await h.reconciler.reconcile('bootstrap');
   assert.deepEqual(foldersIn(h.vault), ['Shared/X', 'Shared/X/inner']);
 
-  // No file ever lived in here, so nothing MOVES: the whole rename is two `d`/`n`
+  // No file ever lived in here, so nothing moves: the whole rename is two `d`/`n`
   // rewrites and two `createFolder` calls, and the old pair is left standing.
   h.nodes.set(outer, dir('', 'Y'));
   h.nodes.set(inner, dir('Y', 'inner'));
@@ -1512,16 +1500,16 @@ test('a directory that predates the session is still swept once the pass itself 
   assert.equal(h.vault.wasTrashed('Shared/X'), true);
 });
 
-// ---------------------------------------------------------------- P2 §3.2 / §3.4: step 6
+// ---------------------------------------------------------------- step 6
 
-// B31. Both filters run BEFORE the per-candidate `exists` call, and both exist for
+// Both filters run before the per-candidate `exists` call, and both exist for
 // the same reason: a path that can never become a node is pure cost to ask the
 // filesystem about, and handing it to `publishUntracked` only routes it into
 // `onCreate`, which refuses it again.
 test('B31: step 6 skips refused extensions and oversized paths without calling exists', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
-  h.vault.seed('Shared/setup.exe', 'f', 'MZ');            // refused in both kinds (§2.3)
+  h.vault.seed('Shared/setup.exe', 'f', 'MZ');            // refused in both kinds
   h.vault.seed('Shared/huge.mov', 'f', 'x'.repeat(64));   // publication already refused it
   h.vault.seed('Shared/diagram.png', 'f', 'PNG');
   h.vault.seed('Shared/notes.md', 'f', 'body');
@@ -1540,9 +1528,9 @@ test('B31: step 6 skips refused extensions and oversized paths without calling e
   assert.deepEqual(h.vault.snapshot()['Shared/huge.mov'], 'x'.repeat(64), 'and nothing is touched');
 });
 
-// §3.2's self-healing clause: an oversized record is a statement about a file at a
-// size, not a permanent poisoning of the path (that is what `declinedPaths` is for,
-// and why the two are separate maps — I13).
+// An oversized record is a statement about a file at a size, not a permanent
+// poisoning of the path: that is what `declinedPaths` is for, and why the two are
+// separate maps.
 test('an oversized record is dropped once the file has shrunk, and the path is offered again', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1559,7 +1547,7 @@ test('an oversized record is dropped once the file has shrunk, and the path is o
   );
 });
 
-// ---------------------------------------------------------------- P2 §3.2: after a retract
+// ---------------------------------------------------------------- after a retract
 
 /** A published attachment node. `b` is the reference every peer fetches by. */
 function blob(d: string, n: string, ref: string, extra: Partial<NodeFields> = {}): NodeFields {
@@ -1571,13 +1559,11 @@ function retracted(d: string, n: string): NodeFields {
   return { k: 'b', d, n, g: 1, c: 0, x: 1, xa: NOW - 60_000, xb: 'Ann' };
 }
 
-// ⚠ The retract's own promise, checked from the other side. A node that is DEAD
-// and still bound to a real file is exactly what step 4 reads as "a tombstone
-// arrived for a file I hold" — and, since a retracted node was never published,
-// `isProven` refuses it and the verdict is RESCUE: the user's 200 MB video would
-// be renamed into ShadowLink Recovered/ and its path permanently declined, for
-// the crime of being too large to share. `retract` drops the binding so that this
-// cannot happen; this test is what keeps it dropped.
+// A node that is dead and still bound to a real file is what step 4 reads as "a
+// tombstone arrived for a file I hold" — and, since a retracted node was never
+// published, `isProven` refuses it and the verdict is rescue: the user's file
+// would be renamed into ShadowLink Recovered/ and its path permanently declined.
+// `retract` drops the binding so that this cannot happen.
 test('a retracted node leaves the file exactly where it is, and no pass rescues it', async () => {
   const w = wireDeletions();
   const { h } = w;
@@ -1600,11 +1586,9 @@ test('a retracted node leaves the file exactly where it is, and no pass rescues 
   assert.deepEqual(h.published, [[]], 'and it is not offered for publication while it is too large');
 });
 
-// B23's last clause. An `oversized` record is a statement about a file AT A SIZE,
-// not a permanent verdict about a path — that is what `declinedPaths` is, and why
-// the two are separate maps. The tombstone `retract` wrote sits at this very path,
-// so the self-heal has to outrank it; it can, because that tombstone was never
-// published and never materialized anywhere, so no peer can be acting on it.
+// The tombstone `retract` wrote sits at this very path, so the oversized
+// self-heal has to outrank it; it can, because that tombstone was never published
+// and never materialized anywhere, so no peer can be acting on it.
 test('B23: shrinking a retracted file below the cap shares it again', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1641,11 +1625,11 @@ test('an oversized path is not offered even though a dead node names it', async 
   }, 'a file that GREW keeps its record');
 });
 
-// The rebuild reads what was OBSERVED, and an unbinding performed by a
+// The rebuild reads what was observed, and an unbinding performed by a
 // collaborator while the pass ran is an observation too. `retract` runs inside
 // step 7, long after `observeBindings` recorded the binding it is dropping, so a
 // rebuild that keyed on the pass's older view would hand the binding straight
-// back — and the next pass would rescue the file (see the test above).
+// back — and the next pass would rescue the file.
 test('a binding a collaborator dropped mid-pass is not rebuilt from the older view', async () => {
   const id = nid('A');
   const h = makeHarness({
@@ -1667,7 +1651,7 @@ test('a binding a collaborator dropped mid-pass is not rebuilt from the older vi
   );
 });
 
-// ---------------------------------------------------------------- P2 §3.3: materialize
+// ---------------------------------------------------------------- materialize
 
 /** Bytes that a UTF-8 round trip would destroy — a PNG header and then some. */
 function png(seed = 1, length = 64): Uint8Array {
@@ -1700,7 +1684,7 @@ async function publishedBlob(
   return blob(d, n, `${sha}:${bytes.length}:-`);
 }
 
-// B4. The peer's side of an attachment: fetch, verify, ONE write. A content doc
+// The peer's side of an attachment: fetch, verify, one write. A content doc
 // is not involved at any point — `openHeadless` on a `'b'` node would open a room
 // that will never hold anything, and the timeout it waits out is charged to every
 // attachment in the vault.
@@ -1730,11 +1714,10 @@ test('B4: an attachment materializes in one binary write, with no content doc at
   assert.ok(h.state.data.contentHash[id]?.mtime !== undefined, 'with the mtime the write produced');
 });
 
-// ⚠ B5. `BlobPort.get` already verifies length and digest, so this is the second
-// of two independent checks — and the point of the second is that the first can
-// be wrong. Whatever the reason, the answer is the same: nothing is written. A
-// zero-byte file at the canonical path is worse than no file, because it looks
-// correct and gets deleted by hand.
+// `BlobPort.get` already verifies length and digest, so this is the second of
+// two independent checks. Either way nothing is written: a zero-byte file at the
+// canonical path is worse than no file, because it looks correct and gets
+// deleted by hand.
 test('B5: bytes that do not verify are never written, and the pass records one failure', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1753,10 +1736,10 @@ test('B5: bytes that do not verify are never written, and the pass records one f
   assert.equal(h.state.data.contentHash[id], undefined);
 });
 
-// The point of TWO independent checks is that the first one can be wrong. A port
-// whose `get` hands back bytes it did not verify is not a hypothetical: it is one
-// refactor of `ObsidianBlobPort`, or one proxy that rewrites a response body, and
-// nothing else between the network and the vault would notice.
+// The point of two independent checks is that the first one can be wrong. A port
+// whose `get` hands back bytes it did not verify takes only one refactor of
+// `ObsidianBlobPort`, or one proxy that rewrites a response body, and nothing
+// else between the network and the vault would notice.
 test('bytes that arrive unverified are refused by the second check, and nothing is written', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1785,14 +1768,10 @@ test('bytes that arrive unverified are refused by the second check, and nothing 
   assert.equal(h.state.data.materialized[id], undefined);
 });
 
-// CHANGED IN P2-f. This used to assert that a store which does not hold the
-// object produces a `RetryLater` FAILURE. It no longer does, and the reason is
-// §6.5: a definite 404 is the one null `get` can answer that is a statement about
-// the object rather than about the network, so it is reported through the
+// A definite 404 is the one null `get` can answer that is a statement about the
+// object rather than about the network, so it is reported through the
 // `unavailable` channel instead of being retried as though the bytes were merely
-// late. Nothing about the DISK changed — which is the half this test was really
-// for, and it is asserted exactly as before. The node is still re-attempted on
-// every later pass, which is what the second half below proves.
+// late. The node is still re-attempted on every later pass.
 test('a fetch that could not complete is a no-op, never a delete and never a stub', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1815,7 +1794,7 @@ test('a fetch that could not complete is a no-op, never a delete and never a stu
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/diagram.png`], bytes);
 });
 
-// ⚠ B24, the fetch arm. The cap is applied BEFORE the request is made: a phone
+// The memory cap on the fetch arm is applied before the request is made: a phone
 // that refuses a 200 MB video keeps working, and one that discovers the problem
 // while holding it in a buffer does not. Refusing costs nothing anywhere else —
 // the node stays live, valid, published and simply unmaterialized here.
@@ -1834,10 +1813,11 @@ test('B24: an attachment over the memory cap is not fetched and not written', as
   assert.deepEqual(r.failures, [], 'and it is not an error: this device simply cannot hold it');
 });
 
-// ⚠ §7.5: "refused before any request is made, with a diagnostic naming the file,
-// its size and the cap". A node id pushed into an array the pass throws away is
-// none of those three, and the surfaces that DO ship then say the opposite —
-// "synced", and "every attachment in this workspace is already downloaded".
+// An attachment the cap refuses is refused before any request is made, with a
+// diagnostic naming the file, its size and the cap. A node id pushed into an
+// array the pass throws away is none of those three, and the status surfaces
+// would then say the opposite — "synced", and "every attachment in this
+// workspace is already downloaded".
 test('§7.5: an attachment refused by the cap on the way IN is described, not just counted',
   async () => {
     const h = makeHarness({ memoryCapBytes: () => 32 });
@@ -1859,12 +1839,10 @@ test('§7.5: an attachment refused by the cap on the way IN is described, not ju
     );
   });
 
-// ⚠ The trap the obvious version of this fix falls into. `tooLarge` has THREE
-// writers and only one of them means "the file is not here": `hashWithBudget` and
-// `adoptBlob` fire for a file that IS on disk and complete, where only this
-// device's question about it is unanswered. Folding them together would report a
-// downloaded attachment as missing — the exact error `rehashDeferred` exists as a
-// separate channel to avoid.
+// `tooLarge` has three writers and only one of them means "the file is not
+// here": `hashWithBudget` and `adoptBlob` fire for a file that is on disk and
+// complete, where only this device's question about it is unanswered. Folding
+// them together would report a downloaded attachment as missing.
 test('a file this device cannot HASH is never reported as one it does not have', async () => {
   const h = makeHarness({ memoryCapBytes: () => 32 });
   h.vault.seed(SHARE, 'd');
@@ -1882,9 +1860,9 @@ test('a file this device cannot HASH is never reported as one it does not have',
   assert.deepEqual(h.vault.binarySnapshot()[path], mine, 'because the file is right there');
 });
 
-// §6.5. The third state, and the only one nothing on this device can lift. It
-// still has to reach a surface: "bounded" is worth something only if the user is
-// told, and a Download button for it would be a button that can only fail.
+// Bytes the store no longer holds are the one state nothing on this device can
+// lift. It still has to reach a surface, and a Download button for it would be a
+// button that can only fail.
 test('§6.5: an attachment the store no longer holds is described, not offered', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1937,7 +1915,7 @@ test('the oversized and unavailable lists clear the moment they stop being true'
 
 // Both tickets, before the write. Without the `create` ticket the watcher reads
 // our own write as a user action; without the `modify` one, so does the modify
-// handler P2-d registers — and a `'b'` node's modify handler resolves the node
+// handler — and a `'b'` node's modify handler resolves the node
 // and requeues a publish, so the echo becomes an upload of what we just fetched.
 test('materializing an attachment arms a create AND a modify ticket before writing', async () => {
   const tickets = new RecordingTickets(() => NOW);
@@ -1958,7 +1936,7 @@ test('materializing an attachment arms a create AND a modify ticket before writi
 });
 
 // Ordering, stated as a property rather than as a call count: nothing touches the
-// disk until the bytes are in hand and have been checked (§3.3, I6).
+// disk until the bytes are in hand and have been checked.
 test('the fetch and the verify both precede the write', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -1979,10 +1957,10 @@ test('the fetch and the verify both precede the write', async () => {
   assert.equal(h.blobs.callsTo('get').length, 1, 'and the fetch happened exactly once');
 });
 
-// ---------------------------------------------------------------- P2 §3.4: adopt
+// ---------------------------------------------------------------- adopt
 
 // Every call the string-only path would make, for the two tests below. `adopt`
-// runs BEFORE materialize whenever a local file already sits at a node's path —
+// runs before materialize whenever a local file already sits at a node's path —
 // on every cold start, on every second device, and for every entry in Bootstrap's
 // adopt bucket — so an attachment reaching the markdown arm is not an edge case.
 function stringCalls(vault: FakeVault, path: string): string[] {
@@ -1991,7 +1969,7 @@ function stringCalls(vault: FakeVault, path: string): string[] {
     .map((c) => c.op);
 }
 
-// B6, the converged half: the file the user already has IS the file the workspace
+// The converged case: the file the user already has is the file the workspace
 // names. Binding is the whole job — writing anything would be a way to get it
 // wrong.
 test('B6: a local attachment whose bytes match the tree is bound, and nothing is written', async () => {
@@ -2017,12 +1995,10 @@ test('B6: a local attachment whose bytes match the tree is bound, and nothing is
   assert.deepEqual(h.blobs.calls, [], 'and nothing was fetched: the bytes are already here');
 });
 
-// ⚠ B6, and the worst outcome available in P2. Unbranched, `adopt` reads a PNG
-// through `cachedRead`, compares the mojibake to a content doc that is empty,
-// concludes they differ, renames the user's real attachment into
-// `ShadowLink Recovered/` and writes `vault.create(path, '')` — a ZERO-BYTE FILE
-// at the canonical path. On every cold start. On every second device. For every
-// entry in Bootstrap's adopt bucket.
+// Without its `'b'` branch, `adopt` would read a PNG through `cachedRead`,
+// compare the mojibake to a content doc that is empty, rename the user's real
+// attachment into `ShadowLink Recovered/` and write `vault.create(path, '')` — a
+// zero-byte file at the canonical path, on every cold start.
 //
 // The assertions below are behavioural on purpose: a source grep for `vault.read`
 // proves nothing about which branch a `'b'` node actually takes.
@@ -2038,11 +2014,8 @@ test('B6: a local attachment that differs is never read as text, never exiled, n
 
   const r = await h.reconciler.reconcile('bootstrap');
 
-  // P2-c recorded the divergence and left both files alone, because the policy
-  // that decides between them was this slice. It has landed: unknown ancestry is
-  // rule 4, and rule 4 keeps BOTH versions as visible files (§4.1, §4.3). The
-  // half of this test that has not changed is the one about HOW: never as text,
-  // never exiled outside the share, never a zero-byte file.
+  // Unknown ancestry is a `fork`, and a fork keeps both versions as visible
+  // files: never as text, never exiled outside the share, never a zero-byte file.
   const fork = `${SHARE}/${forkName('diagram.png', await hashOfBytes(mine), 'Ann')}`;
   assert.deepEqual(
     h.vault.binarySnapshot()[fork], mine,
@@ -2066,10 +2039,10 @@ test('B6: a local attachment that differs is never read as text, never exiled, n
   assert.deepEqual(second.failures, []);
 });
 
-// ⚠ B24, the adopt arm. The hash needs the whole file in memory, so the cap has
-// to be applied before the read — and a file this device cannot hash is a file it
-// cannot make a decision about, so it does not make one: no binding, no fork, no
-// verdict of any kind.
+// The memory cap on the adopt arm. The hash needs the whole file in memory, so
+// the cap has to be applied before the read — and a file this device cannot hash
+// is a file it cannot make a decision about, so it does not make one: no binding,
+// no fork, no verdict of any kind.
 test('B24: a local attachment over the memory cap is not hashed and not bound', async () => {
   const h = makeHarness({ memoryCapBytes: () => 32 });
   h.vault.seed(SHARE, 'd');
@@ -2086,8 +2059,8 @@ test('B24: a local attachment over the memory cap is not hashed and not bound', 
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/clip.mov`], bytes);
 });
 
-// I7. The user has the image open; a second writer under a live view is exactly
-// what the invariant exists to prevent. Deferring costs one pass.
+// The user has the image open, and nothing may write a file under a live view.
+// Deferring costs one pass.
 test('an attachment open in a leaf is not adopted, and not read', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2111,7 +2084,7 @@ test('an attachment open in a leaf is not adopted, and not read', async () => {
   assert.equal(h.state.data.materialized[id], `${SHARE}/diagram.png`, 'and adopted once closed');
 });
 
-// I2. "I could not look" is not an answer. A `stat` that rejects must not become
+// "I could not look" is not an answer. A `stat` that rejects must not become
 // a fork, a rescue, or a fetch that overwrites what is there.
 test('a stat that could not answer adopts nothing and touches nothing', async () => {
   const h = makeHarness();
@@ -2132,10 +2105,8 @@ test('a stat that could not answer adopts nothing and touches nothing', async ()
 
 // ---------------------------------------------------------------- the round trip
 
-// The slice's whole point, in one test: a file dropped into the share on A is on
-// B, byte for byte, with the store as the only thing between them — and B never
-// holds an empty file at any instant, which is the failure this design keeps
-// choosing shapes to avoid (I6).
+// A file dropped into the share on A is on B, byte for byte, with the store as
+// the only thing between them — and B never holds an empty file at any instant.
 //
 // Both engines share one tree (a `Y.Doc` is what a real workspace shares) and one
 // store; everything else — vault, device state, tickets — is per device.
@@ -2195,7 +2166,7 @@ test('an attachment round-trips: published on A, materialized byte-identically o
     vaultB.binarySnapshot()[`${SHARE}/img/diagram.png`], bytes,
     'byte-identical on the other side of the store',
   );
-  // "Never an empty file at any point" is asserted over the CALL LOG, not over the
+  // "Never an empty file at any point" is asserted over the call log, not over the
   // end state: a stub that was written and then filled in would leave no trace in
   // a snapshot taken afterwards.
   for (const call of vaultB.calls) {
@@ -2214,7 +2185,7 @@ test('an attachment round-trips: published on A, materialized byte-identically o
   assert.equal(mutations(vaultB), 0, 'and no second write');
 });
 
-// ---------------------------------------------------------------- P2 §3.5: step 2.5
+// ---------------------------------------------------------------- step 2.5
 
 /** One `requeue` the pass asked for: which node, and for which bytes. */
 interface Requeued {
@@ -2228,7 +2199,7 @@ interface Requeued {
  *
  * `base` is what makes this a step-2.5 fixture rather than an adopt fixture. A
  * device that has confirmed its copy records one; a device whose post-write
- * `stat` threw has none, and must re-hash rather than assume (§3.5).
+ * `stat` threw has none, and must re-hash rather than assume.
  */
 async function bindBlob(
   h: Harness,
@@ -2264,10 +2235,10 @@ async function mtimeOf(vault: FakeVault, path: string): Promise<number> {
   return st!.mtime;
 }
 
-// B27. The whole affordability claim of the design, as a number: a pass over a
-// converged share asks the filesystem one question per attachment and nothing
-// else. No re-hash, no read, and not one call to the store — `b` is in the tree,
-// which is already synced, so "is my copy current?" is decided locally.
+// A pass over a converged share asks the filesystem one question per attachment
+// and nothing else. No re-hash, no read, and not one call to the store — `b` is
+// in the tree, which is already synced, so "is my copy current?" is decided
+// locally.
 test('B27: a pass over 200 converged attachments costs 200 stats and nothing else', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2292,9 +2263,9 @@ test('B27: a pass over 200 converged attachments costs 200 stats and nothing els
   assert.equal(mutations(h.vault), 0);
 });
 
-// ⚠ B28. The cold-start sweep is budgeted, so a 3 GB share amortizes its first
-// full hash over several passes instead of freezing one — and a node the budget
-// deferred is NEVER reported as converged, which is the difference between "not
+// The cold-start sweep is budgeted, so a 3 GB share amortizes its first full
+// hash over several passes instead of freezing one — and a node the budget
+// deferred is never reported as converged, which is the difference between "not
 // yet" and a wrong answer.
 test('B28: a cold start hashes at most the budget per pass and converges over several', async () => {
   const h = makeHarness({ rehashBudgetBytes: () => 200 });      // three 64-byte files a pass
@@ -2336,9 +2307,9 @@ test('B28: a cold start hashes at most the budget per pass and converges over se
   assert.equal(mutations(h.vault), 0, 'and hashing never wrote anything');
 });
 
-// ---------------------------------------------------------------- P2 §7.2: fetch policy
+// ---------------------------------------------------------------- fetch policy
 
-/** A reconciler over the SAME vault, store, state and tree: a restarted session. */
+/** A reconciler over the same vault, store, state and tree: a restarted session. */
 function freshSession(h: Harness, over: Partial<ReconcilerDeps> = {}): Reconciler {
   return new Reconciler({
     ...DESKTOP_PASS_LIMITS,
@@ -2361,12 +2332,11 @@ function settle(): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, 5); });
 }
 
-// B25, the persisted half. Over the auto-fetch ceiling the node is DEFERRED: the
-// decision is taken before a request is made, the record survives a restart so
-// the download button knows the file exists and how big it is, and — §7.3, I6
-// applied literally — nothing whatsoever lands on disk. A 0-byte `poster.png` at
-// the canonical path looks correct, so the user deletes it, and a local delete is
-// a tombstone that propagates to everyone.
+// Over the auto-fetch ceiling the node is deferred: the decision is taken before
+// a request is made, the record survives a restart so the download button knows
+// the file exists and how big it is, and nothing whatsoever lands on disk. A
+// 0-byte `poster.png` at the canonical path looks correct, so the user deletes
+// it, and a local delete is a tombstone that propagates to everyone.
 test('B25: an attachment over the auto-fetch ceiling is deferred, and nothing lands on disk', async () => {
   const h = makeHarness({ autofetchMaxBytes: () => 100 });
   h.vault.seed(SHARE, 'd');
@@ -2389,9 +2359,9 @@ test('B25: an attachment over the auto-fetch ceiling is deferred, and nothing la
   );
 });
 
-// B25, the NOT-persisted half. A session budget is a statement about this
-// afternoon on this connection, never about the share — writing it down would
-// make a tethered morning permanent.
+// A session budget is a statement about this afternoon on this connection, never
+// about the share — writing its refusals down would make a tethered morning
+// permanent.
 test('B25: a session-budget refusal is not persisted, and the next session fetches it', async () => {
   const limits = { autofetchMaxBytes: () => 10_000, sessionBudgetBytes: () => 600 };
   const h = makeHarness(limits);
@@ -2417,7 +2387,7 @@ test('B25: a session-budget refusal is not persisted, and the next session fetch
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/b.png`], b);
 });
 
-// B25, the approval half. The commands and the download button do exactly this:
+// The commands and the download button do exactly this:
 // set `fetchApproved[id]`, then run the pass.
 test('B25: approving a deferred attachment is what fetches it, and drops its record', async () => {
   const h = makeHarness({ autofetchMaxBytes: () => 100 });
@@ -2440,14 +2410,13 @@ test('B25: approving a deferred attachment is what fetches it, and drops its rec
   );
 });
 
-// ⚠ B25, the ordering clause. A budget cutoff has to be a decision, not an
-// accident of 22 random nodeId characters: ascending byte order makes the same
-// share converge to the same set on every device, and maximizes the FILE COUNT
-// that fits in a given allowance.
+// A budget cutoff has to be a decision, not an accident of 22 random nodeId
+// characters: ascending byte order makes the same share converge to the same set
+// on every device, and maximizes the file count that fits in a given allowance.
 test('B25: materialize iterates blob nodes in ascending byte order', async () => {
   // nodeId order is A, B, C. Byte order is B(100) < C(200) < A(300), and the
-  // budget stops after 300 bytes — so nodeId order would buy ONE file and byte
-  // order buys TWO.
+  // budget stops after 300 bytes — so nodeId order would buy one file and byte
+  // order buys two.
   const h = makeHarness({ autofetchMaxBytes: () => 10_000, sessionBudgetBytes: () => 350 });
   h.vault.seed(SHARE, 'd');
   h.nodes.set(nid('A'), await publishedBlob(h.blobs, '', 'big.png', png(1, 300)));
@@ -2465,7 +2434,7 @@ test('B25: materialize iterates blob nodes in ascending byte order', async () =>
   assert.deepEqual(Object.keys(inShare(h.vault)).sort(), [`${SHARE}/mid.png`, `${SHARE}/small.png`]);
 });
 
-// ⚠ The charge is taken on a COMPLETED fetch. Charging on the attempt means a
+// The charge is taken on a completed fetch. Charging on the attempt means a
 // flaky link burns the whole session allowance retrying one file, and the user
 // sees an afternoon of "not downloaded" for a connection that was merely bad.
 test('the session budget is charged on a completed fetch, never on an attempt', async () => {
@@ -2490,7 +2459,7 @@ test('the session budget is charged on a completed fetch, never on an attempt', 
   assert.deepEqual(h.vault.binarySnapshot()[`${SHARE}/a.png`], bytes);
 });
 
-// ⚠ B29. `DeviceState.flush()` serializes the WHOLE state object, so an
+// `DeviceState.flush()` serializes the whole state object, so an
 // unconditional per-pass write of ~1,100 deferral records is a multi-megabyte
 // write every couple of seconds — on a phone, on battery. The record is written
 // only when its value actually changes, and a pass that decided nothing new
@@ -2529,7 +2498,7 @@ test('B29: fetchDeferred does not grow across passes, and a converged pass write
 });
 
 // The other end of the same rule: a record whose node stopped being deferred is
-// DROPPED. A map that only ever grows is a status bar that counts files the user
+// dropped. A map that only ever grows is a status bar that counts files the user
 // downloaded last week.
 test('a fetchDeferred record for a node the tree no longer has is dropped', async () => {
   const h = makeHarness({ autofetchMaxBytes: () => 100 });
@@ -2541,11 +2510,11 @@ test('a fetchDeferred record for a node the tree no longer has is dropped', asyn
   assert.deepEqual(h.state.data.fetchDeferred, {});
 });
 
-// ---------------------------------------------------------------- P2 §7.3: deferred is NOTHING
+// ---------------------------------------------------------------- deferred is nothing on disk
 
-// ⚠ B26. A deferred node is not a node that stepped out of the tree: it is
-// published, so it RESERVES ITS PATH, and the next attachment with the same name
-// gets the collision suffix exactly as it would have if the bytes were here.
+// A deferred node is not a node that stepped out of the tree: it is published,
+// so it reserves its path, and the next attachment with the same name gets the
+// collision suffix exactly as it would have if the bytes were here.
 // Without that, the moment a device defers a fetch it starts handing that path to
 // somebody else — and the two peers disagree about which file lives where.
 test('B26: a deferred attachment still reserves its path', async () => {
@@ -2575,11 +2544,10 @@ test('B26: a deferred attachment still reserves its path', async () => {
   assert.deepEqual(Object.keys(inShare(h.vault)), [`${SHARE}/diagram (2).png`]);
 });
 
-// ⚠ B26, the structural half. `deferred` is not `pending`: a pending node is one
-// NOBODY may materialize, so it reserves nothing at all, while a deferred node is
-// fully published and this device merely chose not to fetch it. Folding the two
-// channels together would be a statement that the two states are the same, and
-// they differ on exactly the question that matters — who owns that path.
+// `deferred` is not `pending`: a pending node is one nobody may materialize, so
+// it reserves nothing at all, while a deferred node is fully published and this
+// device merely chose not to fetch it. The two states differ on exactly the
+// question that matters — who owns that path.
 test('B26: a deferred node is a full structural participant, never a deletion candidate', async () => {
   let seen: DeletionContext | null = null;
   const h = makeHarness({
@@ -2604,11 +2572,11 @@ test('B26: a deferred node is a full structural participant, never a deletion ca
   assert.equal(ctx.blobRefs.has(id), true, 'and it is still an attachment to the whole pass');
 });
 
-// ⚠ B26's last clause, over two passes because the first is the one that creates
-// the directory: `preexistingDirs` exempts only folders that were there before
-// the session began, so `Shared/img` is a live sweep candidate from pass two on.
-// The only thing standing between it and the trash is the deferred node claiming
-// it — and the directory is EMPTY, which is exactly the shape the sweep removes.
+// Two passes, because the first is the one that creates the directory:
+// `preexistingDirs` exempts only folders that were there before the session
+// began, so `Shared/img` is a live sweep candidate from pass two on. The only
+// thing standing between it and the trash is the deferred node claiming it — and
+// the directory is empty, which is exactly the shape the sweep removes.
 test('B26: the empty folder a deferred attachment lives in is never swept', async () => {
   const h = makeHarness({ autofetchMaxBytes: () => 100 });
   h.vault.seed(SHARE, 'd');
@@ -2624,12 +2592,11 @@ test('B26: the empty folder a deferred attachment lives in is never swept', asyn
   assert.deepEqual(r.diagnostics.deferred, [nid('A')]);
 });
 
-// §6.5, from the other end. The offline sweeper ran with a short TTL and removed
-// bytes a long-absent peer still needed. The consequence is bounded by design —
-// I2 makes a failed fetch a no-op — but "bounded" only means something if the
-// user is TOLD, and `unavailable` is the channel that tells them. It is neither a
-// failure (retrying will not bring the bytes back) nor a deferral (nobody chose
-// this), so it gets a channel of its own.
+// The offline sweeper ran with a short TTL and removed bytes a long-absent peer
+// still needed. A failed fetch is a no-op on disk, so the damage is bounded, but
+// the user still has to be told, and `unavailable` is the channel that tells
+// them. It is neither a failure (retrying will not bring the bytes back) nor a
+// deferral (nobody chose this), so it gets a channel of its own.
 test('an attachment whose bytes the store no longer holds is reported as unavailable', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2649,7 +2616,7 @@ test('an attachment whose bytes the store no longer holds is reported as unavail
   assert.deepEqual(h.state.data.fetchDeferred, {}, 'nor a file the UI should offer to download');
 });
 
-// The distinction the channel rests on. A `get` that answered null WITHOUT a
+// The distinction the channel rests on. A `get` that answered null without a
 // definite 404 behind it is a network that did not answer, and reporting that as
 // "the bytes are gone" would tell the user their attachment is lost every time a
 // proxy hiccups.
@@ -2799,15 +2766,15 @@ test('bytes the store no longer holds are their own report, not a retry', async 
   assert.equal(h.reconciler.fetchFailure, null);
 });
 
-// ⚠ The staleness oracle, and the reason it has two clauses. A recorded hash is
-// trusted only when size AND mtime agree; drop the mtime clause and an external
+// The staleness oracle, and the reason it has two clauses. A recorded hash is
+// trusted only when size and mtime agree; drop the mtime clause and an external
 // edit that happens to keep the file's size is invisible for ever.
 test('a recorded hash whose mtime no longer matches is re-hashed, not trusted', async () => {
   const requeued: Requeued[] = [];
   const h = makeHarness({ requeuePublish: (id, intent) => { requeued.push({ id, intent }); } });
   h.vault.seed(SHARE, 'd');
   const theirs = png(1);
-  const mine = png(2, theirs.length);                          // SAME size, other bytes
+  const mine = png(2, theirs.length);                          // same size, other bytes
   const sha = await hashOfBytes(theirs);
   const id = nid('A');
   const path = await bindBlob(h, id, 'diagram.png', mine, {
@@ -2846,10 +2813,9 @@ test('a recorded hash whose size and mtime both agree costs one stat and no read
   assert.equal(h.vault.callsTo('stat').length, 1);
 });
 
-// ⚠ The P2-c handover, stated as a test: a node materialized by a pass whose
-// post-write `stat` threw carries NO base. An absent base is not "converged" —
-// it is "this device has confirmed nothing", and the only honest answer is to
-// hash the file and find out.
+// A node materialized by a pass whose post-write `stat` threw carries no base.
+// An absent base is not "converged" — it is "this device has confirmed nothing",
+// and the only honest answer is to hash the file and find out.
 test('a bound attachment with no recorded base is re-hashed rather than assumed current', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -2867,7 +2833,7 @@ test('a bound attachment with no recorded base is re-hashed rather than assumed 
   assert.equal(mutations(h.vault), 0);
 });
 
-// ⚠ B7. A local replacement is PUBLISHED, and the user's file is never written to
+// A local replacement is published, and the user's file is never written to
 // on the way. `requeue` carries the hash it was queued for, so a pass that runs
 // every few seconds cannot defeat the publish ladder.
 test('B7: locally edited bytes are requeued for publication and never overwritten', async () => {
@@ -2901,9 +2867,9 @@ test('B7: locally edited bytes are requeued for publication and never overwritte
   );
 });
 
-// ⚠ B24, the step-2.5 arm. Hashing needs the whole file in memory, so a file over
-// the cap is not hashed — and, because it was not hashed, no verdict is reached
-// about it at all: not converged, not conflicted, not published.
+// The memory cap on the step-2.5 arm. Hashing needs the whole file in memory, so
+// a file over the cap is not hashed — and, because it was not hashed, no verdict
+// is reached about it at all: not converged, not conflicted, not published.
 test('B24: an attachment over the memory cap is not re-hashed and reaches no verdict', async () => {
   const requeued: Requeued[] = [];
   const h = makeHarness({
@@ -2961,7 +2927,7 @@ test('a path the modify handler flagged bypasses the re-hash budget', async () =
   );
 });
 
-// I2. "I could not look" is not an answer, and must not become a verdict: no
+// "I could not look" is not an answer, and must not become a verdict: no
 // publish, no fetch, no write — one recorded failure, and the next pass asks again.
 test('a stat that could not answer decides nothing about an attachment', async () => {
   const requeued: Requeued[] = [];
@@ -2983,11 +2949,11 @@ test('a stat that could not answer decides nothing about an attachment', async (
   assert.deepEqual(h.vault.binarySnapshot()[path], bytes);
 });
 
-// ---------------------------------------------------------------- P2 §3.5: rule 3
+// ---------------------------------------------------------------- the replace verdict
 
 /**
- * A node whose tree reference SUPERSEDES what is on disk: the publisher's version
- * descends from exactly the bytes this device holds, which is rule 3.
+ * A node whose tree reference supersedes what is on disk: the publisher's version
+ * descends from exactly the bytes this device holds, which is the `replace` verdict.
  */
 async function supersededBlob(
   h: Harness,
@@ -3004,11 +2970,11 @@ async function supersededBlob(
   return { path, mineSha, theirsSha };
 }
 
-// B8. The ordinary remote replace, and the only one that is allowed to overwrite
+// The ordinary remote replace, and the only one that is allowed to overwrite
 // anything: the reference the workspace converged on names bytes that descend
 // from exactly what is on this disk, so nothing here is anybody's unpublished
-// work. The previous bytes still go to the vault-local trash (I1) — every sync
-// tool does this, and it is what "recoverable" means when there is no merge.
+// work. The previous bytes still go to the vault-local trash: that is what
+// "recoverable" means when there is no merge.
 test('B8: a peer replacement that descends from our bytes is fetched and swapped in', async () => {
   const tickets = new RecordingTickets(() => NOW);
   const h = makeHarness({ tickets });
@@ -3028,7 +2994,7 @@ test('B8: a peer replacement that descends from our bytes is fetched and swapped
   assert.equal(h.state.data.materialized[id], path, 'and the node is still bound to its file');
   assert.deepEqual(h.state.data.staging, {}, 'the journal is clear');
 
-  // I1, positively: the superseded bytes are retained, not destroyed.
+  // The superseded bytes are retained, not destroyed.
   const retained = [...h.vault.trashed.values()].filter((e) => e.bytes.length === mine.length);
   assert.equal(retained.length, 1, 'exactly one retained copy');
   assert.deepEqual(retained[0].bytes, mine, 'byte-identical to what was replaced');
@@ -3046,7 +3012,7 @@ test('B8: a peer replacement that descends from our bytes is fetched and swapped
   );
 });
 
-// A second pass is inert: rule 1, one stat, no fetch, no write.
+// A second pass is inert: converged, one stat, no fetch, no write.
 test('a replaced attachment converges after one pass and re-fetches nothing', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -3064,10 +3030,10 @@ test('a replaced attachment converges after one pass and re-fetches nothing', as
   assert.equal(h.vault.callsTo('stat').length, 1, 'one stat, and the pass is over');
 });
 
-// ⚠ B11. The re-check after the fetch, which is the whole reason the fetch comes
-// first. `isOpenInLeaf` was false when the verdict was reached and true by the
-// time the bytes arrived — a fetch is bounded by file size, not by an 8 s doc
-// timeout, so this window is minutes wide (I7).
+// The re-check after the fetch, which is the whole reason the fetch comes first.
+// `isOpenInLeaf` was false when the verdict was reached and true by the time the
+// bytes arrived — a fetch is bounded by file size, not by an 8 s doc timeout, so
+// this window is minutes wide.
 test('B11: a file opened DURING the fetch is not replaced', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -3103,7 +3069,7 @@ test('B11: a file opened DURING the fetch is not replaced', async () => {
   assert.deepEqual(h.state.data.staging, {}, 'no journal entry for a swap that never began');
 });
 
-// I7 again, before the fetch: a file the user has open is not even downloaded for.
+// Before the fetch: a file the user has open is not even downloaded for.
 test('an attachment open in a leaf is not replaced, and nothing is fetched for it', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -3120,7 +3086,7 @@ test('an attachment open in a leaf is not replaced, and nothing is fetched for i
   assert.deepEqual(h.vault.binarySnapshot()[path], mine);
 });
 
-// ⚠ B12. The file changed under us while the bytes were in flight — the user
+// The file changed under us while the bytes were in flight — the user
 // saved a new version, or an external tool rewrote it. Those bytes are now
 // unpublished local work, and overwriting them would destroy the only copy.
 test('B12: bytes that changed during the fetch are not overwritten', async () => {
@@ -3158,7 +3124,7 @@ test('B12: bytes that changed during the fetch are not overwritten', async () =>
   assert.deepEqual(r.failures, [], 'this is a deferral, not an error');
 });
 
-// ⚠ B12, the same-size case. Only the mtime distinguishes a file that was
+// The same-size case. Only the mtime distinguishes a file that was
 // rewritten with a same-length version, which is exactly what an image editor
 // re-exporting a PNG produces.
 test('B12: a same-size rewrite during the fetch is still not overwritten', async () => {
@@ -3166,7 +3132,7 @@ test('B12: a same-size rewrite during the fetch is still not overwritten', async
   h.vault.seed(SHARE, 'd');
   const mine = png(1);
   const theirs = png(2, 96);
-  const edited = png(4, mine.length);              // SAME size, different bytes
+  const edited = png(4, mine.length);              // same size, different bytes
   const id = nid('A');
   const { path } = await supersededBlob(h, id, 'diagram.png', mine, theirs);
 
@@ -3194,12 +3160,9 @@ test('B12: a same-size rewrite during the fetch is still not overwritten', async
   assert.equal(h.vault.callsTo('createBinary').length, 0);
 });
 
-// ⚠ A fetch that did not complete is a no-op, never a hole and never a delete.
-//
-// CHANGED IN P2-f, for the reason given at the materialize-arm test above: a
+// A fetch that did not complete is a no-op, never a hole and never a delete. A
 // store that answers a definite 404 is reported as `unavailable` rather than
-// retried as a failure (§6.5). Every assertion about the user's file is
-// untouched, because that is what this test exists to hold.
+// retried as a failure.
 test('a replacement whose bytes will not fetch leaves the local file in place', async () => {
   const h = makeHarness();
   h.vault.seed(SHARE, 'd');
@@ -3278,8 +3241,8 @@ test('replacement bytes that arrive unverified are refused and nothing is swappe
   assert.equal(h.state.data.contentHash[id]?.sha256, await hashOfBytes(mine), 'the base still names ours');
 });
 
-// ⚠ B13. The crash window, and why the swap goes through the journal at all: the
-// process dies between the rename and the write. What is left is a VISIBLE file
+// The crash window, and why the swap goes through the journal at all: the
+// process dies between the rename and the write. What is left is a visible file
 // plus a journal line, and the next pass puts the bytes back — never a hole where
 // the user's attachment used to be.
 test('B13: a crash between the stage-out and the write restores the old bytes next pass', async () => {
@@ -3300,7 +3263,7 @@ test('B13: a crash between the stage-out and the write restores the old bytes ne
   h.vault.trashed.clear();
   h.vault.resetCalls();
   // The store cannot serve the replacement either, so the pass restores and stops
-  // there: what is asserted below is the RESTORE, not a second swap on top of it.
+  // there: what is asserted below is the restore, not a second swap on top of it.
   h.blobs.setAbsent(theirsSha);
 
   const next = await h.reconciler.reconcile('retry');
@@ -3316,12 +3279,9 @@ test('B13: a crash between the stage-out and the write restores the old bytes ne
   assert.deepEqual(h.state.data.staging, {}, 'the journal is clear again');
   assert.equal(h.state.data.materialized[id], path, 'with the binding restored');
   assert.equal(h.state.data.contentHash[id]?.sha256, mineSha, 'and the base still names what is there');
-  // The replace itself is simply owed again; it is a deferral, not a loss.
-  //
-  // CHANGED IN P2-f: the store answering "I do not hold that" is now reported
-  // through `unavailable` rather than as a `bytes:<id>` failure (§6.5). What this
-  // test is actually about — the RESTORE, and the absence of a hole — is
-  // unchanged above.
+  // The replace itself is simply owed again; it is a deferral, not a loss. The
+  // store answering "I do not hold that" is reported through `unavailable`, not
+  // as a `bytes:<id>` failure.
   assert.deepEqual(next.failures, []);
   assert.deepEqual(next.diagnostics.unavailable, [id]);
 });
@@ -3358,8 +3318,8 @@ test('a swap whose write fails leaves neither a hole nor a lost copy', async () 
   assert.deepEqual(next.failures, []);
 });
 
-// ⚠ I17, on the replace path: a watermark may only describe a write that
-// RETURNED. Recording the base before the swap would leave device state claiming
+// On the replace path, a watermark may only describe a write that returned.
+// Recording the base before the swap would leave device state claiming
 // the file holds the workspace's bytes while it holds the user's — and the
 // staleness oracle would then trust that claim for as long as the mtime happens
 // to match, which is how a replace that never happened becomes "converged".
@@ -3395,8 +3355,8 @@ test('a swap that could not write records no base for bytes that never landed', 
   assert.deepEqual(h.state.data.staging, {});
 });
 
-// ⚠ B13, the other half: the process died AFTER the new bytes landed. The staged
-// copy cannot go back to a path that is now occupied, so it is rescued into
+// The process died after the new bytes landed. The staged copy cannot go back
+// to a path that is now occupied, so it is rescued into
 // `ShadowLink Recovered/` with a Notice — visible, and never silently dropped.
 test('B13: a crash after the new bytes landed rescues the staged copy instead of losing it', async () => {
   const h = makeHarness();
@@ -3423,8 +3383,9 @@ test('B13: a crash after the new bytes landed rescues the staged copy instead of
   assert.deepEqual(next.failures, []);
 });
 
-// ⚠ B24, the replace arm. A device that cannot hold the incoming object does not
-// ask for it: the node stays live, valid, published and simply not current here.
+// The memory cap on the replace arm. A device that cannot hold the incoming
+// object does not ask for it: the node stays live, valid, published and simply
+// not current here.
 test('B24: a replacement over the memory cap is not fetched and the local file stands', async () => {
   const h = makeHarness({ memoryCapBytes: () => 80 });
   h.vault.seed(SHARE, 'd');
@@ -3442,7 +3403,7 @@ test('B24: a replacement over the memory cap is not fetched and the local file s
   assert.deepEqual(r.failures, []);
 });
 
-// ---------------------------------------------------------------- P2 §4.3: fork and take
+// ---------------------------------------------------------------- fork and take
 
 /** What `forkName` produces for these fixtures, spelled out rather than computed. */
 async function forkPathOf(dir: string, name: string, mine: Uint8Array, who: string): Promise<string> {
@@ -3450,10 +3411,9 @@ async function forkPathOf(dir: string, name: string, mine: Uint8Array, who: stri
   return `${dir}/${forkName(name, hash, who)}`;
 }
 
-// ⚠ B9's local half, and the reason the whole P2 design was chosen: two people
-// changed one attachment without seeing each other, so BOTH versions survive as
-// visible files. The rename IS the preservation — there is no copy, and no
-// instant in which the user's bytes exist only in memory.
+// Two people changed one attachment without seeing each other, so both versions
+// survive as visible files. The rename is the preservation — there is no copy,
+// and no instant in which the user's bytes exist only in memory.
 test('rule 4: our version is renamed aside and the workspace version takes the path', async () => {
   const h = makeHarness({ displayName: 'Ann' });
   h.vault.seed(SHARE, 'd');
@@ -3477,7 +3437,7 @@ test('rule 4: our version is renamed aside and the workspace version takes the p
   assert.equal(h.vault.wasTrashed(path), false, 'nothing was trashed: both versions are files');
   assert.deepEqual(stashed(h.vault), {}, 'and nothing was exiled outside the share');
 
-  // The order is the promise: RENAME first, and only then the new file. A copy
+  // The order is the promise: rename first, and only then the new file. A copy
   // would mean an interval in which the only copy of the user's bytes is a
   // JavaScript array.
   const ops = h.vault.calls
@@ -3495,7 +3455,7 @@ function baseOfPath(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }
 
-// ⚠ A failed fetch must leave the user's file EXACTLY where it was. This is why
+// A failed fetch must leave the user's file exactly where it was. This is why
 // the fetch happens before the rename and not after it: the alternative is a
 // vault in which the canonical path is empty and the attachment has been renamed
 // to something the user never chose, because the network blinked.
@@ -3513,8 +3473,7 @@ test('a fork whose fetch fails moves nothing at all', async () => {
 
   const r = await h.reconciler.reconcile('sync');
 
-  // CHANGED IN P2-f: a definite 404 is `unavailable`, not a retryable failure
-  // (§6.5). The three assertions this test exists for are untouched.
+  // A definite 404 is `unavailable`, not a retryable failure.
   assert.deepEqual(r.failures, []);
   assert.deepEqual(r.diagnostics.unavailable, [id]);
   assert.deepEqual(h.vault.binarySnapshot()[path], mine, 'still there, still called what it was');
@@ -3557,8 +3516,8 @@ test('fork bytes that arrive unverified are refused and nothing moves', async ()
   assert.equal(h.vault.callsTo('createBinary').length, 0);
 });
 
-// I7. The file is open in a view; renaming it out from under that view is exactly
-// what the invariant exists to prevent. Deferring costs one pass.
+// The file is open in a view, and nothing may rename it out from under that
+// view. Deferring costs one pass.
 test('a conflicted attachment open in a leaf is not forked', async () => {
   const h = makeHarness({ displayName: 'Ann' });
   h.vault.seed(SHARE, 'd');
@@ -3581,8 +3540,8 @@ test('a conflicted attachment open in a leaf is not forked', async () => {
 });
 
 /**
- * The fork path's version of B8/B11's harness: a rule-4 divergence whose `get`
- * runs `duringFetch` while the bytes are in flight.
+ * The fork path's version of the replace-path interference tests: a `fork`
+ * divergence whose `get` runs `duringFetch` while the bytes are in flight.
  *
  * The window it opens is the point. A fetch is bounded by file size, not by an
  * 8 s doc timeout, so on a 200 MB attachment over a phone link it is minutes
@@ -3622,10 +3581,10 @@ async function forkWithInterference(
   return path;
 }
 
-// ⚠ B11's twin, on the fork path, and the worse half of the pair: `cleanReplace`
-// swaps a file's bytes, while this RENAMES the file out from under whatever view
-// is showing it. `isOpenInLeaf` was false when the verdict was reached and true by
-// the time the bytes arrived (I7).
+// The fork path is the worse half of the pair: `cleanReplace` swaps a file's
+// bytes, while a fork renames the file out from under whatever view is showing
+// it. `isOpenInLeaf` was false when the verdict was reached and true by the time
+// the bytes arrived.
 test('B11 fork twin: a file opened DURING the fork fetch is not renamed out from under the view',
   async () => {
     const h = makeHarness({ displayName: 'Ann' });
@@ -3650,13 +3609,13 @@ test('B11 fork twin: a file opened DURING the fork fetch is not renamed out from
     assert.deepEqual(h.notices, [], 'and nobody was told about a fork that did not happen');
   });
 
-// ⚠ B12's twin, on the fork path. Nothing here is destroyed by a stale verdict —
-// the rename preserves whatever bytes are there — but the NAME it preserves them
-// under carries the hash they had before the user saved, and §4.3 makes that name
+// On the fork path nothing is destroyed by a stale verdict — the rename
+// preserves whatever bytes are there — but the name it preserves them under
+// carries the hash they had before the user saved, and that name is
 // load-bearing. Worse, the fresh bytes may not be a fork case at all: a save that
-// happened to land on `ref.sha256` is rule 1, and one whose base still matches is
-// rule 2, a republish. Deferring one pass re-derives the verdict from what is
-// actually on disk.
+// happened to land on `ref.sha256` is `converged`, and one whose base still
+// matches is a `republish`. Deferring one pass re-derives the verdict from what
+// is actually on disk.
 test('B12 fork twin: bytes that changed during the fork fetch are not forked on the old verdict',
   async () => {
     const h = makeHarness({ displayName: 'Ann' });
@@ -3684,7 +3643,7 @@ test('B12 fork twin: bytes that changed during the fork fetch are not forked on 
     assert.deepEqual(h.notices, []);
   });
 
-// ⚠ B10. Fork idempotence, which is what the missing timestamp buys. The fork
+// Fork idempotence, which is what the missing timestamp buys. The fork
 // file is untracked until step 6 hands it to the publisher, so a pass that runs
 // before the node is minted must not fork a second time — and must offer the same
 // name it produced before.
@@ -3710,14 +3669,14 @@ test('B10: a re-run pass forks once, keeps the name, and offers the fork for pub
   assert.deepEqual(conflicted, [fork], 'exactly one conflicted copy, with the same name');
   assert.deepEqual(h.vault.binarySnapshot()[path], theirs);
   // Step 6 offers the untracked fork on every pass until a node claims it — that
-  // is the seam that mints and publishes it (§4.2 step 7).
+  // is the seam that mints and publishes it.
   assert.deepEqual(h.published[h.published.length - 1], [fork]);
   assert.equal(h.notices.length, 1, 'and the user is told once, not once per pass');
 });
 
 // The adopt route reaches the same rule: a local file sitting at a published
 // node's path whose bytes are neither the tree's nor anything this device ever
-// confirmed. Unknown ancestry is rule 4, and rule 4 keeps both.
+// confirmed. Unknown ancestry is a `fork`, and a fork keeps both.
 test('an adopted file with unknown ancestry forks instead of being overwritten', async () => {
   const h = makeHarness({ displayName: 'Ann' });
   h.vault.seed(SHARE, 'd');
@@ -3737,7 +3696,7 @@ test('an adopted file with unknown ancestry forks instead of being overwritten',
   assert.equal(h.state.data.materialized[id], path);
 });
 
-// ---------------------------------------------------------------- P2 §4.2: the hard case
+// ---------------------------------------------------------------- the hard case
 
 /**
  * One whole client: vault, device state, tickets, watcher, publish queue and
@@ -3867,7 +3826,7 @@ function cmpJson(a: unknown, b: unknown): number {
 }
 
 /**
- * Spec §4.2's assigned hard case, run for real.
+ * The concurrent-replace case, run for real.
  *
  * Ann publishes an attachment; Bob materializes it; both replace it while
  * partitioned; the partition heals. `order` decides which of them reconciles
@@ -3905,7 +3864,7 @@ async function runConcurrentReplace(order: 'ann-first' | 'bob-first'): Promise<{
   bob.vault.seedBinary(path, bobBytes);
   await bob.reconciler.reconcile('sync');
 
-  // 4. It heals. `b` is ONE register, so the workspace converges on one of the
+  // 4. It heals. `b` is one register, so the workspace converges on one of the
   //    two references — and the store holds both objects, because a
   //    content-addressed store has no concept of overwriting.
   syncTrees(ann.tree, bob.tree);
@@ -3923,10 +3882,10 @@ async function runConcurrentReplace(order: 'ann-first' | 'bob-first'): Promise<{
   };
 }
 
-// ⚠ B9. The whole slice, end to end, against two engines and one store: both
-// peers publish, the LWW register settles on one of them, the loser's version
-// becomes a visible sibling instead of disappearing, and every peer ends up
-// holding BOTH files with identical names and identical bytes.
+// End to end, against two engines and one store: both peers publish, the LWW
+// register settles on one of them, the loser's version becomes a visible sibling
+// instead of disappearing, and every peer ends up holding both files with
+// identical names and identical bytes.
 test('B9: two concurrent replacements converge on two files, and nobody loses bytes', async () => {
   const run = await runConcurrentReplace('ann-first');
   const { ann, bob, store, id, annBytes, bobBytes } = run;
@@ -3961,7 +3920,7 @@ test('B9: two concurrent replacements converge on two files, and nobody loses by
   assert.equal(ann.tree.entries().filter(([, f]) => isLiveNode(f)).length, 2);
   assert.equal(treeShape(ann.tree), treeShape(bob.tree), 'and both trees say the same thing');
 
-  // ⚠ ZERO BYTES UPLOADED for the fork: the store already holds those bytes under
+  // Zero bytes uploaded for the fork: the store already holds those bytes under
   // that hash, so publishing it is a HEAD hit plus a tree write.
   assert.equal(run.putsAfterMerge, 0, 'the conflicted copy was published without an upload');
 
@@ -3976,11 +3935,10 @@ function isLiveNode(f: NodeFields): boolean {
   return f.x === undefined || f.x < f.g;
 }
 
-// ⚠ B33. The same events, delivered in the opposite order, and the outcome is
-// identical down to the bytes: which peer reconciles first is not an input to
-// anything. Nothing in the rule reads a clock, a device id or an arrival order,
-// and the fork's name carries no timestamp — this test is what would notice if
-// any of that changed.
+// The same events, delivered in the opposite order, and the outcome is identical
+// down to the bytes: which peer reconciles first is not an input to anything.
+// Nothing in the rule reads a clock, a device id or an arrival order, and the
+// fork's name carries no timestamp.
 test('B33: the concurrent case converges identically whichever peer reconciles first', async () => {
   const first = await runConcurrentReplace('ann-first');
   const second = await runConcurrentReplace('bob-first');
@@ -4003,25 +3961,22 @@ test('B33: the concurrent case converges identically whichever peer reconciles f
   assert.deepEqual(shareBytes(second.ann.vault), shareBytes(second.bob.vault));
 });
 
-// ------------------------------------------- P2 §3.5: the per-session hash memo
+// ------------------------------------------- the per-session hash memo
 //
-// A local hash is computed once per CHANGE, not once per PASS. Everything below
-// is about the gap between those two sentences, which is where the plugin spent
-// a whole file read and a whole SHA-256 per attachment per pass, for as long as
-// anything failed to converge — and four ordinary situations fail to converge
+// A local hash is computed once per change, not once per pass. Without the memo,
+// every attachment that fails to converge costs a whole file read and a whole
+// SHA-256 on every pass — and four ordinary situations fail to converge
 // indefinitely with no error anywhere.
 //
-// The memo's contract, which every test here is a reading of:
-//
-//   IT SUBSTITUTES FOR THE HASH AND FOR NOTHING ELSE. No caller branches on
-//   whether the hash came from the memo, and nothing returns early on a hit. It
-//   may change what a pass COSTS; it may never change what a pass WRITES.
+// The memo substitutes for the hash and for nothing else. No caller branches on
+// whether the hash came from the memo, and nothing returns early on a hit. It
+// may change what a pass costs; it may never change what a pass writes.
 
-/** The four measured churn entrances, minus the two that need an injected fault. */
+/** The two churn situations that need no injected fault, plus a converged control. */
 interface ChurnWorld {
   /** Bound and published, edited locally, requeued for ever because nothing publishes. */
   churn: string;
-  /** Published, UNBOUND, local bytes differ, incoming version over the fetch ceiling. */
+  /** Published, unbound, local bytes differ, incoming version over the fetch ceiling. */
   adopt: string;
   /** Converged and confirmed: the control that must stay one stat and no read. */
   quiet: string;
@@ -4044,10 +3999,10 @@ interface ChurnWorld {
 async function seedChurnWorld(h: Harness): Promise<ChurnWorld> {
   h.vault.seed(SHARE, 'd');
 
-  // ENTRANCE A. The user edited a published attachment. §3.5 rule 2 requeues the
+  // The user edited a published attachment. The `republish` verdict requeues the
   // publish on every pass, and the base deliberately does not advance until the
-  // publish confirms (I17) — so while the publish is refused, on a backoff rung,
-  // or deferred by I7's open-leaf check, this node re-hashes for ever.
+  // publish confirms — so while the publish is refused, on a backoff rung, or
+  // deferred by the open-leaf check, this node re-hashes for ever.
   const original = png(1, 64);
   const baseSha = await h.blobs.seed(original);
   const churn = nid('A');
@@ -4057,11 +4012,10 @@ async function seedChurnWorld(h: Harness): Promise<ChurnWorld> {
   const edited = png(2, 96);
   h.vault.seedBinary(churnPath, edited);
 
-  // ENTRANCE D, and the widest one. Nothing is bound here, so `ctx.have` does not
-  // know this node — which is why a memo pruned to `ctx.have` would close every
-  // entrance except this one. The incoming version is merely over the auto-fetch
-  // ceiling; `adoptBlob` hashes the local file, cannot fork without fetching, and
-  // decides nothing. Next pass, same again.
+  // Nothing is bound here, so `ctx.have` does not know this node — which is why
+  // a memo pruned to `ctx.have` would miss it. The incoming version is merely
+  // over the auto-fetch ceiling; `adoptBlob` hashes the local file, cannot fork
+  // without fetching, and decides nothing. Next pass, same again.
   const theirs = png(3, 512);
   const theirsSha = await h.blobs.seed(theirs);
   const adopt = nid('B');
@@ -4099,14 +4053,14 @@ function churnHarness(requeued: Requeued[]): Harness {
 }
 
 /**
- * ⚠ TEST 0, and the strongest guard on the memo: it changes what a pass COSTS and
- * never what a pass WRITES.
+ * The strongest guard on the memo: it changes what a pass costs and never what a
+ * pass writes.
  *
  * Two identical worlds, five identical passes, and the same external events at
  * the same pass index. `warm` keeps one reconciler, so the memo survives between
  * passes; `cold` builds a new one before each pass, so every hash is computed
  * from the file. If the two ever disagree about device state or about the bytes
- * on disk, the memo has started substituting for a VERDICT rather than for a
+ * on disk, the memo has started substituting for a verdict rather than for a
  * hash — and the verdict it would be substituting for is `replaceVerdict`, whose
  * `fork` arm renames the user's file.
  *
@@ -4136,7 +4090,7 @@ test('the hash memo changes what a pass costs and never what it writes', async (
       autofetchMaxBytes: () => 100,
       requeuePublish: (id, intent) => { coldRequeued.push({ id, intent }); },
     }).reconcile('sync');
-    // Trap: a pass that REFUSED reports zero of everything, which is
+    // Trap: a pass that refused reports zero of everything, which is
     // indistinguishable from "no churn" if nobody looks.
     assert.equal(ra.ran, true, `warm pass ${pass} did not run: ${ra.refusedReason}`);
     assert.equal(rb.ran, true, `cold pass ${pass} did not run: ${rb.refusedReason}`);
@@ -4164,13 +4118,12 @@ test('the hash memo changes what a pass costs and never what it writes', async (
 });
 
 /**
- * ⚠ TEST 1 — churn entrance A, alone and counted: the republish that never
- * confirms.
+ * The republish that never confirms, alone and counted.
  *
- * The memo is a CACHE, not a suppressor. The requeue must still happen on every
- * pass — §3.5 rule 2 says so, and the publish ladder relies on it — and the base
- * must NOT advance, because `contentHash` is I17's base and advancing it to a
- * local hash flips `replaceVerdict` from `republish` to `fork`.
+ * The memo is a cache, not a suppressor. The requeue must still happen on every
+ * pass — the publish ladder relies on it — and the base must not advance,
+ * because advancing `contentHash` to a local hash flips `replaceVerdict` from
+ * `republish` to `fork`.
  */
 test('a publish that never confirms hashes its file once, not once per pass', async () => {
   const requeued: Requeued[] = [];
@@ -4207,12 +4160,12 @@ test('a publish that never confirms hashes its file once, not once per pass', as
 });
 
 /**
- * ⚠ TEST 2 — churn entrance D: the `adoptBlob` that never binds.
+ * The `adoptBlob` that never binds.
  *
- * The widest entrance, and the one a memo wired only into `hashWithBudget` misses
- * entirely: `adoptBlob` has its own cap check and its own inline read. It is also
- * the reason the memo is pruned to `ctx.blobRefs` and never to `ctx.have` — this
- * node is not in `ctx.have`, because nothing is bound to it.
+ * A memo wired only into `hashWithBudget` misses this one entirely: `adoptBlob`
+ * has its own cap check and its own inline read. It is also the reason the memo
+ * is pruned to `ctx.blobRefs` and never to `ctx.have` — this node is not in
+ * `ctx.have`, because nothing is bound to it.
  *
  * Default memory cap, default server limits, no `setLimits`, no publish, no
  * injected failure. Nothing here is broken; this is what a healthy share does.
@@ -4245,9 +4198,9 @@ test('an adopt that cannot fork hashes its file once, not once per pass', async 
 });
 
 /**
- * ⚠ TEST 3 — the memo never skips a verdict. Write this one first.
+ * The memo never skips a verdict.
  *
- * `replaceVerdict(local, ref, base)` takes the INCOMING reference as an input. A
+ * `replaceVerdict(local, ref, base)` takes the incoming reference as an input. A
  * record keyed on the local file that returned early on a hit would strand this
  * device on its own version for ever, because the thing that changed is not the
  * thing the memo remembers.
@@ -4283,7 +4236,7 @@ test('a warm memo still reaches the verdict when the collaborator publishes', as
 });
 
 /**
- * ⚠ TEST 4 — the memo dies on a change.
+ * The memo dies on a change.
  *
  * Its trust is the same two-clause `(len, mtime)` oracle the staleness check
  * already uses, over a strictly shorter window: it lives in memory only, so a
@@ -4317,9 +4270,9 @@ test('a warm memo is dropped the moment the file changes, and the new bytes are 
 
 /**
  * The memo is per-session, and this is what keeps it from rotting: a restart
- * re-derives everything from the disk and the tree, which is what makes I8
- * literally true. Nothing about it is persisted, so `DeviceState` cannot carry a
- * hash nobody confirmed across a crash.
+ * re-derives everything from the disk and the tree. Nothing about it is
+ * persisted, so `DeviceState` cannot carry a hash nobody confirmed across a
+ * crash.
  */
 test('the hash memo does not survive a restart, and no part of it is persisted', async () => {
   const requeued: Requeued[] = [];
@@ -4348,22 +4301,18 @@ test('the hash memo does not survive a restart, and no part of it is persisted',
   );
 });
 
-// ----------------------------------- §7.5: a local file this device cannot check
+// ----------------------------------- a local file this device cannot check
 
 /**
- * ⚠ THE FOURTH STATE, and the only one no surface had a word for.
- *
  * `tooLarge` has three writers and they do not mean the same thing. `mayFetch`
- * means "the bytes are not on this disk" — which is why `fetchTooLarge` was split
- * out of it, so the status bar would stop calling a downloaded attachment
- * missing. The other two, here and in `adoptBlob`, mean the opposite: the file IS
- * on this disk, complete, and only this device's QUESTION about it is unanswered.
+ * means "the bytes are not on this disk", which is what `fetchTooLarge` reports,
+ * so the status bar never calls a downloaded attachment missing. The other two,
+ * here and in `adoptBlob`, mean the opposite: the file is on this disk,
+ * complete, and only this device's question about it is unanswered.
  *
- * That state is not harmless and it was completely silent. The pass reaches no
- * verdict, so an edit to the file is never noticed and never published, and
- * nothing anywhere says so — not a notice, not the status bar, not the download
- * command, which would be the wrong place anyway because there is nothing to
- * download.
+ * That state is not harmless: the pass reaches no verdict, so an edit to the
+ * file is never noticed and never published. It is reported on its own, and not
+ * through the download command, because there is nothing to download.
  */
 test('a local attachment this device cannot hash is reported apart from the missing ones', async () => {
   const h = makeHarness({ memoryCapBytes: () => 32 });
@@ -4371,7 +4320,7 @@ test('a local attachment this device cannot hash is reported apart from the miss
   const onDisk = png(3, 512);
   const sha = await h.blobs.seed(png(4, 512));                  // the tree names something else
   const id = nid('A');
-  // The tree's version is a DIFFERENT size from the one on disk, deliberately: if
+  // The tree's version is a different size from the one on disk, deliberately: if
   // both were 512 the surface below could read either number and still look right.
   const path = await bindBlob(h, id, 'clip.mov', onDisk, { sha256: sha, bytes: 256, parent: null });
 
@@ -4404,7 +4353,7 @@ test('a local attachment this device cannot hash is reported apart from the miss
 test('an unbound local attachment over the cap is reported the same way', async () => {
   const h = makeHarness({ memoryCapBytes: () => 32 });
   h.vault.seed(SHARE, 'd');
-  const theirs = png(5, 16);                                    // small: the FETCH is fine
+  const theirs = png(5, 16);                                    // small: the fetch is fine
   const theirsSha = await h.blobs.seed(theirs);
   const id = nid('A');
   const path = `${SHARE}/clip.mov`;
@@ -4426,7 +4375,7 @@ test('an unbound local attachment over the cap is reported the same way', async 
   assert.deepEqual(h.vault.binarySnapshot()[path], mine, 'and nothing was touched');
 });
 
-// It is a PASSIVE surface, deliberately. The condition lasts as long as the file
+// It is a passive surface, deliberately. The condition lasts as long as the file
 // and the device do, so a notice would be a notice every pass for ever — which is
 // how a user learns to dismiss notices without reading them.
 test('the uncheckable bucket is re-derived every pass and never becomes a notice', async () => {

@@ -8,7 +8,6 @@ import type { NodeFields, NodeKind } from './types.ts';
 
 const file = (d: string, n: string): NodeFields => ({ k: 'f', d, n, g: 1, c: 0 });
 
-// Spec test A1
 test('relPath joins dir and name, and splitRel round-trips it', () => {
   assert.equal(relPath(file('', 'a.md')), 'a.md');
   assert.equal(relPath(file('x/y', 'a.md')), 'x/y/a.md');
@@ -20,8 +19,8 @@ test('relPath joins dir and name, and splitRel round-trips it', () => {
   }
 });
 
-// Spec test A2 — regression for the mistyped character class that would have
-// made ordinary names with spaces and hyphens unsyncable.
+// A too-narrow character class would make ordinary names with spaces and
+// hyphens unsyncable.
 test('validateRel accepts real-world names', () => {
   assert.equal(validateRel('Project Notes', 'meeting-2026.md', 'f'), true);
   assert.equal(validateRel('', '2024.Q1 review.md', 'f'), true);
@@ -30,7 +29,6 @@ test('validateRel accepts real-world names', () => {
   assert.equal(validateRel('Archive', 'sub folder', 'd'), true);
 });
 
-// Spec test A3
 test('validateRel rejects traversal', () => {
   assert.equal(validateRel('../../.obsidian/plugins/shadowlink', 'data.json', 'f'), false);
   assert.equal(validateRel('..', 'x.md', 'f'), false);
@@ -38,7 +36,6 @@ test('validateRel rejects traversal', () => {
   assert.equal(validateRel('a/../../b', 'x.md', 'f'), false);
 });
 
-// Spec test A4
 test('validateRel rejects separators and control chars in name', () => {
   assert.equal(validateRel('', '../../Personal', 'f'), false);
   assert.equal(validateRel('', 'a\\b.md', 'f'), false);
@@ -47,7 +44,6 @@ test('validateRel rejects separators and control chars in name', () => {
   assert.equal(validateRel('', 'a\0b.md', 'f'), false);
 });
 
-// Spec test A5
 test('validateRel rejects dot segments, reserved names, trailing dot/space, over-length', () => {
   assert.equal(validateRel('', '.', 'd'), false);
   assert.equal(validateRel('', '', 'd'), false);
@@ -60,7 +56,6 @@ test('validateRel rejects dot segments, reserved names, trailing dot/space, over
   assert.equal(validateRel('x'.repeat(500), 'y.md', 'f'), false);
 });
 
-// Spec test A6
 test('validateRel requires .md for files and is permissive for folders', () => {
   assert.equal(validateRel('', 'note.md', 'f'), true);
   assert.equal(validateRel('', 'image.png', 'f'), false);
@@ -68,7 +63,6 @@ test('validateRel requires .md for files and is permissive for folders', () => {
   assert.equal(validateRel('', 'folder.png', 'd'), true);
 });
 
-// Spec test A7
 test('assertInsideShare rejects anything normalizing outside the share', () => {
   assert.equal(assertInsideShare('Shared', 'Shared/a.md'), true);
   assert.equal(assertInsideShare('Shared', 'Shared'), true);
@@ -84,7 +78,6 @@ test('assertInsideShare rejects anything normalizing outside the share', () => {
   assert.equal(assertInsideShare('Shared', 'Elsewhere/a.md', true), false);
 });
 
-// Spec test A15
 test('fold is case- and unicode-normalizing, and stable under repetition', () => {
   assert.equal(fold('Notes/README.md'), fold('notes/readme.md'));
   // NFD input ('e' + combining acute) folds to the same key as NFC ('é').
@@ -95,7 +88,6 @@ test('fold is case- and unicode-normalizing, and stable under repetition', () =>
   assert.equal(fold(once), once);
 });
 
-// Spec test A16
 test('hashOf normalizes line endings', async () => {
   assert.equal(await hashOf('a\r\nb\r\n'), await hashOf('a\nb\n'));
   assert.notEqual(await hashOf('a\nb\n'), await hashOf('a\nb'));
@@ -106,7 +98,6 @@ import { isLive, isUnderDir, suffixedVaultPath } from './paths.ts';
 const node = (o: Partial<NodeFields>): NodeFields =>
   ({ k: 'f', d: '', n: 'a.md', g: 1, c: 0, ...o });
 
-// Spec test A8
 test('isLive truth table', () => {
   assert.equal(isLive(node({})), true);                          // never deleted
   assert.equal(isLive(node({ g: 2, x: 1 })), true);              // x < g: resurrected
@@ -115,7 +106,7 @@ test('isLive truth table', () => {
   assert.equal(isLive(node({ g: 2, x: 1, xa: 5 })), true);       // resurrect wins
 });
 
-// Spec test A9 — the "child moved out of a deleted folder survives" property.
+// A child moved out of a deleted folder survives.
 test('isLive cascade escape by move', () => {
   const stillInside = node({ d: 'Archive/sub', n: 'k.md', g: 1, x: 1, xp: 'Archive' });
   assert.equal(isLive(stillInside), false);
@@ -123,7 +114,7 @@ test('isLive cascade escape by move', () => {
   assert.equal(isLive(movedOut), true);
 });
 
-// Spec test A10 — the same property when the folder is renamed rather than the child moved.
+// The same property when the folder is renamed rather than the child moved.
 test('isLive cascade escape by folder rename', () => {
   const descendants = ['G', 'G/sub', 'G/sub/deep'].map((d) =>
     node({ d, n: 'k.md', g: 1, x: 1, xp: 'F' }));
@@ -137,7 +128,6 @@ test('isUnderDir matches only true descendants', () => {
   assert.equal(isUnderDir('Active', 'Archive'), false);
 });
 
-// Spec test A11
 test('suffixedVaultPath is deterministic regardless of insertion order', () => {
   const entries: Array<[string, NodeFields]> = [
     ['ZZZZZZZZZZZZZZZZZZZZZZ', node({ n: 'todo.md' })],
@@ -153,7 +143,6 @@ test('suffixedVaultPath is deterministic regardless of insertion order', () => {
   assert.deepEqual(others.sort(), ['todo (2).md', 'todo (3).md']);
 });
 
-// Spec test A12
 test('suffixedVaultPath ignores ctime', () => {
   const base: Array<[string, NodeFields]> = [
     ['AAAAAAAAAAAAAAAAAAAAAA', node({ n: 'todo.md', c: 1 })],
@@ -166,7 +155,7 @@ test('suffixedVaultPath ignores ctime', () => {
   assert.deepEqual(suffixedVaultPath(base), suffixedVaultPath(skewed));
 });
 
-// Spec test A13 — duplicate folders deduplicate instead of forking.
+// Duplicate folders deduplicate instead of forking.
 test('directories are never suffixed', () => {
   const out = suffixedVaultPath([
     ['AAAAAAAAAAAAAAAAAAAAAA', node({ k: 'd', n: 'Projects' })],
@@ -176,7 +165,6 @@ test('directories are never suffixed', () => {
   assert.equal(out.get('BBBBBBBBBBBBBBBBBBBBBB'), 'Projects');
 });
 
-// Spec test A14
 test('a folder beats a file at the same path', () => {
   const out = suffixedVaultPath([
     ['AAAAAAAAAAAAAAAAAAAAAA', node({ k: 'f', n: 'Notes.md' })],
@@ -195,9 +183,9 @@ test('dead nodes are excluded from the assignment', () => {
   assert.equal(out.get('BBBBBBBBBBBBBBBBBBBBBB'), 'todo.md');
 });
 
-// ── Hardening regressions (found in review of this slice) ────────────────────
+// ── Hardening ────────────────────────────────────────────────────────────────
 
-// Spec §7: any segment starting with '.' is out of scope. Without this, a peer could
+// Any segment starting with '.' is out of scope. Without this, a peer could
 // materialize files under a dot-directory that Obsidian's explorer never shows.
 test('validateRel rejects leading-dot segments', () => {
   assert.equal(validateRel('.obsidian', 'notes.md', 'f'), false);
@@ -207,7 +195,7 @@ test('validateRel rejects leading-dot segments', () => {
   assert.equal(validateRel('', '.md', 'f'), false);
   assert.equal(validateRel('', '.DS_Store', 'f'), false);
   assert.equal(validateRel('', '.obsidian', 'd'), false);
-  // a dot INSIDE a segment is ordinary and must still pass
+  // a dot inside a segment is ordinary and must still pass
   assert.equal(validateRel('2024.Q1', 'ok.md', 'f'), true);
 });
 
@@ -217,7 +205,7 @@ test('validateRel rejects DEL and other control characters', () => {
 });
 
 // withSuffix must split off the directory first: suffixing the whole relative path
-// would mangle a dotted DIRECTORY name and place the file in a different folder.
+// would mangle a dotted directory name and place the file in a different folder.
 test('collision suffixing never mangles the directory component', () => {
   const out = suffixedVaultPath([
     ['AAAAAAAAAAAAAAAAAAAAAA', { k: 'f', d: '2024.Q1', n: 'README', g: 1, c: 0 }],
@@ -248,13 +236,12 @@ test('isLive treats an empty cascade root as covering everything', () => {
   assert.equal(isLive(node({ d: 'Anywhere', g: 1, x: 1, xp: 'Archive' })), true);
 });
 
-// ── P2 §2.2: blob references, byte hashing, kinds and the published predicate ──
+// ── Blob references, byte hashing, kinds and the published predicate ─────────
 
 const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);
 const bytesOf = (s: string): Uint8Array => new TextEncoder().encode(s);
 
-// Spec test A1
 test('parseBlobRef and formatBlobRef round-trip', () => {
   assert.equal(formatBlobRef(HASH_A, 2048, null), `${HASH_A}:2048:-`);
   assert.equal(formatBlobRef(HASH_A, 0, HASH_B), `${HASH_A}:0:${HASH_B}`);
@@ -271,9 +258,9 @@ test('parseBlobRef and formatBlobRef round-trip', () => {
   }
 });
 
-// Spec test A1, the refusals. The reference is the only record of WHICH bytes
-// belong at a path, so a malformed one must never half-parse into a hash the
-// fetcher would then go looking for.
+// The reference is the only record of which bytes belong at a path, so a
+// malformed one must never half-parse into a hash the fetcher would then go
+// looking for.
 test('parseBlobRef rejects every malformed reference', () => {
   for (const bad of [
     undefined,
@@ -304,7 +291,7 @@ test('parseBlobRef rejects every malformed reference', () => {
   assert.equal(parseBlobRef(formatBlobRef('nope', 1, null)), null);
 });
 
-// Spec test A2 ⚠ — `hashOf` normalizes CRLF because it hashes TEXT (I18).
+// `hashOf` normalizes CRLF because it hashes text.
 // Applying that rule to bytes changes the identity of a file: two different PNGs
 // could hash alike, and a file's own hash would not match what the store holds.
 test('hashOfBytes hashes RAW bytes and never normalizes line endings', async () => {
@@ -340,7 +327,6 @@ test('hashOfBytes honours a subarray view rather than its backing buffer', async
   assert.notEqual(await hashOfBytes(view), await hashOfBytes(backing));
 });
 
-// Spec test A5
 test('nodeKindOf is the one place a path becomes a tree kind', () => {
   assert.equal(nodeKindOf('Notes', 'd'), 'd');
   assert.equal(nodeKindOf('Notes/image.png', 'd'), 'd', 'a folder is a folder whatever it is called');
@@ -357,7 +343,6 @@ test('nodeKindOf is the one place a path becomes a tree kind', () => {
   }
 });
 
-// Spec test A7
 test('isPublished needs `s` for a note and `s` plus a parseable reference for an attachment', () => {
   const base = { d: '', n: 'x', g: 1, c: 0 };
   assert.equal(isPublished({ ...base, k: 'f', n: 'a.md' } as NodeFields), false);
@@ -377,8 +362,8 @@ test('isPublished needs `s` for a note and `s` plus a parseable reference for an
   );
 });
 
-// The rule that decides a node's kind lived in three private copies; it is one
-// function now, and these are the cases each copy had to agree on.
+// The one extension rule behind every kind decision; these are the cases its
+// callers rely on.
 test('extOf returns the last extension, and nothing for a dotfile or a bare name', () => {
   assert.equal(extOf('a/b.png'), '.png');
   assert.equal(extOf('b.png'), '.png');
@@ -403,9 +388,8 @@ test('safeInFilename strips what a path segment may not hold and always yields a
   assert.ok(safeInFilename('N'.repeat(200)).length <= 40);
 });
 
-// ── P2 §2.3: validateRel's binary arm ────────────────────────────────────────
+// ── validateRel's binary arm ─────────────────────────────────────────────────
 
-// Spec test A3
 test("validateRel accepts the extensions real vaults actually hold for 'b'", () => {
   for (const n of [
     'diagram.png', 'Scan 2026-08-24.pdf', 'board.canvas', 'sketch.excalidraw',
@@ -417,7 +401,7 @@ test("validateRel accepts the extensions real vaults actually hold for 'b'", () 
   }
 });
 
-// Spec test A3, the refusals. REFUSED_EXTS is a denylist rather than an allowlist
+// REFUSED_EXTS is a denylist rather than an allowlist
 // because real vaults hold .canvas/.excalidraw/.drawio/.heic/.base; it exists
 // because a hostile peer could otherwise drop an executable into a folder the user
 // browses in Explorer or Finder, which Obsidian will not run but the OS will.
@@ -448,8 +432,8 @@ test("validateRel refuses the names an attachment may not have", () => {
   assert.equal(validateRel('..', 'x.png', 'b'), false, 'traversal');
 });
 
-// Spec test A4 ⚠ — the exclusivity the whole 'f'/'b' split rests on, in BOTH
-// directions and case-folded. A path claimable by two kinds would let one node
+// The exclusivity the 'f'/'b' split rests on, in both directions and
+// case-folded. A path claimable by two kinds would let one node
 // materialize over another's file with neither derivation noticing.
 test('no path is claimable by both kinds, in any casing', () => {
   for (const n of ['Notes.md', 'Notes.MD', 'Notes.Md']) {
@@ -462,9 +446,9 @@ test('no path is claimable by both kinds, in any casing', () => {
   }
 });
 
-// Spec §2.5. P1 returned TRUE for a kind it did not recognize, so a stray old
-// client would treat a 'b' node as valid, derive no path for it, and then sweep an
-// attachment-only folder as unclaimed and empty.
+// Accepting a kind it does not recognize would let a client treat such a node as
+// valid, derive no path for it, and then sweep a folder holding only such nodes
+// as unclaimed and empty.
 test('validateRel refuses a kind it does not recognize', () => {
   for (const kind of ['x', '', 'B', 'file', undefined, null, 1]) {
     assert.equal(validateRel('', 'a.md', kind as unknown as NodeKind), false, String(kind));
@@ -472,15 +456,14 @@ test('validateRel refuses a kind it does not recognize', () => {
   }
 });
 
-// ── P2 §2.4: attachments get derived paths, in ONE collision namespace ───────
+// ── Attachments get derived paths, in one collision namespace ────────────────
 
 const blobRef = `${'c'.repeat(64)}:12:-`;
 const blob = (o: Partial<NodeFields>): NodeFields =>
   ({ k: 'b', d: '', n: 'diagram.png', g: 1, c: 0, s: 1, b: blobRef, ...o });
 
-// Spec test A6 ⚠ — the second loop used to skip everything that was not an `'f'`,
-// which left an attachment node with NO derived path at all: silent and total,
-// and every later slice would have been reading an empty map.
+// An assignment that skipped everything not an `'f'` would leave every
+// attachment with no derived path at all, silently.
 test('a live attachment node is assigned a derived path', () => {
   const out = suffixedVaultPath([
     ['AAAAAAAAAAAAAAAAAAAAAA', blob({ d: 'Notes/img' })],
@@ -502,7 +485,7 @@ test('attachments and notes suffix in one namespace, and a folder still outranks
 
   // One namespace, not two: a note and an attachment at one folded path must not
   // each keep the plain name. (validateRel makes this pair unreachable through the
-  // tree — a `.png` is never an `'f'` — but the RANKING rule is what is asserted
+  // tree — a `.png` is never an `'f'` — but the ranking rule is what is asserted
   // here, and it is what stops two kinds claiming one path.)
   const mixed = suffixedVaultPath([
     ['AAAAAAAAAAAAAAAAAAAAAA', { k: 'f', d: '', n: 'x.md', g: 1, c: 0, s: 1 }],
@@ -531,7 +514,7 @@ test('a dead attachment node is excluded from the assignment like any other node
   assert.equal(out.get('BBBBBBBBBBBBBBBBBBBBBB'), 'diagram.png');
 });
 
-// ── P2 §4.1: the replace decision table ──────────────────────────────────────
+// ── The replace decision table ───────────────────────────────────────────────
 
 import { replaceVerdict, type BlobRef } from './paths.ts';
 
@@ -541,13 +524,13 @@ const HB = 'c'.repeat(64);
 
 const refOf = (sha256: string, parent: string | null): BlobRef => ({ sha256, bytes: 120, parent });
 
-// Spec test A10 ⚠ — the whole conflict rule, as a pure function of what this
+// The whole conflict rule, as a pure function of what this
 // device can see. Nothing here reads a clock, a device id or an ordering
 // heuristic: `parent` travels in the same LWW register as the hash, and every
 // peer decides only about its own copy, which is what makes the outcome
 // order-independent with no coordinator.
 test('the replace verdict answers each of the four rules', () => {
-  // 1. The bytes on disk ARE the bytes the workspace names.
+  // 1. The bytes on disk are the bytes the workspace names.
   assert.equal(replaceVerdict(H0, refOf(H0, null), H0), 'converged');
   assert.equal(replaceVerdict(H0, refOf(H0, HB), undefined), 'converged',
     'rule 1 needs no base at all: the comparison is the evidence');
@@ -563,17 +546,17 @@ test('the replace verdict answers each of the four rules', () => {
   assert.equal(replaceVerdict(HA, refOf(HB, H0), HA), 'fork');
 });
 
-// ⚠ Rule 2 is evaluated BEFORE rule 3, deliberately. A user who restored an older
+// Rule 2 is evaluated before rule 3, deliberately. A user who restored an older
 // version from a backup or from `.trash` put those bytes there on purpose: the
 // honest answer is to republish them, not to silently undo the restore.
 test('a deliberate revert is republished, never quietly replaced', () => {
-  // The disk holds H0 again; the tree names H_B, whose parent IS H0 — rule 3's
+  // The disk holds H0 again; the tree names H_B, whose parent is H0 — rule 3's
   // condition holds. But the base says this device already confirmed H_B was
   // here, so the H0 on disk is something the user put back.
   assert.equal(replaceVerdict(H0, refOf(HB, H0), HB), 'republish');
 });
 
-// ⚠ An unknown base is rule 4, never rule 1. "I have never confirmed what is
+// An unknown base is rule 4, never rule 1. "I have never confirmed what is
 // here" is the one state where overwriting would destroy bytes nobody else holds.
 test('an unknown base with differing bytes forks rather than assuming convergence', () => {
   assert.equal(replaceVerdict(HA, refOf(HB, H0), undefined), 'fork');
@@ -582,15 +565,15 @@ test('an unknown base with differing bytes forks rather than assuming convergenc
   assert.equal(replaceVerdict(HA, refOf(HB, H0), H0), 'fork');
 });
 
-// ── P2 §4.3: the fork name ───────────────────────────────────────────────────
+// ── The fork name ────────────────────────────────────────────────────────────
 
 import { fallbackForkName, forkName } from './paths.ts';
 
-// Spec test A11. The name carries NO timestamp, and that is load-bearing rather
-// than cosmetic: if the same divergence is re-observed on a later pass — after a
-// crash, or a publish that failed — the candidate name has to be identical, so
-// the file binds to the node already standing there instead of forking again into
-// a second conflicted copy, and a third, and a fourth.
+// The name carries no timestamp, and that is load-bearing: if the same
+// divergence is re-observed on a later pass (after a crash, or a publish that
+// failed), the candidate name has to be identical, so the file binds to the node
+// already standing there instead of forking again into a second conflicted copy,
+// and a third.
 test('forkName is deterministic and stamps the hash, never the clock', () => {
   const hash = `${'a71c4013'}${'0'.repeat(56)}`;
   const first = forkName('diagram.png', hash, 'Ann');
@@ -602,7 +585,7 @@ test('forkName is deterministic and stamps the hash, never the clock', () => {
   assert.equal(forkName('archive.tar.gz', hash, 'Ann'), 'archive.tar (conflicted copy — Ann, a71c4013).gz');
 });
 
-// A display name is remote-controlled and is about to become part of a FILENAME.
+// A display name is remote-controlled and is about to become part of a filename.
 // A separator in it would place the file in a folder that does not exist, or in
 // one nobody looks at.
 test('forkName sanitizes the display name and still produces a valid attachment name', () => {
@@ -639,15 +622,14 @@ test('a name too long to decorate is rejected by validateRel, so the caller can 
   );
 });
 
-// ---------------------------------------------------------------- §7.5
+// ---------------------------------------------------------------- attachment location
 
 import { attachmentsLandInsideShare } from './paths.ts';
 
-// ⚠ The single most reported problem with the closest comparable product, and it
-// is nobody's mistake: this plugin shares one FOLDER, while Obsidian's "Default
-// location for new attachments" is VAULT-GLOBAL. On the default setting the very
-// first image a user drags into a shared note lands outside the share, and
-// `![[diagram.png]]` resolves to a file no peer will ever see.
+// This plugin shares one folder, while Obsidian's "Default location for new
+// attachments" is vault-global. On the default setting the first image a user
+// drags into a shared note lands outside the share, and `![[diagram.png]]`
+// resolves to a file no peer will ever see.
 test('the vault root is never inside a folder-scoped share', () => {
   assert.equal(attachmentsLandInsideShare('/', 'Shared'), false);
   assert.equal(attachmentsLandInsideShare('', 'Shared'), false);
@@ -678,10 +660,9 @@ test('the containment test folds case like every other path comparison here', ()
   assert.equal(attachmentsLandInsideShare('Shared/Files', 'shared'), true);
 });
 
-// I2's habit, applied to a preference: a setting this plugin could not read is
-// not a setting that is wrong. Obsidian's `getConfig` is undocumented, and a
-// version that stops answering must not start accusing the user of a problem
-// nobody has confirmed.
+// A setting this plugin could not read is not a setting that is wrong.
+// Obsidian's `getConfig` is undocumented, and a version that stops answering
+// must not start accusing the user of a problem nobody has confirmed.
 test('a setting that could not be read never produces a warning', () => {
   assert.equal(attachmentsLandInsideShare(null, 'Shared'), true);
 });

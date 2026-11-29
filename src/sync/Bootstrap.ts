@@ -1,29 +1,25 @@
 // src/sync/Bootstrap.ts
-// First join and reconnect (spec §4.5, §4.6).
+// First join and reconnect.
 //
-// This is the moment the plugin has the LEAST evidence and the MOST power: no
-// device state, a tree it has never seen, and a vault already full of the user's
-// real notes. Every ordering decision below exists because getting it wrong here
-// is unrecoverable.
+// Here the plugin has the least evidence and the most power: no device state, a
+// tree it has never seen, and a vault already full of the user's notes. A wrong
+// ordering at this point cannot be undone.
 //
-//  I3 — NEVER ACT ON AN UNSYNCED TREE. A timeout is not a sync. A client that
-//       bootstraps on one reads an empty tree as "nothing has ever been shared"
-//       and proceeds to publish the entire vault as new nodes — which every peer
-//       then sees as duplicates of everything they already have.
-//  I2 — CLASSIFICATION TOUCHES NOTHING. Step 7 reads the tree and the disk and
-//       writes down what it found. The user has not agreed to anything yet, and
-//       a plan is not a mutation.
-//  §4.5 step 5 — THE FOUNDER CLAIM IS A LATENCY OPTIMIZATION, never a
-//       correctness mechanism. Losing it is harmless precisely because adoption
-//       is idempotent: matching by `fold(relPath)` makes a double publish MERGE
-//       instead of duplicating. Nothing here may read the claim to decide who
-//       "wins" — there is no winner, and there does not need to be one.
+//  - Never act on an unsynced tree. A timeout is not a sync: a client that
+//    bootstraps on one reads an empty tree as "nothing has ever been shared" and
+//    publishes the whole vault as new nodes, which every peer then sees as
+//    duplicates of what they already have.
+//  - Classification touches nothing. Step 7 reads the tree and the disk and
+//    writes down what it found; the user has not agreed to anything yet.
+//  - The founder claim (step 5) is a latency optimization, never a correctness
+//    mechanism. Losing it is harmless because adoption matches on
+//    `fold(relPath)`, so a double publish merges instead of duplicating. Nothing
+//    here may read the claim to decide who "wins".
 //
-// Tombstones are deliberately NOT processed as part of the first pass. "You were
-// offline while the team reorganized" is exactly the case where a silent bulk
-// delete is unrecoverable, so `tombstonesEnabled` stays false until step 9's
-// reconcile has completed, and deletion then routes through §5.4's confirmation
-// like any other batch.
+// Tombstones are not processed in the first pass. "You were offline while the
+// team reorganized" is the case where a silent bulk delete is unrecoverable, so
+// `tombstonesEnabled` stays false until step 9's reconcile has completed, and
+// deletions then go through the same circuit breaker as any other batch.
 //
 // No `obsidian` import, no node builtins.
 
@@ -50,17 +46,15 @@ import type { Phase } from './VaultWatcher.ts';
  * One line of the first-sync modal: how many, and how big.
  *
  * `bytes` is 0 when a size is not knowable at classification time, not when it is
- * genuinely zero. A note's bytes live in a content doc that has not synced, and
- * inventing a number for them would describe a pass that does not happen. An
- * attachment's size rides in the tree and a local file's is on disk, so those two
- * are real.
+ * zero. A note's bytes live in a content doc that has not synced. An attachment's
+ * size rides in the tree and a local file's is on disk, so those two are real.
  */
 export interface BucketTotals {
   count: number;
   bytes: number;
 }
 
-/** Spec §4.5 step 7 and §7.5. Nothing in here has been acted on. */
+/** Step 7's classification and the first-sync modal's totals. Nothing in here has been acted on. */
 export interface BootstrapBuckets {
   /** A live seeded node whose desired path already holds a local file. nodeId -> literal path. */
   adopt: Map<string, string>;
@@ -69,30 +63,28 @@ export interface BootstrapBuckets {
   /**
    * Local content under the share that no live node claims, that is not at a dead
    * node's last path, and that the user has not already declined. Literal vault
-   * paths, sorted, NOTES AND ATTACHMENTS TOGETHER: this is the list the
+   * paths, sorted, notes and attachments together: this is the list the
    * confirmation acts on, so nothing may fall between it and the counts below.
    */
   upload: string[];
-  /** Live valid file nodes whose author has not published yet — shown, never acted on (I6). */
+  /** Live valid file nodes whose author has not published yet: shown, never acted on. */
   pending: string[];
 
-  // §7.5. A user joining a mature folder needs to be told what 3 GB means before
-  // it starts, and a user upgrading an existing vault needs to be told they are
-  // about to upload 3.1 GB of scans. Four numbers `upload` and `download` cannot
-  // express, none of which costs more than a `stat` per local candidate.
+  // Sizes for the modal. A user joining a large folder, or sharing an existing
+  // vault, has to know how much will move before it starts. None of these costs
+  // more than a `stat` per local candidate.
 
   /** Notes to download. `bytes` is 0 — see `BucketTotals`. */
   downloadNotes: BucketTotals;
   /** Attachments the first pass will actually fetch, sized from the tree. */
   downloadNow: BucketTotals;
   /**
-   * Attachments the first pass will NOT fetch, sized from the tree.
+   * Attachments the first pass will not fetch, sized from the tree.
    *
-   * Three refusals land here and they are deliberately one line to the user,
-   * because from their side they are one fact — "this will not arrive yet":
-   * over this device's memory cap (§7.4), over the auto-fetch ceiling, or past
-   * this session's fetch budget (§7.2). The node stays live, valid, published and
-   * simply unmaterialized HERE in every one of those cases.
+   * Three refusals share this one line because to the user they are one fact,
+   * "this will not arrive yet": over this device's memory cap, over the
+   * auto-fetch ceiling, or past this session's fetch budget. In each case the
+   * node stays live, valid and published, just not materialized on this device.
    */
   downloadDeferred: BucketTotals;
   /** Local markdown that would be shared, sized from disk. */
@@ -100,24 +92,21 @@ export interface BootstrapBuckets {
   /** Local attachments that would be shared, sized from disk. */
   uploadAttachments: BucketTotals;
   /**
-   * Local attachments past THIS DEVICE's memory cap (§7.4), which will not be.
+   * Local attachments past this device's memory cap, which will not be shared.
    *
-   * Split off for the same reason `downloadDeferred` is, and with a sharper
-   * consequence: these are not merely uncounted, they are RETRACTED. The publish
-   * queue reaches the cap, tombstones the node, drops the binding, records the
-   * path as oversized and shows one notice per file — so a modal that counted
-   * them as uploadable was promising the opposite of what the user was about to
-   * be told.
+   * They are not merely uncounted, they are retracted: the publish queue reaches
+   * the cap, tombstones the node, drops the binding, records the path as
+   * oversized and shows one notice per file. Counting them as uploadable would
+   * promise the opposite of what the user is then told.
    *
-   * The DEVICE arm only. The server's ceiling is not asked for here: `limits()`
-   * has exactly one production caller and this is not it, a first-join modal must
-   * not wait on the network to count files already on the disk, and a ceiling that
-   * cannot be asked for is never a small one (I2).
+   * The device cap only. The server's ceiling is not asked for: a first-join
+   * modal must not wait on the network to count files already on disk, and a
+   * ceiling that cannot be asked for is never treated as a small one.
    */
   uploadAttachmentsTooLarge: BucketTotals;
 }
 
-/** What the confirmation modal is handed. The modal itself is P1c Task 4's. */
+/** What the confirmation modal is handed. */
 export interface BootstrapConfirmation extends BootstrapBuckets {
   shareRoot: string;
   /** True when this device has no usable state for this workspace: the mandatory first sync. */
@@ -128,9 +117,9 @@ export interface BootstrapDecision {
   /** False aborts: nothing is touched and the client stays read-only. */
   proceed: boolean;
   /**
-   * Spec §4.5 step 8's checkbox, default CHECKED. Unchecking sends every
-   * `upload` path to `declinedPaths`, where both the watcher and the
-   * reconciler's publish step will keep skipping it.
+   * Step 8's checkbox, checked by default. Unchecking sends every `upload` path
+   * to `declinedPaths`, where both the watcher and the reconciler's publish step
+   * keep skipping it.
    */
   shareLocalFiles: boolean;
 }
@@ -155,17 +144,17 @@ export interface BootstrapDeps {
   shareRoot: string;
   deviceId: string;
 
-  /** The local tree snapshot (spec §2.6), or null when there is none. */
+  /** The local tree snapshot, or null when there is none. */
   loadSnapshot: () => Promise<Uint8Array | null>;
 
   /**
-   * Connect the `_tree` provider and resolve TRUE only on a genuine `sync`
-   * event. Resolving true on a timeout is invariant I3's failure mode and this
-   * module cannot detect it — the contract is the whole guarantee.
+   * Connect the `_tree` provider and resolve true only on a genuine `sync`
+   * event. Resolving true on a timeout would let bootstrap act on an unsynced
+   * tree, and this module cannot detect it: the contract is the whole guarantee.
    */
   connectTree: (timeoutMs: number) => Promise<boolean>;
 
-  /** Spec §4.5 step 8. Exactly one, and the default action must be safe. */
+  /** Step 8. Asked once, and the default action must be safe. */
   confirm: (confirmation: BootstrapConfirmation) => Promise<BootstrapDecision>;
 
   reconcile: (cause: ReconcileCause) => Promise<unknown>;
@@ -174,12 +163,9 @@ export interface BootstrapDeps {
    * Why the reconciler is refusing to mutate the vault, or null. Wire it to
    * `Reconciler.readOnlyReason`.
    *
-   * Two modules can each decide to stop, and until they were joined up they
-   * could disagree: the reconciler paused itself mid-session (a mount that
-   * looked wrong, a share root that had gone) while this class went on
-   * reporting `ready`, so the status indicator said everything was fine and
-   * every pass was refused. Reading the collaborator's own answer is what makes
-   * one phase mean one thing.
+   * The reconciler can pause itself mid-session (a mount that looked wrong, a
+   * share root that has gone). Reading its answer keeps this class from
+   * reporting `ready` while every pass is refused.
    */
   syncPaused?: () => string | null;
 
@@ -188,34 +174,33 @@ export interface BootstrapDeps {
    * again. `Reconciler.clearReadOnly` is the implementation.
    *
    * Safe because it asserts nothing: the reconciler re-runs its own share-root
-   * and mount checks on the very next pass, before mutating anything, and
-   * pauses again if either still holds.
+   * and mount checks on the next pass, before mutating anything, and pauses
+   * again if either problem remains.
    */
   resumeSync?: () => void;
 
-  /** Spec §4.5 step 10 — `VaultWatcher.flushPending`. */
+  /** Step 10: `VaultWatcher.flushPending`. */
   replayPendingEvents: () => Promise<void>;
 
   notice?: (msg: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /**
-   * §7.4's per-device whole-file allocation cap, injected as a plain number so
+   * The per-device whole-file allocation cap, injected as a plain number so
    * nothing here has to know what platform it is running on.
    *
-   * Classification only READS it, to say which attachments this device will not
-   * be fetching. The reconciler applies the same number when the pass actually
-   * runs, which is what keeps the counts a description of that pass.
+   * Classification only reads it, to say which attachments this device will not
+   * fetch. The reconciler applies the same number when the pass runs, which keeps
+   * the counts a description of that pass.
    */
   memoryCapBytes: () => number;
   /**
-   * §7.2's two policy ceilings, injected for exactly the same reason as the
-   * memory cap: they are platform facts, and classification only READS them.
+   * The fetch policy's auto-fetch ceiling and session budget, injected for the
+   * same reason as the memory cap.
    *
-   * Both are load-bearing for the modal rather than for the vault. Splitting the
-   * download counts on the memory cap alone said "412 attachments will be
-   * downloaded" about a pass that fetches forty of them, because the cap is not
-   * the rule `materialize` applies — the fetch policy is.
+   * They matter to the modal rather than to the vault: `materialize` applies the
+   * fetch policy, not the memory cap alone, so download counts split on the cap
+   * alone would announce fetches the pass does not make.
    */
   autofetchMaxBytes: () => number;
   sessionBudgetBytes: () => number;
@@ -223,8 +208,8 @@ export interface BootstrapDeps {
    * How much of this session's fetch budget the reconciler has already spent.
    *
    * `Reconciler.fetchedThisSession` is the implementation. It is zero on a first
-   * join, which is when the modal is shown; wiring it anyway is what keeps the two
-   * modules from disagreeing on a re-classification later in the session.
+   * join, when the modal is shown; wiring it keeps a re-classification later in
+   * the session in agreement with the reconciler.
    */
   sessionSpentBytes?: () => number;
   treeSyncTimeoutMs?: number;
@@ -234,7 +219,7 @@ export interface BootstrapDeps {
 // ============================================================ Bootstrap
 
 export class Bootstrap {
-  /** Last contained failure from step 9 or 10, for diagnostics (I15). */
+  /** Last contained failure from step 9 or 10, for diagnostics. */
   lastFailure: unknown = null;
 
   private readonly deps: BootstrapDeps;
@@ -253,11 +238,11 @@ export class Bootstrap {
   /**
    * A read-only state a reconnect cannot heal.
    *
-   * Two things land here. A tree written by a newer schema: reconnecting does
-   * not make this client any newer. And a first sync the user CANCELLED: they
-   * were shown what would happen and said no, so a network blip a minute later
-   * must not quietly do it anyway. Both are reversible by reloading the plugin,
-   * which is a deliberate action rather than an accident of connectivity.
+   * Two causes: a tree written by a newer schema (reconnecting does not make
+   * this client newer), and a first sync the user cancelled (they were shown
+   * what would happen and said no, so a network blip a minute later must not do
+   * it anyway). Reloading the plugin clears both, which is a deliberate action
+   * rather than an accident of connectivity.
    */
   private fatal = false;
 
@@ -274,7 +259,7 @@ export class Bootstrap {
     this.founderWaitCapMs = deps.founderWaitCapMs ?? FOUNDER_WAIT_CAP_MS;
   }
 
-  /** `VaultWatcher` reads this: while it is not `ready`, events queue rather than drop (I9). */
+  /** `VaultWatcher` reads this: while it is not `ready`, events queue rather than drop. */
   get phase(): Phase {
     return this._phase;
   }
@@ -285,15 +270,14 @@ export class Bootstrap {
   }
 
   /**
-   * Spec §4.5: tombstone processing is deferred until step 9's first reconcile
-   * has COMPLETED.
+   * False until step 9's first reconcile has completed.
    *
    * The reconciler's step 4 is an injected collaborator, so the wiring must gate
    * it on this flag — `applyDeletions: (ctx) => bootstrap.tombstonesEnabled ?
-   * deletions.apply(ctx) : Promise.resolve()`. Applying tombstones in the very
-   * pass that materializes and adopts would mean a client returning after a week
-   * offline deletes files in the same breath as it discovers them, before the
-   * user has seen a single thing.
+   * deletions.apply(ctx) : Promise.resolve()`. Applying tombstones in the pass
+   * that materializes and adopts would have a client back from a week offline
+   * delete files in the same pass that discovers them, before the user has seen
+   * anything.
    */
   get tombstonesEnabled(): boolean {
     return this._tombstonesEnabled;
@@ -304,21 +288,21 @@ export class Bootstrap {
     return this._buckets;
   }
 
-  // ---------------------------------------------------------- §4.5
+  // ---------------------------------------------------------- steps 1-3
 
   async run(): Promise<BootstrapResult> {
     // 1. Device state. A file naming another device or another workspace is
-    //    discarded WHOLE by DeviceState.load — `.obsidian/` is replicated by
+    //    discarded whole by DeviceState.load: `.obsidian/` is replicated by
     //    Obsidian Sync and by git, so another machine's path map turning up here
-    //    is routine, and replaying it is a mass relocation.
+    //    is routine, and replaying it would be a mass relocation.
     const loaded = await this.deps.state.load();
     this._coldStart = loaded.coldStart;
 
-    // 2. The offline baseline, BEFORE connecting: it is what lets a client
-    //    re-merge full tree history into a server whose snapshot was lost.
+    // 2. The offline baseline, before connecting: it lets a client re-merge full
+    //    tree history into a server whose snapshot was lost.
     await this.loadSnapshot();
 
-    // 3. A tree written by a newer schema. Read-only and STOP — a client that
+    // 3. A tree written by a newer schema: read-only, and stop. A client that
     //    does not understand the fields must not rewrite them.
     if (this.deps.tree.isFutureSchema()) {
       this.fatal = true;
@@ -332,16 +316,14 @@ export class Bootstrap {
   }
 
   /**
-   * Spec §4.6. Called on every `provider.on('status', 'connected')` transition.
+   * Called on every `provider.on('status', 'connected')` transition.
    *
    * Re-attempts step 4 and, if the tree genuinely syncs this time, runs steps
-   * 6-10. A ready client is left alone; a client held read-only by a schema it
-   * cannot read is never retried, because reconnecting does not make it older.
+   * 6-10. A ready client is left alone; a `fatal` one is never retried.
    *
-   * "Ready" means ready in BOTH modules. A client whose reconciler paused itself
-   * after bootstrap finished is not left alone — that pause is exactly the one a
-   * reconnect is able to lift, and skipping the re-run is what used to strand a
-   * client reporting `ready` while every reconcile pass was refused.
+   * "Ready" means ready in both modules. A client whose reconciler paused itself
+   * after bootstrap finished is re-run, because that pause is one a reconnect can
+   * lift.
    */
   async onReconnect(): Promise<BootstrapResult> {
     if (this.fatal) {
@@ -354,8 +336,8 @@ export class Bootstrap {
   // ---------------------------------------------------------- steps 4-10
 
   private async syncAndClassify(): Promise<BootstrapResult> {
-    // 4. A GENUINE sync (I3). A timeout is read-only with a persistent
-    //    indicator, retried on every reconnect — never a bootstrap.
+    // 4. A genuine sync. A timeout is read-only with a persistent indicator,
+    //    retried on every reconnect, never a bootstrap.
     let synced = false;
     try {
       synced = await this.deps.connectTree(this.treeSyncTimeoutMs);
@@ -368,13 +350,13 @@ export class Bootstrap {
       );
     }
     this._readOnlyReason = null;
-    // The tree is genuinely synced, so a collaborator that paused ITSELF gets to
-    // try again. It re-runs its own guards before it mutates anything, so this
-    // resumes the client without assuming anything about the vault.
+    // The tree is genuinely synced, so a collaborator that paused itself may try
+    // again. It re-runs its own guards before it mutates anything, so this
+    // assumes nothing about the vault.
     this.deps.resumeSync?.();
 
-    // 5. Founder claim. Latency only; skipped on a reconnect, which by
-    //    definition is not a first join (§4.6 runs steps 6-10).
+    // 5. Founder claim. Latency only, and skipped on a reconnect, which is not a
+    //    first join.
     if (this._phase === 'boot') await this.founderClaim();
 
     // 6 + 7. Walk the share and classify, touching nothing.
@@ -403,17 +385,16 @@ export class Bootstrap {
     this._phase = 'ready';
     await this.guarded(() => this.deps.reconcile('bootstrap'));
 
-    // Deferred until the first reconcile has COMPLETED (§4.5).
+    // Only once the first reconcile has completed: see `tombstonesEnabled`.
     this._tombstonesEnabled = true;
 
-    // 10. Replay what arrived while we were booting. The handlers are
-    //     idempotent, so anything the pass above already fixed drops straight
-    //     out — which is most of it.
+    // 10. Replay what arrived while booting. The handlers are idempotent, so
+    //     whatever the pass above already fixed drops out.
     await this.guarded(() => this.deps.replayPendingEvents());
 
     // Step 9 may have paused the reconciler on evidence only it can see (the
-    // share root really is gone). Report ITS answer rather than a `ready` the
-    // pass just contradicted — one phase, one meaning.
+    // share root really is gone). Report its answer rather than a `ready` the
+    // pass just contradicted.
     const paused = this.pausedReason();
     if (paused !== null) {
       this._phase = 'readonly';
@@ -432,13 +413,13 @@ export class Bootstrap {
   // ---------------------------------------------------------- step 7
 
   /**
-   * Read the tree and the disk, write down what is there, change NOTHING.
+   * Read the tree and the disk, write down what is there, change nothing.
    *
-   * Adoption matches on `fold(relPath)`. That single choice is what makes a
-   * double founder merge: a client whose 100 local files sit exactly where
-   * another client's 100 nodes want to be adopts all 100 and publishes none,
-   * rather than minting a rival node at every path and leaving both peers with
-   * `note (2).md` beside every note.
+   * Adoption matches on `fold(relPath)`, which is what makes a double founder
+   * merge: a client whose 100 local files sit exactly where another client's 100
+   * nodes want to be adopts all 100 and publishes none, rather than minting a
+   * rival node at every path and leaving both peers with `note (2).md` beside
+   * every note.
    */
   private async classify(): Promise<BootstrapBuckets> {
     const disk = DiskIndex.build(this.deps.vault, this.shareRoot);
@@ -447,33 +428,31 @@ export class Bootstrap {
 
     const adopt = new Map<string, string>();
     const download = new Map<string, string>();
-    // §7.5's three download lines. All three come out of the tree, which is
-    // already synced, so counting them costs nothing at all.
+    // The three download lines all come out of the tree, which is already
+    // synced, so counting them costs nothing.
     const downloadNotes = { count: 0, bytes: 0 };
     const downloadNow = { count: 0, bytes: 0 };
     const downloadDeferred = { count: 0, bytes: 0 };
 
     for (const id of [...derived.files.keys()].sort(cmp)) {
       const path = this.vaultPathOf(derived.files.get(id)!);
-      // Mirrors the reconciler's step 3 exactly: occupied means adopt, free
-      // means materialize. Deciding it differently here would make the counts
-      // shown to the user a description of a pass that never happens.
+      // Mirrors the reconciler's step 3: occupied means adopt, free means
+      // materialize. Deciding it differently here would make the counts shown
+      // to the user describe a pass that never happens.
       if (disk.hasFold(path)) adopt.set(id, disk.literal(path)!);
       else download.set(id, path);
     }
 
-    // A note's size is in a content doc that has not synced, so there is no honest
-    // number to show for it — see `BucketTotals`.
+    // A note's size is in a content doc that has not synced: see `BucketTotals`.
     const blobIds: string[] = [];
     for (const id of download.keys()) {
       if (derived.blobs.has(id)) blobIds.push(id);
       else downloadNotes.count += 1;
     }
-    // §7.2, walked exactly as `Reconciler.materialize` walks it: ASCENDING BYTE
-    // ORDER, through the same pure predicate, charging the same session budget as
-    // it goes. Anything else makes these two counts a description of a pass that
-    // does not happen — which is the whole failure the fetch policy's user-facing
-    // half exists to avoid.
+    // The fetch policy, walked exactly as `Reconciler.materialize` walks it:
+    // ascending byte order, the same pure predicate, the same session budget
+    // charged as it goes. Anything else makes these two counts describe a pass
+    // that does not happen.
     const limits: FetchLimits = {
       memoryCapBytes: this.deps.memoryCapBytes(),
       autofetchMaxBytes: this.deps.autofetchMaxBytes(),
@@ -491,16 +470,16 @@ export class Bootstrap {
       if (willFetch) spent += ref.bytes;
     }
 
-    // Occupancy, rebuilt from REAL paths rather than by prefixing `deriveTree`'s
+    // Occupancy, rebuilt from real paths rather than by prefixing `deriveTree`'s
     // already-folded keys: `fold` is `toLowerCase` on an NFC string and case
     // mapping does not reliably distribute over concatenation.
     const claimedFold = new Set<string>();
     const deadFold = new Set<string>();
     const liveIds = new Set<string>();
     for (const [id, f] of entries) {
-      if (!validateRel(f.d, f.n, f.k)) continue;         // invalid: never acted on at all (I10)
+      if (!validateRel(f.d, f.n, f.k)) continue;         // invalid: never acted on at all
       const path = this.vaultPathOf(relPath(f));
-      // A LIVE node's stored path counts as claimed even when the node is
+      // A live node's stored path counts as claimed even when the node is
       // unseeded or a directory: the question here is "does the tree already
       // have a node here?", which is about identity, not materialization.
       if (isLive(f)) {
@@ -526,19 +505,17 @@ export class Bootstrap {
     for (const path of disk.filesUnderShare()) {
       const key = fold(path);
       if (claimedFold.has(key)) continue;
-      if (deadFold.has(key)) continue;                   // I13: never republish a delete
+      if (deadFold.has(key)) continue;                   // never republish a delete
       if (declined.has(key)) continue;
-      // Sliced by SEGMENT COUNT off the real path, never by a byte offset into a
-      // folded one (SD-5). The share root's casing on disk need not match the
+      // Sliced by segment count off the real path, never by a byte offset into a
+      // folded one: the share root's casing on disk need not match the
       // configured one.
       const rel = path.split('/').slice(rootDepth).join('/');
       const { d, n } = splitRel(rel);
-      // The TREE kind, derived from the path (§3.1). Hardcoding `'f'` here dropped
-      // every attachment in the vault on the floor: the counts the user is shown
-      // before their first sync would then describe a pass that does something
-      // else, and 3 GB of scans would be uploaded — or not — without a word.
+      // The tree kind, derived from the path, so an attachment is validated and
+      // counted as an attachment rather than as a note.
       const kind = nodeKindOf(rel, 'f');
-      if (!validateRel(d, n, kind)) continue;            // §7: not eligible
+      if (!validateRel(d, n, kind)) continue;            // not eligible
       upload.push(path);
       (kind === 'b' ? uploadAttachmentPaths : uploadNotePaths).push(path);
     }
@@ -562,21 +539,19 @@ export class Bootstrap {
   }
 
   /**
-   * §7.4's device arm, over the local files this device is offering to share.
-   *
-   * The byte count was already in hand — `sizeOf` stats every one of these — and
-   * the split was simply never made, so the modal counted a 200 MB screen
-   * recording as uploadable and the publish queue then retracted it.
+   * Split the local attachments this device is offering to share on its memory
+   * cap, so the modal does not count as uploadable a file the publish queue will
+   * retract.
    *
    * `publishVerdict` rather than a comparison written here, because it is the same
-   * predicate the queue will apply, and two copies of a rule agree on the day they
-   * are written. `serverCap` is null BY CONSTRUCTION and not by omission: this
-   * count is a local question and must not wait on the network, and an unknown
-   * ceiling is never a small one.
+   * predicate the queue will apply, and two copies of a rule agree only on the day
+   * they are written. `serverCap` is null on purpose: this count is a local
+   * question and must not wait on the network, and an unknown ceiling is never a
+   * small one.
    *
-   * A `stat` that could not look contributes nothing and counts as SHAREABLE. "I
+   * A `stat` that could not look contributes nothing and counts as shareable. "I
    * could not measure it" is not evidence that a file is huge, and hiding it from
-   * the only list the user is shown would be the same silence in a new place.
+   * the only list the user is shown would be a silent omission.
    */
   private async splitUploads(
     paths: readonly string[],
@@ -602,10 +577,9 @@ export class Bootstrap {
   /**
    * Total the sizes of local files, with one `stat` each.
    *
-   * A read, never a mutation, so I2 stands: classification still touches nothing.
-   * It is the only way to answer §7.5's question at all — `list()` reports paths
-   * and kinds and no sizes — and it is paid once, on a cold start, over untracked
-   * files only.
+   * A read, never a mutation, so classification still touches nothing. It is the
+   * only way to size the modal's upload lines (`list()` reports paths and kinds
+   * and no sizes), and it runs over untracked files only.
    *
    * A `stat` that fails contributes nothing rather than aborting the run: this
    * number goes into a sentence, and a sentence is not a decision.
@@ -626,9 +600,9 @@ export class Bootstrap {
   // ---------------------------------------------------------- step 5
 
   /**
-   * Spec §4.5 step 5, verbatim in shape and deliberately weak in effect.
+   * The founder claim, deliberately weak in effect.
    *
-   * Waiting is BOUNDED and losing the claim is survivable, so the worst outcome
+   * Waiting is bounded and losing the claim is survivable, so the worst outcome
    * of every branch here is a slower first join, never a wrong one.
    */
   private async founderClaim(): Promise<void> {
@@ -643,25 +617,21 @@ export class Bootstrap {
   }
 
   /**
-   * Wait for the founder's first publish — and then for it to STOP.
+   * Wait for the founder's first publish, and then for it to stop.
    *
-   * "The tree holds a node" is not the condition this needs. A founder mints one
-   * node per file and each is its own Yjs transaction, so a tree that has just
-   * gained its first node is a tree that is still being filled in. Classifying
-   * at that moment is not a merge: the paths whose nodes are still in flight
-   * look unclaimed, step 6 hands them to the publisher, and this client mints a
-   * rival node at every one of them. What makes adoption idempotent is matching
-   * on `fold(relPath)`, and that can only match nodes that have ARRIVED — which
-   * is exactly why the claim's loser has to wait for the whole burst rather than
-   * for the head of it.
+   * "The tree holds a node" is not enough. A founder mints one node per file,
+   * each in its own Yjs transaction, so a tree that has just gained its first
+   * node is still being filled in. Classifying then, the paths whose nodes are
+   * still in flight look unclaimed and this client mints a rival node at each:
+   * matching on `fold(relPath)` can only match nodes that have arrived, so the
+   * claim's loser has to wait for the whole burst.
    *
-   * So: resolve once the tree holds nodes AND has been quiet for
-   * `FOUNDER_QUIET_MS`, and never later than `ms`. Both bounds are load-bearing.
-   * The quiet window is what makes this a wait for the founder rather than a
-   * wait on a timer; the cap is what stops a chatty workspace — or a founder
-   * that crashed halfway — from holding this client in `boot` for ever. Running
-   * off the cap is survivable exactly as it was before: the worst case is a
-   * duplicate node, which is a collision suffix, never lost content.
+   * So: resolve once the tree holds nodes and has been quiet for
+   * `FOUNDER_QUIET_MS`, and never later than `ms`. The quiet window makes this a
+   * wait for the founder rather than a timer; the cap stops a chatty workspace,
+   * or a founder that crashed halfway, from holding this client in `boot` for
+   * ever. Running off the cap costs at worst a duplicate node, which is a
+   * collision suffix, never lost content.
    */
   private waitForNodes(ms: number): Promise<void> {
     const quietMs = Math.min(FOUNDER_QUIET_MS, ms);
@@ -706,16 +676,16 @@ export class Bootstrap {
     } catch {
       // A truncated snapshot is a lost offline baseline, not a reason to refuse
       // to start: the server's copy is authoritative and step 4 is about to
-      // fetch it. Surfaced rather than swallowed, because it means the local
-      // file is corrupt and will keep being.
+      // fetch it. Surfaced rather than swallowed, because the local file is
+      // corrupt and will stay so.
       this.notice('The local tree snapshot could not be read; rebuilding it from the server.');
     }
   }
 
   /**
-   * Spec §4.5 step 8's opt-out. `declinedPaths` holds `fold(vaultPath)`, which
-   * is the key both `VaultWatcher.onCreate` and the reconciler's publish step
-   * already test — so a declined file stays local even if its nodeId is lost.
+   * Step 8's opt-out. `declinedPaths` holds `fold(vaultPath)`, the key both
+   * `VaultWatcher.onCreate` and the reconciler's publish step test, so a declined
+   * file stays local even if its nodeId is lost.
    */
   private decline(paths: string[]): void {
     const declined = new Set(this.deps.state.data.declinedPaths);
@@ -741,7 +711,7 @@ export class Bootstrap {
     };
   }
 
-  /** I15: a failing step 9 or 10 must not wedge the plugin in `boot` for ever. */
+  /** A failing step 9 or 10 must not wedge the plugin in `boot` for ever. */
   private async guarded(fn: () => Promise<unknown>): Promise<void> {
     try {
       await fn();

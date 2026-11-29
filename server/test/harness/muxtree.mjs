@@ -1,23 +1,20 @@
 // server/test/harness/muxtree.mjs
-// P3 slice 2, Group C — the SHIPPED client mux against REAL server processes.
+// The shipped client mux against real server processes.
 //
 // `MuxLink.test.ts` and `MuxRoom.test.ts` drive the same classes against
-// `FakeMux`, which is faithful enough to be worth having and is still a fake.
-// What only a real process can settle is here:
+// `FakeMux`. What only a real process can settle is here:
 //
 //  * the frame codec agrees with `server/mux.js`'s. Both files write
-//    `varString(room) + varUint8Array(payload)` and neither imports the other —
-//    a drift would leave every unit test green and address the wrong room;
-//  * `ProviderAck` really is re-hosted. Its guarantee is that DocHub processes
-//    one socket's frames in order, and DocHub is what has to be doing that;
-//  * the fallback fires against a server that GENUINELY has no endpoint. That is
-//    `legacy-server.mjs`, which is `server/index.js` from before any of this
-//    work, run as its own process on its own port. A flag would prove nothing:
-//    the whole finding is that an old server ACCEPTS the socket.
+//    `varString(room) + varUint8Array(payload)` and neither imports the other,
+//    so a drift would leave every unit test green and address the wrong room;
+//  * `ProviderAck` holds over the mux. Its guarantee is that DocHub processes
+//    one socket's frames in order, and only the real DocHub can show that;
+//  * the fallback fires against a server that genuinely has no endpoint:
+//    `legacy-server.mjs`, `server/index.js` from before the mux, run as its own
+//    process on its own port. A flag would prove nothing, because an old server
+//    accepts the socket.
 //
-// The socket count is measured rather than asserted from the design, because the
-// slice's stated goal is "one fewer socket" and the honest answer at slice 2 is
-// more interesting than that. See case 80d.
+// The socket count is measured rather than asserted from the design. See case 80d.
 
 import * as Y from 'yjs';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -38,15 +35,13 @@ import { TreeDoc } from '../../../src/tree/TreeDoc.ts';
 import { routeUnserved, statusLine } from '../../../src/ui/format.ts';
 import { TREE_SYNC_TIMEOUT_MS } from '../../../src/tree/constants.ts';
 
-// ⚠ THE PROBE HAS TO BE THE ONE THAT SHIPS. `LegacyTreeTransport` is a
-// `WebsocketProvider`, whose whole reconnect loop runs out of `onclose` — and
-// Node 22's global (undici) `WebSocket` fires `error` on a refused connection and
-// NEVER fires `close`, so under it the probe is a ONE-SHOT that can never make a
-// second attempt. Measured: `wsconnected false / wsconnecting true /
-// wsUnsuccessfulReconnects 0 / ws non-null`, held for 14 s across a path that came
-// back and stayed up. Obsidian is Chromium, which fires error-then-close(1006)
-// exactly as `ws` does, so every case below was running against a probe that
-// behaves differently from the shipped one. One line settles it.
+// The probe has to run on a WebSocket that behaves like the shipped one.
+// `LegacyTreeTransport` is a `WebsocketProvider`, whose reconnect loop runs out of
+// `onclose`, and Node 22's global (undici) `WebSocket` fires `error` on a refused
+// connection and never fires `close`: under it the probe makes one attempt and
+// stays at `wsconnecting true / wsUnsuccessfulReconnects 0 / ws non-null` even
+// after the path comes back. Obsidian is Chromium, which fires
+// error-then-close(1006) exactly as `ws` does.
 global.WebSocket = WebSocket;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -65,8 +60,8 @@ async function until(predicate, ms) {
 /**
  * A `MuxLink` over real `ws` sockets, counting every one it opens.
  *
- * The count is the point of the slice, so it is taken at the factory — the one
- * place a socket can come into existence — rather than inferred from the server.
+ * The count is taken at the factory, the one place a socket can come into
+ * existence, rather than inferred from the server.
  */
 function realLink(server, workspace, opts = {}) {
   const opened = [];
@@ -85,21 +80,18 @@ function realLink(server, workspace, opts = {}) {
 }
 
 /**
- * A TCP proxy in front of the real server that REFUSES the `/_mux` upgrade —
- * 404 at the HTTP layer — and forwards every other path untouched.
+ * A TCP proxy in front of the real server that refuses the `/_mux` upgrade
+ * (404 at the HTTP layer) and forwards every other path untouched.
  *
- * ⚠ The point is that this is not a flag and not a fake: it is the shipped server
- * with one route unreachable, which is precisely what a reverse proxy configured
- * for the routes somebody knew about produces. `mode: 'blackhole'` is the other
- * half of the same misconfiguration: the TCP connection is accepted and the
- * upgrade is never answered at all.
+ * It is the shipped server with one route unreachable, which is what a reverse
+ * proxy configured only for the routes somebody knew about produces.
+ * `mode: 'blackhole'` is the other half of the same misconfiguration: the TCP
+ * connection is accepted and the upgrade is never answered.
  */
 function hostileProxy({ listen, target, mode }) {
   const held = [];
   const live = [];
-  // Mutable so a case can start with the route WORKING and take it away later,
-  // which is a different question from "was it ever there" and needs the same
-  // proxy to answer both.
+  // Mutable so a case can start with the route working and take it away later.
   const state = { mode };
   const server = net.createServer((client) => {
     client.on('error', () => undefined);
@@ -148,13 +140,13 @@ function hostileProxy({ listen, target, mode }) {
 }
 
 /**
- * A TCP proxy that can STOP FORWARDING without closing anything — no FIN, no RST.
+ * A TCP proxy that can stop forwarding without closing anything: no FIN, no RST.
  *
- * ⚠ This is the only honest way to make a socket that is OPEN and dead, and it is
- * what a dropped NAT flow, a slept laptop and a wifi handover all do. Calling a
- * close method instead would test the close path, which was never the broken one.
- * While frozen it does not propagate a close either: on a frozen path, nothing
- * moves in either direction, including the news that something died.
+ * That is the only way to make a socket that is open and dead, and it is what a
+ * dropped NAT flow, a slept laptop and a wifi handover do. Calling a close method
+ * instead would test the close path. While frozen it does not propagate a close
+ * either: on a frozen path nothing moves in either direction, including the news
+ * that something died.
  */
 function freezableProxy({ listen, target }) {
   const state = { frozen: false, pairs: [] };
@@ -192,14 +184,14 @@ function freezableProxy({ listen, target }) {
 }
 
 /**
- * A TCP proxy that is SLOW and nothing else: every connection on every route
+ * A TCP proxy that is slow and nothing else: every connection on every route
  * waits `delayMs` before a byte moves, then both directions are forwarded
- * untouched for ever.
+ * untouched.
  *
- * ⚠ Nothing is refused and nothing is blocked, which is the whole point. This is
- * a radio wake, a cold reverse proxy, a tunnel, a VPN re-key — the paths the
- * self-hosters INSTALL.md sends to a proxy actually have. A client that demotes
- * its transport here is reporting the shape of its own timeout.
+ * Nothing is refused and nothing is blocked. This is a radio wake, a cold reverse
+ * proxy, a tunnel, a VPN re-key: the paths that self-hosters, whom INSTALL.md
+ * sends to a reverse proxy, actually have. A client that demotes its transport
+ * here is reporting the shape of its own timeout.
  */
 function slowProxy({ listen, target, delayMs }) {
   const live = [];
@@ -238,13 +230,12 @@ function slowProxy({ listen, target, delayMs }) {
 }
 
 /**
- * A TCP proxy that passes the HTTP 101 through untouched and then HOLDS the
+ * A TCP proxy that passes the HTTP 101 through untouched and then holds the
  * server's first WebSocket frame for `holdMs`, on the Nth connection only.
  *
- * ⚠ The upgrade SUCCEEDS. The socket is genuinely OPEN, the peer is the real
- * current server, and it has simply not been heard from yet — which is the exact
- * state a ten-second timer used to turn into "your server is older than this
- * plugin", permanently, on a route that had already answered.
+ * The upgrade succeeds. The socket is open, the peer is the real current server,
+ * and it has simply not been heard from yet. On a route that has already
+ * answered, that state must not become "your server is older than this plugin".
  */
 function holdFirstFrameProxy({ listen, target, holdMs, onlyNth }) {
   const live = [];
@@ -319,30 +310,23 @@ function holdFirstFrameProxy({ listen, target, holdMs, onlyNth }) {
 }
 
 /**
- * A TCP proxy that upgrades `/_mux` FOR REAL and is then deaf on it: the HTTP 101
+ * A TCP proxy that upgrades `/_mux` for real and is then deaf on it: the HTTP 101
  * is written through untouched, and every byte the server writes after it is
  * swallowed. No FIN, no RST, nothing to observe. Every other path is forwarded.
  *
- * ⚠ THE SHAPE THAT HAD NOTHING SAID ABOUT IT. Measured on the parent branch
- * through exactly this proxy: 70 s gave 3 sockets, 2 idle closures, 18 frames out,
- * 0 in, `dialsFailed` 0, no verdict, no notice, NO PROBE EVER BUILT, the tree
- * unsynced, and the status bar reading "ShadowLink could not reach the workspace"
- * while a control client on the same path synced with the same server. It is what
- * a proxy that upgrades a socket and then forwards nothing on it does, and it is
- * indistinguishable from a working server whose answer is merely late — which is
- * why the client may not guess, and does not.
+ * It is what a proxy that upgrades a socket and then forwards nothing on it does,
+ * and it is indistinguishable from a working server whose answer is merely late,
+ * which is why the client may not guess.
  */
 function deafMuxProxy({ listen, target }) {
   const live = [];
   // Sockets whose TCP handshake completed and which will never be answered. Kept
-  // so `stop()` can close them, and COUNTED because "how many half-open sockets
-  // has this path produced, and how many has it since served" is the measurement
-  // case 80u is about.
+  // so `stop()` can close them, and counted because case 80u measures how many
+  // half-open sockets this path has produced and how many it has since served.
   const held = [];
   const counts = { others: 0, othersHeld: 0, othersForwarded: 0 };
-  // Mutable, because "the proxy was reloaded" is a real thing that happens to a
-  // route that was deaf a moment ago, and it turns this shape into the refused
-  // one WITH A HISTORY — which is the ordering no case covered.
+  // Mutable, because a proxy reload can turn a route that was deaf a moment ago
+  // into a refused one, and the cases need that ordering.
   const state = {
     refusing: false, holdingOthers: false, holdingAll: false,
     holdingMux: false, refusalsLeft: 0,
@@ -352,32 +336,31 @@ function deafMuxProxy({ listen, target }) {
     client.once('data', (first) => {
       const head = first.toString('latin1').split('\r\n')[0] ?? '';
       const isMux = head.includes(' /_mux');
-      // ⚠ THE PATH GOING DARK, which is a different thing from the path saying no
-      // and is the shape five rounds of retractions never covered. Every new TCP
-      // connection is accepted and never answered: a firewall DROP rule, a drained
-      // load balancer, a dead VPN, a captive portal. Nothing is refused, so no dial
-      // reports, so nothing on the link can ever notice.
+      // The path going dark, which is a different thing from the path saying no.
+      // Every new TCP connection is accepted and never answered: a firewall DROP
+      // rule, a drained load balancer, a dead VPN, a captive portal. Nothing is
+      // refused, so no dial reports, so nothing on the link can notice.
       if (state.holdingAll) return;
       if (!isMux) counts.others += 1;
-      // ⚠ EVERY OTHER ROUTE HELD, and `/_mux` still upgraded and still deaf. It
-      // isolates the one retraction that has nothing to do with a refused dial:
-      // the per-room probe the sentence rests on stops being able to answer, with
-      // the mux route behaving exactly as it did before.
+      // Every other route held, with `/_mux` still upgraded and still deaf. It
+      // isolates the retraction that has nothing to do with a refused dial: the
+      // per-room probe the sentence rests on stops being able to answer, with the
+      // mux route behaving exactly as it did before.
       //
-      // ⚠ AND IT IS ALSO THE HALF-OPEN SOCKET ITSELF. The TCP handshake completed
-      // — `net.createServer` accepted this connection — and nothing else ever
-      // will: no upstream connect, no byte, no FIN, no RST. A `WebSocket` on it
-      // stays in CONNECTING for ever, which is the state `y-websocket` has no way
-      // to leave. Case 80u heals the path afterwards, to prove something redials.
+      // It is also the half-open socket itself. The TCP handshake completed
+      // (`net.createServer` accepted this connection) and nothing else ever will:
+      // no upstream connect, no byte, no FIN, no RST. A `WebSocket` on it stays in
+      // CONNECTING for ever, a state `y-websocket` has no way to leave. Case 80u
+      // heals the path afterwards, to prove something redials.
       if (!isMux && state.holdingOthers) {
         counts.othersHeld += 1;
         held.push(client);
         return;
       }
       if (!isMux) counts.othersForwarded += 1;
-      // ⚠ A REFUSAL RUN WITH AN END TO IT. Counted rather than latched, because the
-      // shape that stranded a probe is 404-then-black-hole: the run is gathered,
-      // the probe is built, and then the path stops refusing without ever opening.
+      // A refusal run with an end to it. Counted rather than latched, because the
+      // shape case 80t needs is 404-then-black-hole: the run is gathered, the
+      // probe is built, and then the path stops refusing without ever opening.
       if (isMux && state.refusalsLeft > 0) {
         state.refusalsLeft -= 1;
         client.write('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
@@ -427,16 +410,16 @@ function deafMuxProxy({ listen, target }) {
     refuseMuxTimes(n) { state.refusalsLeft = n; },
     /** From here on, accept every `/_mux` connection and never answer it. */
     holdMux() { state.holdingMux = true; },
-    /** From here on, accept every OTHER route's connection and never answer it. */
+    /** From here on, accept every other route's connection and never answer it. */
     holdOthers() { state.holdingOthers = true; },
     /**
-     * The per-room route works again — and the sockets already half-open on it are
-     * LEFT half-open, because a firewall rule that stops matching does not go back
-     * and finish the connections it swallowed. That is the whole difficulty: the
-     * client is never told, so only its own bound can notice.
+     * The per-room route works again, and the sockets already half-open on it are
+     * left half-open, because a firewall rule that stops matching does not go back
+     * and finish the connections it swallowed. The client is never told, so only
+     * its own bound can notice.
      */
     releaseOthers() { state.holdingOthers = false; },
-    /** From here on the path is DARK: every connection accepted, none ever answered. */
+    /** From here on the path is dark: every connection accepted, none ever answered. */
     holdAll() { state.holdingAll = true; },
     /** One ordinary RST on every pair the proxy is carrying, `/_mux` included. */
     cutAll() {
@@ -459,26 +442,25 @@ function deafMuxProxy({ listen, target }) {
 }
 
 /**
- * A TCP proxy that 404s `/_mux` and forwards every OTHER route IN FULL, `delayMs`
- * late — a tether, a cold-start backend, a captive portal in front of a reverse
+ * A TCP proxy that 404s `/_mux` and forwards every other route in full, `delayMs`
+ * late: a tether, a cold-start backend, a captive portal in front of a reverse
  * proxy that was never told about the multiplexed path.
  *
- * ⚠ IT IS THE ONE SHAPE A CEILING ON THE PROBE'S PATIENCE TURNS FROM SLOW INTO
- * DEAD. Nothing here is broken: every byte of the per-room route arrives, and a
- * plain `LegacyTreeTransport` on this path simply costs `delayMs`. What decides
- * whether the session syncs at all is whether the probe is ever given a dial
- * deadline wide enough to contain that handshake — which is what case 80v asks.
+ * A ceiling on the probe's patience turns this shape from slow into dead. Nothing
+ * here is broken: every byte of the per-room route arrives, and a plain
+ * `LegacyTreeTransport` on this path costs `delayMs`. Whether the session syncs
+ * at all depends on the probe being given a dial deadline wide enough to contain
+ * that handshake, which is what case 80v asks.
  */
 function slowRoomProxy({ listen, target, delayMs }) {
   const live = [];
   const counts = { mux: 0, others: 0, othersOpened: 0 };
-  // ⚠ `/_mux` STARTS DEAF RATHER THAN REFUSED, and the ordering is the reason.
-  // A route that 404s from the first dial has a refusal run standing the whole
+  // `/_mux` starts deaf rather than refused, and the ordering is the reason. A
+  // route that 404s from the first dial has a refusal run standing the whole
   // time, so the verdict lands in the same turn the replacement probe syncs and
-  // the probe is adopted before anything can read the sentence off it — measured
-  // as a flake: `dials=4 opened=1 verdict=unreachable` with the sentence never
-  // observed. Deaf first (which reports, and so builds a probe, without a refusal
-  // run) and refused afterwards, exactly as case 80u sequences it.
+  // the probe is adopted before anything can read the sentence off it, and the
+  // case flakes. Deaf first (which reports, and so builds a probe, without a
+  // refusal run) and refused afterwards, as case 80u sequences it.
   const state = { refusing: false };
   const server = net.createServer((client) => {
     client.on('error', () => undefined);
@@ -518,8 +500,8 @@ function slowRoomProxy({ listen, target, delayMs }) {
       }
       counts.others += 1;
       // Held rather than dropped: the bytes the client already sent are replayed
-      // upstream when the connection is finally made, so the handshake is merely
-      // LATE and never damaged.
+      // upstream when the connection is finally made, so the handshake is late
+      // and never damaged.
       const queued = [first];
       let up = null;
       client.on('data', (b) => {
@@ -563,35 +545,26 @@ function slowRoomProxy({ listen, target, delayMs }) {
 }
 
 /**
- * A TCP proxy that forwards everything, but takes `delayMs` to connect the
- * `/_mux` route upstream and nothing at all on every other path.
- *
- * ⚠ IT MAKES AN ORDERING DETERMINISTIC THAT IS OTHERWISE A RACE. The defect it
- * exists for needs the bridge's per-room probe to finish its handshake while a
- * mux dial is still in flight and a refusal count gathered during an outage is
- * still standing. Against a plain restart that ordering depends on where
- * y-websocket's own backoff happens to be — measured, deterministic at an 8,000 ms
- * outage and absent at 7,500 and 8,500 — which is a real defect and a terrible
- * regression test. Here the route that has to be slower simply is.
- */
-/**
- * A TCP proxy that forwards EVERY route in full — nothing 404s, nothing is
- * dropped, every byte arrives — and merely delays the upstream connection of
+ * A TCP proxy that forwards every route in full (nothing 404s, nothing is
+ * dropped, every byte arrives) and only delays the upstream connection of
  * `/_mux` by `delayMs`. Every other route connects at once. The server behind it
- * is the shipped, current one, serving the multiplexed path perfectly.
+ * is the shipped one, serving the multiplexed path normally.
  *
- * ⚠ IT IS THE SHAPE A CEILING ON THE LINK'S PATIENCE TURNS FROM SLOW INTO DEAD
- * AND SILENT, which is case 80y. Above the top rung every dial runs out and the
- * retry carries the same expired deadline, so the link never opens a socket at
- * all — and because an abandoned dial may not condemn and breaks the refusal run,
+ * Case 80q uses it to make an ordering deterministic that is otherwise a race:
+ * the bridge's per-room probe finishing its handshake while a mux dial is still
+ * in flight and a refusal count gathered during an outage is still standing.
+ * Against a plain restart that ordering depends on where y-websocket's own
+ * backoff happens to be.
+ *
+ * Case 80y uses it as the shape a ceiling on the link's patience would turn from
+ * slow into dead and silent. Above a top rung every dial runs out and the retry
+ * carries the same expired deadline, so the link never opens a socket; and
+ * because an abandoned dial may not condemn and breaks the refusal run,
  * `routeRefused` never fires, no probe is built and the user is told nothing.
- * Measured at shipped constants against a real `server/index.js` behind exactly
- * this proxy: 5 s synced at 10,174 ms; 13 s dead across 90 s, with `others` 0 —
- * the healthy per-room route beside it never even dialled.
  *
- * `counts` is what tells a passing run from a vacuous one; the `clearTimeout` is
- * what keeps it honest, because a dial the client abandoned must not go on to
- * open an upstream connection nobody is holding any more.
+ * `counts` tells a passing run from a vacuous one. The `clearTimeout` keeps it
+ * honest: a dial the client abandoned must not go on to open an upstream
+ * connection nobody is holding any more.
  */
 function slowMuxProxy({ listen, target, delayMs }) {
   const live = [];
@@ -646,11 +619,11 @@ function slowMuxProxy({ listen, target, delayMs }) {
 /**
  * The bar, exactly as `main.ts` composes it, for a session in this state.
  *
- * ⚠ `compatibility` IS THREE FACTS, not the setting. `main.ts` reads the setting
+ * `compatibility` is three facts, not the setting. `main.ts` reads the setting
  * once, when it builds the transport, so `active` is what is carrying the tree,
  * `chosen` is what the setting said when that happened, and `requested` is what it
- * says now — and the last two disagree for the whole of the window in which
- * anybody throws the lever.
+ * says now. The last two disagree from the moment the setting is changed until
+ * the plugin is reloaded.
  */
 function barFor(link, {
   paused = null,
@@ -674,12 +647,10 @@ function barFor(link, {
 }
 
 /**
- * The four facts `main.ts` hands the bar, read at THIS INSTANT.
+ * The four facts `main.ts` hands the bar, read at this instant.
  *
- * ⚠ `link.routeUnserved` USED TO BE ONE READ, and it was a conclusion the bridge
- * had written onto the link some time earlier. Every case below now recomputes the
- * sentence from the bridge's live probe and the link's own counters, exactly as the
- * status bar does on every poll, because there is no longer anything remembered to
+ * The cases recompute the sentence from the bridge's live probe and the link's
+ * own counters, as the status bar does on every poll; nothing is remembered to
  * read back. A route with no bridge in front of it (the compatibility branch) has
  * nothing to say and gets the all-false shape.
  */
@@ -702,8 +673,8 @@ function saysUnserved(link, witness) {
 
 export function registerMuxTreeCases(getServer, legacyPort) {
   let legacy = null;
-  // Derived rather than plumbed: one env var already names this block, and three
-  // more would be three more things to keep in step with the CI invocation.
+  // Derived rather than plumbed: one env var already names this block, and each
+  // extra one would be another thing to keep in step with the CI invocation.
   const refusePort = legacyPort + 1;
   const swapPort = legacyPort + 2;
   const freezePort = legacyPort + 3;
@@ -772,9 +743,9 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80b a flush over the mux is confirmed by DocHub, not by the socket draining', async () => {
-    // I17's whole basis, re-hosted. `ProviderAck` writes a SyncStep1 behind the
-    // updates it wants acknowledged; only a server that processed them in order
-    // can answer it. This is the case that says DocHub really does.
+    // `ProviderAck` writes a SyncStep1 behind the updates it wants acknowledged;
+    // only a server that processed them in order can answer it. This case shows
+    // DocHub does, over the mux.
     const server = getServer();
     const workspace = 'muxtree80b';
     const doc = new Y.Doc();
@@ -801,9 +772,9 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80c a client whose server predates the mux falls back and still syncs the tree', async () => {
-    // ⚠ Against a REAL pre-P3 server process. The finding this case exists for is
-    // that such a server ACCEPTS `/_mux` and serves it as an ordinary room, so
-    // nothing about the connection succeeding tells the client anything.
+    // Against a real pre-mux server process. Such a server accepts `/_mux` and
+    // serves it as an ordinary room, so the connection succeeding tells the
+    // client nothing.
     const workspace = 'muxtree80c';
     const tree = new TreeDoc();
     const { link, socketCount } = realLink(legacy, workspace);
@@ -831,7 +802,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       assert.equal(link.unsupportedReason, 'not-a-frame');
       assert.equal(link.connected, false, 'the mux link stayed up on a server that cannot serve it');
 
-      // And the tree works anyway, on today's exact topology.
+      // And the tree works anyway, over the per-room route.
       assert.equal(await transport.whenSynced(8_000), true,
         'the fallback never synced the tree');
       tree.doc.getMap('nodes').set('n1', { k: 'f', p: 'legacy.md' });
@@ -843,8 +814,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         'the fallback client never reached the old server',
       );
 
-      // Exactly one mux socket was ever dialled, and it is closed. The fallback
-      // does not sit there retrying a route that will never exist.
+      // Exactly one mux socket was ever dialled, and it is closed: the fallback
+      // does not keep retrying a route that will never exist.
       assert.equal(socketCount(), 1, `the link kept dialling: ${socketCount()} sockets`);
       await sleep(300);
       assert.equal(socketCount(), 1, 'the link re-dialled a server already known to be old');
@@ -858,15 +829,9 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80d one socket carries _tree AND a note room — the count the slice is about', async () => {
-    // ⚠ MEASURED, and the number is not the one slice 2's one-line definition of
-    // done implies. Slice 2 moves exactly ONE room, so a vault at rest goes from
-    // one tree socket to one mux socket: the count is unchanged, and spec §"What
-    // this gives up" 2 says so — "one socket only from slice 3 onward".
-    //
-    // What IS true today, and is what the transport had to deliver, is that the
-    // second room costs no second socket. Two rooms over today's topology is two
-    // WebSocketProviders and two sockets; here it is two rooms and one socket,
-    // with both converging.
+    // A second room costs no second socket. Two rooms on the per-room route are
+    // two WebSocketProviders and two sockets; here they are two rooms on one
+    // socket, both converging.
     const server = getServer();
     const workspace = 'muxtree80d';
     const tree = new Y.Doc();
@@ -921,13 +886,11 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       assert.equal(await treeRoom.whenSynced(5_000), true);
       assert.equal(await noteRoom.whenSynced(5_000), true);
 
-      // The socket dies under both rooms at once, which is the event the mux
-      // makes shared: one drop is every room's drop.
+      // The socket dies under both rooms at once: one drop is every room's drop.
       opened[0].terminate();
-      // ⚠ Both rooms, from ONE drop. `terminate()` moves `readyState` to CLOSED
-      // in this tick while the close EVENT lands on a later one, so the room's
-      // `synced` is the conjunction of a completed handshake and a live link —
-      // this case is what found that window.
+      // `terminate()` moves `readyState` to CLOSED in this tick while the close
+      // event lands on a later one, so a room's `synced` has to be the
+      // conjunction of a completed handshake and a live link.
       assert.equal(
         await until(() => !treeRoom.synced && !noteRoom.synced, 3_000), true,
         'a dead socket left a room claiming to be synced',
@@ -961,14 +924,12 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
 
   test('80f a server whose /_mux upgrade is REFUSED still gets a verdict, and the tree', async () => {
-    // ⚠ Against a REAL server behind a proxy that answers 404 on `/_mux` and
-    // forwards every other path — the canonical reverse-proxy misconfiguration,
+    // Against a real server behind a proxy that answers 404 on `/_mux` and
+    // forwards every other path: the canonical reverse-proxy misconfiguration,
     // and INSTALL.md tells self-hosters to put a proxy in front without giving
-    // them a config. The finding this case exists for is that NOTHING used to
-    // happen: every route into the legacy verdict needs a socket that OPENED, and
-    // a refused upgrade never produces one. Measured before the fix:
-    // `whenSynced(15000)` false, verdict empty, notice never shown, the link
-    // dialling for ever — while a plain per-room client on the SAME path synced.
+    // them a config. A refused upgrade never produces an open socket, so the
+    // verdict cannot rest on one, while a plain per-room client on the same path
+    // syncs.
     const server = getServer();
     const workspace = 'muxtree80f';
     const proxy = hostileProxy({ listen: refusePort, target: server.port, mode: 'refuse' });
@@ -988,13 +949,11 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       { serverUrl: url, serverKey: server.serverKey, workspaceId: workspace },
       (reason) => notices.push(reason),
     );
-    // ⚠ THE ONLY EXIT FROM READ-ONLY, registered exactly where `main.ts` registers
-    // it. `Bootstrap.onReconnect` is both the §4.6 reconnect pass and the one
-    // thing that clears `_readOnlyReason`, and the adopted probe is by
-    // construction already connected when the swap happens — so a bridge that
-    // only waits for the next TRANSITION hands the session no way out. Measured
-    // before the fix on this very path: verdict at 2,318 ms, `synced` true from
-    // then on, and zero fires across 34 s.
+    // The only exit from read-only, registered where `main.ts` registers it.
+    // `Bootstrap.onReconnect` is both the reconnect pass and the one thing that
+    // clears `_readOnlyReason`, and the adopted probe is already connected when
+    // the swap happens, so a bridge that only waited for the next transition
+    // would hand the session no way out.
     const connects = [];
     transport.onConnected(() => connects.push(Date.now()));
     const peer = new Y.Doc();
@@ -1012,7 +971,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       assert.deepEqual(notices, ['unreachable'],
         `expected the route verdict, got ${JSON.stringify(notices)}`);
       assert.equal(link.unsupportedReason, 'unreachable');
-      // ⚠ And the sentence must not be the OTHER one: this server is current.
+      // And the sentence must not be the other one: this server is current.
       assert.equal(legacyNoticeFor('unreachable'), MUX_UNREACHABLE_NOTICE);
 
       tree.doc.getMap('nodes').set('n1', { k: 'f', p: 'blocked-route.md' });
@@ -1039,12 +998,10 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80g a server rolled back to a pre-P3 build is demoted, and the tree keeps syncing', async () => {
-    // ⚠ Against two REAL processes on the same port and the same data dir. The
-    // latch that made this a silent permanent stall was link-wide: measured, the
-    // ladder reconnected in 180 ms, `unsupportedReason` stayed null, no notice
-    // fired, `whenSynced(15000)` was false and the post-swap edit never reached
-    // the server — until Obsidian was restarted. The latch is per SOCKET now, so
-    // the replacement is examined on what IT says.
+    // Against two real processes on the same port and the same data dir. The
+    // legacy check latches per socket, not per link, so the replacement server is
+    // examined on what it says. A link-wide latch would stall the session
+    // silently until Obsidian restarts.
     const workspace = 'muxtree80g';
     let current = await startServer({ port: swapPort });
     const dir = current.dir;
@@ -1098,16 +1055,12 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80h a socket that is OPEN and dead is noticed, and the ladder brings the room back', async () => {
-    // ⚠ THE PATH IS REALLY FROZEN: a TCP proxy that stops forwarding in both
-    // directions with no FIN and no RST, which is what a dropped NAT flow, a
-    // slept laptop and a wifi handover all look like. `readyState` never moves,
-    // so nothing that reads it can tell. Measured before the watchdog existed:
-    // `connected` and `synced` both true for the whole 78 s the probe watched,
-    // while a `WebsocketProvider` on the identical frozen path dropped its socket
-    // at 30,266 ms.
+    // The path is really frozen: a TCP proxy that stops forwarding in both
+    // directions with no FIN and no RST. `readyState` never moves, so nothing
+    // that reads it can tell.
     //
-    // The TIMEOUT here is short so the suite stays fast; the shipped 30 s is
-    // pinned by the unit test, and what only a real socket can settle is that a
+    // The timeout here is short so the suite stays fast; the shipped 30 s is
+    // pinned by the unit test. What only a real socket can settle is that a
     // frozen path really does look alive until something asks.
     const server = getServer();
     const workspace = 'muxtree80h';
@@ -1131,7 +1084,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
       proxy.freeze();
       doc.getMap('nodes').set('n1', { k: 'f', p: 'written-into-the-void.md' });
-      // The socket is still OPEN by every measure the platform offers.
+      // The socket is still open by every measure the platform offers.
       assert.equal(link.rawSocket?.readyState, 1, 'the frozen socket reported itself closed');
 
       assert.equal(await until(() => !room.synced, 6_000), true,
@@ -1158,22 +1111,16 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80i a path that is merely SLOW keeps the mux — a demotion is not a stopwatch', async () => {
-    // ⚠ MEASURED, against this exact shape. `MuxLink` bounds a dial, so on any path
-    // whose upgrade is slower than the bound the mux could never open at all, and
-    // the verdict that followed was a statement about the bound: through a proxy
-    // delaying every connection on every route by 4.5 s, against this same shipped
-    // server serving `/_mux` normally, the session was demoted at 14,952 ms — past
-    // the bootstrap deadline — and shown a sentence blaming a proxy that was
-    // forwarding every path.
+    // `MuxLink` bounds a dial, so on a path whose upgrade is slower than the bound
+    // a verdict would only be a statement about the bound. Two rules prevent
+    // that, and this case holds both. A dial the client abandoned may not condemn
+    // anything, so no number of them is a verdict; and the deadline is a patience
+    // ladder that widens on its own until the path is reachable, then resets on
+    // the socket that opens. Neither measures anything.
     //
-    // Two things now stop that, and this case holds both. A dial the client
-    // abandoned may not condemn anything, so no number of them is a verdict; and
-    // the deadline is a PATIENCE LADDER that widens on its own until the path is
-    // reachable, then resets on the socket that opens. Neither measures anything.
-    //
-    // The BOUND here is short and the delay is short so the suite stays fast; what
-    // matters is that the first rung is bounded UNDER what the path costs, which is
-    // the whole of the failure. The shipped 4 s is pinned by the unit tests.
+    // The bound and the delay are short so the suite stays fast; what matters is
+    // that the first rung is under what the path costs. The shipped 4 s is pinned
+    // by the unit tests.
     const server = getServer();
     const workspace = 'muxtree80i';
     const proxy = slowProxy({ listen: slowPort, target: server.port, delayMs: 1_200 });
@@ -1203,7 +1150,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       assert.deepEqual(notices, [],
         `a slow path demoted a working session: ${JSON.stringify(notices)}`);
       assert.equal(link.unsupportedReason, null, 'the route was condemned for being slow');
-      // And it is really the MUX that is carrying it, not the legacy fallback
+      // And it is really the mux that is carrying it, not the legacy fallback
       // quietly winning: the route served frames on this link.
       assert.equal(link.everServed, true, 'the mux route never opened at all');
       assert.ok(link.stats.framesIn > 0, 'nothing ever came back over /_mux');
@@ -1233,16 +1180,13 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80j a route that has answered is not condemned by a silence after a cut', async () => {
-    // ⚠ SILENCE IS NEVER A VERDICT, produced against a real process. The proxy
-    // passes the HTTP 101 through untouched and holds the server's first frame on
-    // the SECOND connection only, so the redial after an ordinary RST is open,
-    // written to, and quiet. A ten-second timer used to call that "your server is
-    // older than this plugin" and mean it for the session: measured, synced over
-    // `/_mux` in 11 ms with two frames in, one RST, condemned 11,299 ms later,
-    // `connect()` a no-op afterwards and the room never syncing again.
+    // Silence is never a verdict. The proxy passes the HTTP 101 through untouched
+    // and holds the server's first frame on the second connection only, so the
+    // redial after an ordinary RST is open, written to, and quiet. A route that
+    // has answered must not be condemned for that.
     //
-    // The hold is longer than that timer was, deliberately: a shorter one would
-    // not notice the timer coming back.
+    // The hold is longer than ten seconds on purpose, so that a timer condemning
+    // a quiet socket after ten seconds would be caught.
     const server = getServer();
     const workspace = 'muxtree80j';
     const proxy = holdFirstFrameProxy({
@@ -1276,8 +1220,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         'the redial never opened its socket');
       const framesAtRedial = link.stats.framesIn;
 
-      // Eleven seconds of an OPEN socket that has been written to and has said
-      // nothing — one second inside the window that used to condemn it.
+      // Eleven seconds of an open socket that has been written to and has said
+      // nothing.
       await sleep(11_000);
       assert.equal(link.stats.framesIn, framesAtRedial,
         'the proxy released the held frame early, so this proves nothing');
@@ -1307,16 +1251,13 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80k a route blocked AFTER it has served is retried, not condemned', async () => {
-    // ⚠ MEASURED, and the other half of "silence is never a verdict". The evidence
-    // behind `unreachable` is a run of dials that produced no socket — which is
-    // exactly what an outage, a slept radio, a proxy restart or a tunnel re-key
-    // produce on a route that works. Before the gate: five to six seconds of
-    // `/_mux`-only trouble on an otherwise-working server demoted the session
-    // permanently, 3/3, and a flaky path demoted one that had already synced over
-    // the mux at 28,115 ms. The parent branch of that round rode out ten cuts on
-    // the same path and stayed.
+    // The other half of "silence is never a verdict". The evidence behind
+    // `unreachable` is a run of dials that produced no socket, which is exactly
+    // what an outage, a slept radio, a proxy restart or a tunnel re-key produce on
+    // a route that works. So a route that has served this link is retried, not
+    // condemned.
     //
-    // Here the proxy forwards `/_mux` until the link has PROVED the route, then
+    // Here the proxy forwards `/_mux` until the link has proved the route, then
     // 404s it. The ladder is fast so the case is fast; the dials are real.
     const server = getServer();
     const workspace = 'muxtree80k';
@@ -1369,16 +1310,13 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80l a route that upgrades and then says NOTHING is reported, in words, to the user',
     async () => {
-      // ⚠ THE HOLE DELETING THE LAST ABSENCE-VERDICT LEFT, against a real process.
-      // Measured on the parent branch through this exact proxy: 70 s gave 3
-      // sockets, 2 idle closures, 18 frames out, 0 in, no verdict, no notice, NO
-      // PROBE EVER BUILT, the tree never synced — and the only thing on screen was
-      // "ShadowLink could not reach the workspace", which is the one claim a
-      // control client on the same path disproves.
+      // The user must be told, and not with "ShadowLink could not reach the
+      // workspace", which is the one claim a control client on the same path
+      // disproves.
       //
       // Nothing here infers a cause. The probe establishes that the server answers;
       // the link's own counters say nothing has come back; the bar says both and
-      // names the setting. The idle timeout is short so the case is fast — the
+      // names the setting. The idle timeout is short so the case is fast; the
       // shipped 30 s is pinned by the unit tests.
       const server = getServer();
       const workspace = 'muxtree80l';
@@ -1419,16 +1357,15 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.deepEqual(notices, [],
           `the user was told something about their server: ${JSON.stringify(notices)}`);
         assert.equal(link.stats.framesIn, 0);
-        // ⚠ ON THE FIRST CLOSURE, not the second. The report that builds the probe
+        // On the first closure, not the second. The report that builds the probe
         // arrives before the probe has connected, so the decision has to be retaken
-        // when the probe can answer rather than waiting for the next one — measured
-        // against this shape at the shipped 30 s watchdog, the statement reached the
-        // bar at 60,447 ms without that and at 30,267 ms with it.
+        // when the probe can answer rather than at the next report, which at the
+        // shipped 30 s watchdog would double the wait.
         assert.equal(link.stats.idleClosures, 1,
           `the statement waited ${link.stats.idleClosures} liveness cycles for evidence that`
           + ' was complete after one');
 
-        // ⚠ WHAT A USER ACTUALLY SEES, composed the way `main.ts` composes it, with
+        // What a user actually sees, composed the way `main.ts` composes it, with
         // the read-only sentence a bootstrap would have produced already up.
         const bar = barFor(link, {
           witness: transport,
@@ -1442,7 +1379,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.equal(bar.tooltip.includes('could not reach'), false,
           'the bar repeated the claim this case disproves');
 
-        // And the claim is TRUE: the server answers on the route that works.
+        // And the claim is true: the server answers on the route that works.
         peerLink.connect();
         assert.equal(await peerLink.waitSync(8_000), true,
           'the control client could not sync either, so "can reach your server" is false');
@@ -1462,25 +1399,17 @@ export function registerMuxTreeCases(getServer, legacyPort) {
     });
 
   test('80m a black-holed /_mux upgrade says only what is true of it: nothing', async () => {
-    // ⚠ A DELIBERATE NARROWING, RECORDED HERE WITH BOTH ITS COSTS, and it has now
-    // been narrowed twice. On the parent branch this shape produced `unreachable`
-    // at 12,993 ms and the tree synced over the adopted legacy probe; that verdict
-    // rested entirely on dials the CLIENT ended, and a variable-latency path
-    // serving `/_mux` normally produced dials of exactly the same shape — a
-    // permanent false demotion at 14,527 ms. So the verdict went.
+    // This shape gets no verdict, no statement and no probe, and that costs the
+    // automatic fallback here. Every dial on it is one the client ended, and a
+    // variable-latency path serving `/_mux` normally produces dials of exactly
+    // the same shape: a deadline is not an observation about the route in either
+    // direction. A verdict from it would permanently demote a healthy server
+    // behind a slow proxy; a statement from it would tell that user nothing is
+    // coming back.
     //
-    // What replaced it was the honest statement, reached from the same expired
-    // deadlines — and that was the same mistake one level down. Measured against a
-    // HEALTHY server serving `/_mux` correctly behind a proxy forwarding every
-    // byte and merely delaying each connection by 13 s: "ShadowLink can reach your
-    // server, but nothing is coming back on its multiplexed connection",
-    // permanently, from 26,177 ms, `dialsRefused` 0. A deadline is not an
-    // observation about the route in either direction.
-    //
-    // So this shape now gets no verdict, no statement and no probe. What the user
-    // sees is the read-only sentence, which is true: this device could not reach
-    // the workspace. The lever is still in Settings under "This device", and 80n
-    // proves it works on exactly this shape.
+    // What the user sees is the read-only sentence, which is true: this device
+    // could not reach the workspace. The lever is in Settings under "This
+    // device", and 80n proves it works on exactly this shape.
     const server = getServer();
     const workspace = 'muxtree80m';
     const proxy = hostileProxy({ listen: holePort, target: server.port, mode: 'blackhole' });
@@ -1506,8 +1435,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
     try {
       transport.connect({ immediate: true });
 
-      // Long enough for four rungs of the ladder on this proxy, which is what used
-      // to be enough for the verdict AND for the statement.
+      // Long enough for four rungs of the ladder on this proxy.
       assert.equal(await until(() => link.stats.dialsAbandoned >= 4, 20_000), true,
         'no dial actually ran out of time, so this proves nothing');
       assert.equal(link.stats.dialsRefused, 0, 'the path refused something after all');
@@ -1534,10 +1462,10 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80n the compatibility connection syncs the tree on the route that defeated the mux',
     async () => {
-      // ⚠ THE LEVER, ON THE SHAPE IT IS FOR, and it is the reason 80l and 80m are
-      // allowed to end with an unsynced tree. `main.ts` builds exactly this when
-      // `useCompatibilityConnection` is on: the mux is never dialled at all, and
-      // the transport is the one the plugin used before slice 2.
+      // The lever, on the shape it is for, and the reason 80l and 80m may end
+      // with an unsynced tree. `main.ts` builds exactly this when
+      // `useCompatibilityConnection` is on: the mux is never dialled, and the
+      // transport is the per-room `LegacyTreeTransport`.
       const server = getServer();
       const workspace = 'muxtree80n';
       const proxy = deafMuxProxy({ listen: leverPort, target: server.port });
@@ -1572,14 +1500,10 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.match(bar.tooltip, /using the compatibility connection/);
         assert.match(bar.tooltip, /Turn it off/);
 
-        // ⚠ AND THE INSTANT AFTER THE TOGGLE, THE BAR SAYS WHAT IS ACTUALLY
-        // RUNNING. The transport is chosen once, when the plugin loads, so the
-        // setting is an intention until the reload — and this session is still on
-        // the connection it built, whichever way the toggle has just gone.
-        // Measured on the parent's wiring: thrown on at 40,146 ms with no reload,
-        // one tooltip told the user to turn the setting on and that it was already
-        // in force; turned off at 20,138 ms, the sentence disclosing the cost
-        // simply vanished from a session still paying it.
+        // And the instant after the toggle, the bar says what is actually running.
+        // The transport is chosen once, when the plugin loads, so the setting is an
+        // intention until the reload, and this session is still on the connection
+        // it built, whichever way the toggle has just gone.
         const justTurnedOff = barFor(null, {
           ready: true,
           compatibility: { active: true, requested: false, chosen: true },
@@ -1604,15 +1528,12 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80o the sentence is retracted when the server it claims is reachable dies',
     async () => {
-      // ⚠ MEASURED AS A FALSE SENTENCE OF THIS ROUND'S OWN MAKING, and the
-      // ordinary case rather than an exotic one: a server restarting, a laptop
-      // closing, a Wi-Fi association dropping. Deaf `/_mux`, statement latched at
-      // 30,360 ms, the server PROCESS killed at 45,000 ms — and from 45 s to 80 s
-      // the bar still read "ShadowLink can reach your server, but nothing is
-      // coming back … 11 message(s) have gone out on it", while `dialsRefused`
-      // climbed to 11 and a control per-room client could not reach the server at
-      // all. It also OUTRANKS `paused`, so it hid the sentence that had just
-      // become true. This case owns its own server because it kills it.
+      // The ordinary case rather than an exotic one: a server restarting, a laptop
+      // closing, a Wi-Fi association dropping. With `/_mux` deaf the bar says
+      // "ShadowLink can reach your server, but nothing is coming back"; once the
+      // server process dies that claim is false, and because it outranks
+      // `paused` it would hide the sentence that has just become true. This case
+      // owns its own server because it kills it.
       const own = await startServer({ port: killPort });
       const workspace = 'muxtree80o';
       const proxy = deafMuxProxy({ listen: killProxyPort, target: killPort });
@@ -1655,7 +1576,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.deepEqual(notices, [],
           `the user was told about their deployment: ${JSON.stringify(notices)}`);
 
-        // And the sentence that IS true is no longer suppressed.
+        // And the sentence that is true is no longer suppressed.
         const bar = barFor(link, { witness: transport, paused });
         assert.equal(bar.text, 'ShadowLink: paused');
         assert.equal(bar.tooltip, paused);
@@ -1668,14 +1589,10 @@ export function registerMuxTreeCases(getServer, legacyPort) {
     });
 
   test('80p a route that went deaf and is THEN refused still reaches the verdict', async () => {
-    // ⚠ A REGRESSION AGAINST THE PARENT, MEASURED WITH THE SAME PROBE ON BOTH, and
-    // the ordering is what a proxy reload does rather than anything exotic. On the
-    // parent the deaf phase produced no report, so the refusal phase reached
-    // `unreachable` in 248 ms with the notice and a synced tree; on this branch's
-    // first cut the deaf phase's answer latched the bridge shut and 25 s and 368
-    // REFUSED dials later `unsupportedReason` was still null with `routeRefused`
-    // true the whole time. Nothing may become unreachable for a session because of
-    // the order two shapes arrived in.
+    // Deaf first, then refused: the ordering a proxy reload produces, nothing
+    // exotic. The deaf phase's answer must not shut the bridge against the
+    // verdict the refused phase earns. Nothing may become unreachable for a
+    // session because of the order two shapes arrived in.
     const server = getServer();
     const workspace = 'muxtree80p';
     const proxy = deafMuxProxy({ listen: reloadPort, target: server.port });
@@ -1702,7 +1619,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       assert.equal(await until(() => saysUnserved(link, transport), 20_000), true,
         'the deaf phase never reported, so the ordering this case is about never happened');
 
-      // The proxy is reloaded into the OTHER misconfiguration: 404 on `/_mux`,
+      // The proxy is reloaded into the other misconfiguration: 404 on `/_mux`,
       // every other path still forwarded, and the live pairs RST.
       proxy.refuseMux();
       proxy.cutAll();
@@ -1716,8 +1633,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         'the tree never reached the route that works');
       assert.equal(saysUnserved(link, transport), false,
         'a session that had already fallen back was still told nothing was syncing');
-      // The third retraction, read where the user reads it: after the fallback the
-      // mux is not what carries the tree, so "nothing is syncing" would be false.
+      // Read where the user reads it: after the fallback the mux is not what
+      // carries the tree, so "nothing is syncing" would be false.
       const bar = barFor(link, { witness: transport, ready: true });
       assert.equal(bar.text, 'ShadowLink: synced');
       assert.equal(bar.tooltip.includes('nothing is coming back'), false,
@@ -1729,22 +1646,20 @@ export function registerMuxTreeCases(getServer, legacyPort) {
   });
 
   test('80q a server that was down when the client started is not demoted for it', async () => {
-    // ⚠ MEASURED AS A NEW PERMANENT FALSE DEMOTION, and it is a plain restart: a
-    // real `server/index.js` stopped before the client starts and restarted D ms
-    // later, then serving `/_mux` normally for the rest of the run. A false
-    // `unreachable` and the proxy-blaming notice on 5 of 12 outage lengths and on
-    // 5 of 5 repeats at D = 2,000 ms, where the parent produced 0 of 12 — the
-    // notice firing while the dial that was about to succeed was still in flight,
-    // on refusals counted entirely while the server was down.
+    // A plain restart: a real `server/index.js` stopped before the client starts
+    // and restarted later, then serving `/_mux` normally for the rest of the run.
+    // Refusals counted while the server was down must not become `unreachable`
+    // and the proxy-blaming notice once it is back, even while the dial that is
+    // about to succeed is still in flight.
     //
-    // A verdict is one sentence about one moment: the server answers AND this path
+    // A verdict is one sentence about one moment: the server answers and this path
     // refuses this route. Nothing here ever observes both at once.
     const workspace = 'muxtree80q';
     const first = await startServer({ port: outagePort });
     const { serverKey, dir } = first;
     // The per-room route comes back at once and `/_mux` takes two seconds, which
-    // is what makes the ordering the defect needs happen every time rather than
-    // when y-websocket's backoff lands right. See `slowMuxProxy`.
+    // makes the ordering this case needs happen every time rather than when
+    // y-websocket's backoff lands right. See `slowMuxProxy`.
     const proxy = slowMuxProxy({ listen: outageProxyPort, target: outagePort, delayMs: 2_000 });
     const url = await proxy.start();
     await first.stop();                          // down before the client starts
@@ -1773,8 +1688,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       second = await startServer({ port: outagePort, dir });
       // The probe answers first, on a route that is up; the mux dial that is going
       // to succeed is still in flight; and the refusals behind it were all counted
-      // while nobody knew whether the server existed. On the parent's rule that is
-      // the whole of a verdict.
+      // while nobody knew whether the server existed.
       assert.equal(await until(() => link.everServed, 30_000), true,
         'the mux never came back on a server that is serving /_mux normally');
       assert.equal(link.unsupportedReason, null,
@@ -1796,18 +1710,13 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80r the sentence ends when the route it rests on stops answering, refused or not',
     async () => {
-      // ⚠ THE SHAPE NO REFUSED DIAL COVERS, isolated. The mux route behaves exactly
-      // as it did when the sentence first became true — it still upgrades, it is
-      // still deaf, and NOTHING IS REFUSED — while the per-room route the claim
+      // The shape no refused dial covers, isolated. The mux route behaves exactly
+      // as it did when the sentence first became true (it still upgrades, it is
+      // still deaf, and nothing is refused) while the per-room route the claim
       // "ShadowLink can reach your server" rests on stops answering. There is no
-      // retraction to fire: the sentence is computed from the probe's live `synced`,
-      // and y-websocket clears that on the close. The plugin simply stops being able
-      // to say it.
-      //
-      // This case used to wait out `TREE_SYNC_TIMEOUT_MS` for a REBUILT probe to
-      // fail — 18,337 ms measured — because the answer had been copied onto the
-      // link and only a fresh probe could take it back. Nothing is copied now, so
-      // the claim ends with the socket rather than a window later.
+      // retraction to fire: the sentence is computed from the probe's live
+      // `synced`, which y-websocket clears on the close, so the claim ends with
+      // the socket.
       const server = getServer();
       const workspace = 'muxtree80r';
       const proxy = deafMuxProxy({ listen: holdOtherPort, target: server.port });
@@ -1839,7 +1748,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         const refusedBefore = link.stats.dialsRefused;
         // The per-room route goes dark and the live pairs are RST, which is what a
         // proxy reloaded into a config that has stopped forwarding it does. The mux
-        // pair is cut too, but that socket HAD opened, so nothing is refused.
+        // pair is cut too, but that socket had opened, so nothing is refused.
         proxy.holdOthers();
         proxy.cutAll();
 
@@ -1861,23 +1770,13 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80s a path that goes DARK ends the sentence, with nothing refused and nothing closed',
     async () => {
-      // ⚠ THE DEFECT SIX ROUNDS OF THIS BRIDGE HAVE CARRIED, against real
-      // processes. The sentence used to be a record on the link, and every one of
-      // its four retractions needed the link to still be TALKING: a frame needs a
-      // socket, a refused dial needs the path to REJECT, a condemnation needs a
-      // verdict, a re-probe needs a report. A path that DROPS does none of those —
-      // a firewall DROP rule, a drained load balancer, a dead VPN, a captive
-      // portal, a server killed behind any of them.
+      // A path that drops rather than rejects: a firewall DROP rule, a drained
+      // load balancer, a dead VPN, a captive portal, a server killed behind any
+      // of them. It produces no frame, no refused dial, no condemnation and no
+      // re-probe report, so a sentence that needed the link to still be talking
+      // would outrank the true one for as long as the path stayed dark.
       //
-      // Measured on the previous branch at fully shipped constants: sentence at
-      // 45,170 ms, path black-holed and RST at 45,188 ms, a control client unable
-      // to reach the server from that instant, and at 105,236 ms the bar still
-      // reading "ShadowLink can reach your server … 11 message(s) have gone out"
-      // with `dialsRefused` 0 and `idleClosures` frozen at 1. Sixty seconds of a
-      // false sentence outranking the true one, with no code path left that could
-      // end it.
-      //
-      // The two counters this case pins are what make it the DARK shape rather
+      // The two counters this case pins are what make it the dark shape rather
       // than one of the covered ones: no dial was refused (80o's retraction) and
       // no socket was closed by the watchdog (the re-probe's). Only the probe's
       // own liveness is left, and it is enough.
@@ -1927,8 +1826,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.equal(bar.text, 'ShadowLink: paused');
         assert.equal(bar.tooltip, paused);
         assert.equal(bar.tooltip.includes('can reach your server'), false);
-        // ⚠ The watchdog is what the OTHER retraction needed, and this case proves
-        // it never ran: the mux socket was RST rather than closed for being deaf.
+        // The watchdog is what the other retraction needs, and this case proves it
+        // never ran: the mux socket was RST rather than closed for being deaf.
         assert.ok(link.stats.idleClosures <= closuresBefore + 1,
           'the liveness watchdog did the work, so the dark path was never isolated');
       } finally {
@@ -1939,27 +1838,20 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80t a refusal run that breaks with no socket ever opening still says something',
     async () => {
-      // ⚠ THE SECOND BLOCKER, AND IT IS A LIFETIME BUG RATHER THAN A BELIEF. A
-      // proxy that 404s the first two `/_mux` upgrades and then BLACK-HOLES every
+      // A proxy that 404s the first two `/_mux` upgrades and then black-holes every
       // one after: a backend that is down when the client starts and then comes up
-      // listening but not yet answering upgrades — a proxy mid-reload, a restarting
-      // backend, the slow proxy INSTALL.md sends self-hosters to. Every other route
-      // is forwarded untouched throughout, so the server is reachable the whole
-      // time.
+      // listening but not yet answering upgrades (a proxy mid-reload, a restarting
+      // backend, the slow proxy INSTALL.md sends self-hosters to). Every other
+      // route is forwarded untouched throughout, so the server is reachable the
+      // whole time.
       //
       // Two refusals build the probe; the probe answers; the run is then broken by
       // a dial this client abandoned; and `reportRoute`'s only two callers are a
-      // refusal run (never again) and the watchdog on an OPEN socket (never again).
-      // Measured on the previous branch at fully shipped constants, 80 s: no
-      // verdict, NO SENTENCE OF ANY KIND, `dialsRefused` frozen at 2,
-      // `dialsAbandoned` 6, `idleClosures` 0, a bar reading "ShadowLink could not
-      // reach the workspace" — and a live, SYNCED provider nobody owned, through
-      // which the local edit was reaching the server the whole time. The plugin's
-      // own socket disproved its own bar.
-      //
-      // Nothing has to re-enter any decision now. The probe's lifetime belongs to
-      // the question rather than to the report that asked it, so it is still up;
-      // and the sentence is computed from it, so it is true while it is true.
+      // refusal run (never again here) and the watchdog on an open socket (never
+      // again here). So nothing may depend on re-entering a decision. The probe's
+      // lifetime belongs to the question rather than to the report that asked it,
+      // so it is still up; and the sentence is computed from it, so it is true
+      // while it is true.
       const server = getServer();
       const workspace = 'muxtree80t';
       const proxy = deafMuxProxy({ listen: strandPort, target: server.port });
@@ -1997,9 +1889,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.equal(link.stats.framesOut, 0, 'a socket opened, so this is 80l\'s shape');
         assert.equal(link.stats.idleClosures, 0, 'the watchdog ran, so a report was still possible');
 
-        // ⚠ AND THE SESSION IS NOT STUCK. The sentence is true and it names the one
-        // lever this user has, on a shape where the previous branch said nothing at
-        // all for as long as the session ran.
+        // And the session is not stuck: the sentence is true and it names the one
+        // lever this user has.
         assert.equal(await until(() => saysUnserved(link, transport), 20_000), true,
           'the session was left with no conclusion of any kind');
         assert.equal(link.unsupportedReason, null,
@@ -2009,10 +1900,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         const bar = barFor(link, { witness: transport, paused });
         assert.equal(bar.text, 'ShadowLink: not syncing');
         assert.match(bar.tooltip, /can reach your server/);
-        // ⚠ THE ZERO-MESSAGE CLAUSE, REVIVED BY COMPUTING FROM CURRENT FACTS. The
-        // previous round flagged it as dead in the shipped wiring and offered to
-        // delete it; this is the shape that kills the mutant, and it is the shape a
-        // real self-hoster behind a slow proxy is in.
+        // The zero-message clause. This is the shape that reaches it in the shipped
+        // wiring, and the shape a real self-hoster behind a slow proxy is in.
         assert.match(bar.tooltip, /not carried a single message, in either direction/);
         assert.match(bar.tooltip, /"Use the compatibility connection"/,
           'the one remedy the user has was not named where they are looking');
@@ -2026,34 +1915,23 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80u a probe wedged on a half-open socket is replaced, and the session recovers',
     async () => {
-      // ⚠ THE LAST OBJECT ON THIS BRANCH WITH NO BOUND ON ITSELF. The probe was
-      // made session-long two rounds ago so that the sentence could be computed
-      // from it rather than remembered, and it was given neither of the two bounds
-      // the LINK had spent two rounds learning it needed on the same path. A
-      // per-room socket whose TCP handshake completes and whose upgrade is never
-      // answered — a firewall that swallows the SYN-ACK's successor, a proxy
-      // mid-reload, a backend listening but not yet serving — sits in CONNECTING
-      // for ever: `y-websocket`'s watchdog is guarded by `wsconnected` and its
-      // reconnect runs out of `onclose`, so neither can fire, and `setupWS`
-      // refuses to run again while `ws` is non-null.
+      // The probe lives for the session, so the sentence can be computed from it
+      // rather than remembered, and it needs a bound on its own dial. A per-room
+      // socket whose TCP handshake completes and whose upgrade is never answered
+      // (a firewall that swallows the SYN-ACK's successor, a proxy mid-reload, a
+      // backend listening but not yet serving) sits in CONNECTING for ever:
+      // `y-websocket`'s watchdog is guarded by `wsconnected` and its reconnect
+      // runs out of `onclose`, so neither can fire, and `setupWS` refuses to run
+      // again while `ws` is non-null. Without the bound, the sentence and the
+      // automatic fallback both go down with a wedged probe.
       //
-      // Measured on the parent through exactly this proxy at shipped constants,
-      // twice, identically: probe built at 1,725 / 1,722 ms onto a half-open
-      // socket, the per-room route HEALED in the same millisecond, and across
-      // 140 s the proxy saw ONE non-mux connection. `serverAnswersElsewhere` false
-      // throughout, 390 / 392 refused `/_mux` dials that could not become a verdict
-      // because a verdict needs a SYNCED probe, no notice, and a tree that never
-      // synced at all. The sentence and the automatic fallback both went down with
-      // the probe, which is the reported harm.
-      //
-      // On this branch the same run reached the sentence at 5,757 ms — the probe
-      // rebuilt at `MUX_CONNECT_TIMEOUT_MS`, 4,021 ms after the wedge — and the
-      // verdict, the notice and a synced tree at 7,492 ms.
+      // With it, the probe is rebuilt after `MUX_CONNECT_TIMEOUT_MS`, and the
+      // sentence, then the verdict, the notice and a synced tree follow.
       const server = getServer();
       const workspace = 'muxtree80u';
       const proxy = deafMuxProxy({ listen: wedgePort, target: server.port });
       const url = await proxy.start();
-      // The per-room route is a black hole BEFORE the probe is ever built, so the
+      // The per-room route is a black hole before the probe is ever built, so the
       // probe's very first dial is the wedged one.
       proxy.holdOthers();
       const tree = new TreeDoc();
@@ -2074,9 +1952,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         (reason) => notices.push(reason),
         undefined,
         // The probe's dial bound at a tenth of its shipped value, for the same
-        // reason every case here shortens the link's: the SHAPE is what is under
-        // test, and 80a-80t would take four minutes at shipped constants. The
-        // shipped value is what the measurement above ran at.
+        // reason every case here shortens the link's: the shape is what is under
+        // test, and 80a-80t would take four minutes at shipped constants.
         { connectTimeoutMs: 700 },
       );
       const paused = 'ShadowLink could not reach the workspace. Editing locally; sync is paused.';
@@ -2109,11 +1986,10 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         assert.match(bar.tooltip, /"Use the compatibility connection"/,
           'the one remedy the user has was not named where they are looking');
 
-        // ⚠ AND THE AUTOMATIC FALLBACK IS ALIVE TOO, which is the other half of
-        // the reported harm. The verdict needs a refusal reported while a probe is
-        // SYNCED, so a wedged probe made the demotion unreachable for the session
-        // — 390 refused dials against a null verdict, measured. The replacement is
-        // a probe like any other, and the refusal run lands on it.
+        // And the automatic fallback is alive too. The verdict needs a refusal
+        // reported while a probe is synced, so a wedged probe would make the
+        // demotion unreachable for the session. The replacement is a probe like
+        // any other, and the refusal run lands on it.
         proxy.refuseMux();
         assert.equal(await until(() => link.unsupportedReason !== null, 30_000), true,
           'the demotion this bridge exists to make was still unreachable');
@@ -2131,33 +2007,15 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80v a per-room handshake slower than the top rung still reaches a synced probe',
     async () => {
-      // ⚠ THE SEVENTH ROUND'S FIX, ONE STEP OVER. Bounding the probe's dial closed
-      // the wedge; borrowing the LINK's ceiling with it converted slow into dead.
-      // `MUX_DIAL_PATIENCE` clamps at its top rung, so at shipped constants a
-      // per-room handshake costing more than 12 s could never produce a synced
-      // probe — and the sentence, the verdict, the notice and the tree all rest on
-      // one that syncs. The link may clamp: a dial it abandons costs it a rung of
-      // backoff and the route is still there to dial again. The probe may not: it
-      // exists to WITNESS, and a witness that is always interrupted witnesses
-      // nothing.
-      //
-      // Measured on the parent at fully shipped constants, real server behind this
-      // proxy at 13 s: seven probe dials on the 4 / 8 / 12 / 12 … ladder, NOT ONE
-      // of which ever completed its upstream connection, and across 70 s no
-      // sentence, no verdict, no notice and a tree that never synced — verbatim
-      // the sentence that made the wedge a blocker. At 25 s, ten dials across
-      // 110 s and the same nothing. Pre-slice-2 master on the same 13 s path
-      // simply cost 13,022 ms, so it was a regression against master as well.
-      //
-      // Here, same script and same shipped constants: 13 s path — sentence at
-      // 38,580 ms, verdict, notice and a synced tree at 39,615 ms; 25 s path —
-      // 74,471 / 75,266 / 75,267 ms. A 6 s path, inside the old ladder, is
-      // untouched: 11,247 / 12,053 / 12,054 ms here against 11,245 / 12,435 /
-      // 12,436 ms on the parent.
+      // The probe's dial bound must not have a ceiling. If its ladder stopped at
+      // `MUX_DIAL_PATIENCE`'s top rung (12 s shipped), a per-room handshake costing
+      // more could never produce a synced probe, and the sentence, the verdict,
+      // the notice and the tree all rest on one that syncs. The probe exists to
+      // witness, and a witness that is always interrupted witnesses nothing.
       //
       // This case is that shape at a tenth of the dial bound, the way every case
-      // here shortens the link's: 700 ms rungs give a top SHIPPED rung of 2,100 ms,
-      // and the path costs 2,600 ms — outside it, and reachable only because the
+      // here shortens the link's: 700 ms rungs give a top shipped rung of 2,100 ms,
+      // and the path costs 2,600 ms, outside it and reachable only because the
       // ladder goes on doubling.
       const server = getServer();
       const workspace = 'muxtree80v';
@@ -2207,7 +2065,7 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
         // And the automatic fallback lands on the replacement, exactly as it does
         // for the wedge: the verdict needs a refusal reported while a probe is
-        // SYNCED, and until now this path has been deaf rather than refusing.
+        // synced, and until now this path has been deaf rather than refusing.
         proxy.refuseMux();
         assert.equal(await until(() => link.unsupportedReason !== null, 30_000), true,
           'the demotion was unreachable on a path that is merely slow');
@@ -2223,35 +2081,23 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80y a mux handshake slower than the top rung still opens, and says nothing untrue',
     async () => {
-      // ⚠ THE SAME DEFECT AS 80v, ONE LEVEL DOWN, AND IT SURVIVED THE ROUND THAT
-      // FIXED 80v. The probe's ceiling was removed on the argument that the LINK
-      // may keep one, "because the route it wants is still there to be dialled
-      // again". That is false above the ceiling: the retry carries the same expired
-      // deadline, so a `/_mux` upgrade costing more than the top rung can never
-      // complete a dial, and the ladder re-runs the same failure for ever.
+      // The same rule as 80v, for the link. A retry carries the deadline of its
+      // rung, so with a ceiling a `/_mux` upgrade costing more than the top rung
+      // could never complete a dial, and the ladder would re-run the same failure
+      // for ever.
       //
-      // And it fails SILENTLY, which is what made it a blocker rather than a
-      // slowness. An abandoned dial may not condemn (fifth round, correctly) and it
+      // And it would fail silently. An abandoned dial may not condemn and it
       // breaks the refusal run, so `routeRefused` never fires, `decide` is never
       // reached, no probe is ever built, and there is no verdict, no notice and no
-      // sentence. The session is dead and tidy.
+      // sentence.
       //
-      // Measured at fully shipped constants, real `server/index.js` behind a real
-      // TCP proxy forwarding every byte of every route and merely delaying each
-      // connection: D=5 s synced at 10,174 ms; D=13 s DEAD across 90 s — six
-      // abandoned dials, `framesIn` 0, `probesBuilt` 0, verdict null, notices [].
-      // Pre-slice-2 master on that same 13 s path simply cost 13,244 ms, so it was
-      // a regression against master on exactly the tether / cold-start / captive
-      // portal shape. With the ladder continued: synced at 43,429 ms.
+      // The proxy delays `/_mux` alone and forwards every other route instantly,
+      // so a healthy per-room route sits right there and is never dialled
+      // (`others` 0): the thing that would dial it is a refusal run, which a run
+      // of abandoned dials can never produce. The tree has to arrive over the mux.
       //
-      // The proxy delays `/_mux` ALONE and forwards every other route instantly, so
-      // this is the sharpest form of the silence: a perfectly healthy per-room route
-      // is sitting right there, and on the parent it is never so much as dialled
-      // (`others` 0), because the thing that would dial it is a refusal run that a
-      // run of abandoned dials can never produce.
-      //
-      // This case is that shape at a tenth of the LINK's dial bound, the way 80v
-      // shortens the probe's: 700 ms rungs put the top SHIPPED rung at 2,100 ms and
+      // This case is that shape at a tenth of the link's dial bound, the way 80v
+      // shortens the probe's: 700 ms rungs put the top shipped rung at 2,100 ms and
       // the path costs 2,600 ms, so it opens only because the ladder goes on
       // doubling into a 4,200 ms rung.
       const server = getServer();
@@ -2284,12 +2130,12 @@ export function registerMuxTreeCases(getServer, legacyPort) {
       try {
         transport.connect({ immediate: true });
 
-        // ⚠ WHAT IT SAYS WHILE IT WAITS, SAMPLED THROUGHOUT — the other half of the
-        // blocker. A slow path must not be described as a broken one, and the bar
-        // may not name the compatibility lever for a route that is about to work.
-        // Nothing here is remembered: the sentence is recomputed each poll from the
-        // link's own counters and the probe's live `synced`, and on this path there
-        // is no probe at all, so it is false because it has nothing to rest on.
+        // What it says while it waits, sampled throughout. A slow path must not be
+        // described as a broken one, and the bar may not name the compatibility
+        // lever for a route that is about to work. The sentence is recomputed each
+        // poll from the link's own counters and the probe's live `synced`, and on
+        // this path there is no probe at all, so it is false because it has
+        // nothing to rest on.
         const untrue = [];
         const watching = (async () => {
           while (!transport.synced) {
@@ -2315,8 +2161,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
           + 'its shipped rungs, so this run did not test the ceiling at all');
 
         // Nothing was condemned, and nothing was said. A path that is merely slow
-        // produces no evidence about the route, and the absence of evidence is what
-        // this branch spent five rounds refusing to conclude from.
+        // produces no evidence about the route, and the client concludes nothing
+        // from an absence of evidence.
         assert.equal(link.stats.dialsRefused, 0, 'the path was blamed for this client\'s deadline');
         assert.equal(link.routeRefused, false, 'a run of deadlines became a run of refusals');
         assert.equal(link.unsupportedReason, null, 'a slow path was condemned');
@@ -2340,28 +2186,20 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80w rebuilt probes accrue nothing on the tree doc — one Awareness for the session',
     async () => {
-      // ⚠ "EACH IS DESTROYED AS THE NEXT IS BUILT, SO IT IS CHURN AND NOT A LEAK"
-      // WAS FALSE. `WebsocketProvider.destroy()` clears its own intervals and
-      // listeners and never calls `this.awareness.destroy()`; the `y-protocols`
-      // `Awareness` it builds holds a 3-second `setInterval` and a
-      // `doc.on('destroy')` listener. Everywhere else in this plugin that is
-      // harmless, because every other provider owns its doc and destroys it, which
-      // fires the `Awareness`'s own teardown. `LegacyTreeTransport` is the ONE
-      // provider teardown handed a doc it does not own — the shared tree doc, which
-      // lives for the session — so every probe teardown left both behind. On the
-      // sixth round that was one per session; the rebuild loop made it an accrual.
+      // `WebsocketProvider.destroy()` clears its own intervals and listeners and
+      // never calls `this.awareness.destroy()`; the `y-protocols` `Awareness` it
+      // builds holds a 3-second `setInterval` and a `doc.on('destroy')` listener.
+      // Everywhere else in this plugin that is harmless, because every other
+      // provider owns its doc and destroys it, which fires the `Awareness`'s own
+      // teardown. `LegacyTreeTransport` is the one provider handed a doc it does
+      // not own (the shared tree doc, which lives for the session), so each probe
+      // teardown would leave both behind, and rebuilt probes would accrue them.
       //
-      // Measured through the SHIPPED bridge, 40 rebuilt probes on one doc: the
-      // parent went 1 -> 41 `Y.Doc` 'destroy' observers and 1 -> 42 live
-      // `Timeout`s, with 41 and 40 still standing after `transport.destroy()`.
-      // Here: 1 -> 2 and 1 -> 3, and 2 / 0 after teardown. In isolation, 40 direct
-      // build/destroy cycles left 40 of each on the parent and 0 timers here.
-      //
-      // ⚠ AND DESTROYING ONE PER PROBE ONLY FIXES THE TIMER. y-protocols registers
-      // that `doc.on('destroy')` with an anonymous closure it never unregisters, so
-      // an `Awareness` BUILT per probe leaves one observer per probe even when it
-      // is destroyed. Hence one object for the session, handed to every probe —
-      // which is the identity this case checks first.
+      // Destroying one `Awareness` per probe only fixes the timer. y-protocols
+      // registers that `doc.on('destroy')` with an anonymous closure it never
+      // unregisters, so an `Awareness` built per probe leaves one observer per
+      // probe even when it is destroyed. Hence one object for the session, handed
+      // to every probe, which is the identity this case checks first.
       const server = getServer();
       const workspace = 'muxtree80w';
       const proxy = deafMuxProxy({ listen: accruePort, target: server.port });
@@ -2391,9 +2229,9 @@ export function registerMuxTreeCases(getServer, legacyPort) {
         (config, doc) => { handed.push(config.awareness); return new LegacyTreeTransport(config, doc); },
         { connectTimeoutMs: 300 },
       );
-      // Sampled AFTER construction and before any probe: `MuxTreeTransport` builds
+      // Sampled after construction and before any probe: `MuxTreeTransport` builds
       // a `MuxRoom`, which owns an `Awareness` of its own on this doc and adds the
-      // observer that goes with it. What this case measures is what the PROBES add
+      // observer that goes with it. What this case measures is what the probes add
       // on top of that, which must not depend on how many of them there are.
       const beforeObservers = observers();
       try {
@@ -2423,18 +2261,16 @@ export function registerMuxTreeCases(getServer, legacyPort) {
 
   test('80x the Awareness is released by whoever BUILT it, and by nobody else',
     async () => {
-      // ⚠ THE BRANCH 80w CANNOT REACH, and the mutation sweep is what found that
-      // out. Through the bridge every probe is handed the session's `Awareness`, so
-      // `ownsAwareness` is false on that path and its teardown never runs. The
-      // branch is entered where a `LegacyTreeTransport` is built DIRECTLY — which
-      // is the compatibility lever in `main.ts`, and case 80n above. One per
-      // session rather than one per probe, but a class that only cleans up after
-      // itself when somebody else remembers to share an object with it is a class
-      // that will leak the moment it is reused.
+      // The branch 80w cannot reach. Through the bridge every probe is handed the
+      // session's `Awareness`, so `ownsAwareness` is false on that path and its
+      // teardown never runs. The branch is entered where a `LegacyTreeTransport`
+      // is built directly, which is the compatibility lever in `main.ts` and case
+      // 80n above. That leaks one per session rather than one per probe, but a
+      // class that only cleans up after itself when somebody else remembers to
+      // share an object with it will leak the moment it is reused.
       //
       // Six real providers, one shared doc, a real server, and the count that is
-      // public API. Against the teardown before this round: six extra live
-      // `Timeout`s, exactly linear.
+      // public API.
       const server = getServer();
       const workspace = 'muxtree80x';
       const tree = new TreeDoc();
@@ -2461,13 +2297,12 @@ export function registerMuxTreeCases(getServer, legacyPort) {
           `six built-and-destroyed providers left ${leaked} live Timeouts on a doc they do `
           + 'not own — WebsocketProvider.destroy() does not destroy the Awareness it built');
 
-        // ⚠ AND THE OTHER SIDE OF THE SAME FLAG, which the mutation sweep is what
-        // asked for: a BORROWED `Awareness` must survive the transport that
-        // borrowed it, because on the shipped path it is the session's and the
-        // next probe is about to be handed the very same object. Without this,
-        // `ownsAwareness = true` survives every suite — the tree does not need
-        // awareness to sync, so a probe quietly tearing down the session's one
-        // shows up nowhere until something starts using it.
+        // And the other side of the same flag: a borrowed `Awareness` must survive
+        // the transport that borrowed it, because on the shipped path it is the
+        // session's and the next probe is about to be handed the very same object.
+        // Without this, `ownsAwareness = true` survives every suite: the tree does
+        // not need awareness to sync, so a probe quietly tearing down the
+        // session's one shows up nowhere until something starts using it.
         const shared = new awarenessProtocol.Awareness(tree.doc);
         let released = false;
         shared.on('destroy', () => { released = true; });

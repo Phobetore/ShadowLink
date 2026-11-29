@@ -1,41 +1,34 @@
 // src/sync/ledger-differential.test.ts
-// The differential harness the P3 spec asks for by name (§7, "A differential
-// harness"), plus the cases that pin `RoomLedger`'s own branches.
+// A differential harness for `RoomLedger`, plus the cases that pin its own branches.
 //
-// WHY THIS FILE IS THE UNIT'S REAL DELIVERABLE. `RoomLedger` answers a peer's
-// handshake, reports what this client holds, and decides what to keep at an
-// eviction, all WITHOUT a document. It does that through three yjs APIs —
-// `mergeUpdates`, `encodeStateVectorFromUpdate` and `diffUpdate` — which are far
-// less travelled than `doc.applyUpdate` and are now load-bearing for every closed
-// note in the vault. Nothing in this repo has ever cross-checked them.
-//
-// So every doc-free answer here is computed a second time the expensive way, on
-// the same inputs, and the two are compared:
+// `RoomLedger` answers a peer's handshake, reports what this client holds, and
+// decides what to keep at an eviction, all without a document. It does that
+// through three yjs APIs (`mergeUpdates`, `encodeStateVectorFromUpdate` and
+// `diffUpdate`) that are far less travelled than `doc.applyUpdate` and that every
+// closed note in the vault depends on. So every doc-free answer here is computed a
+// second time the expensive way, on the same inputs, and the two are compared:
 //
 //   sv       `encodeStateVectorFromUpdate(bytes)`  vs  `encodeStateVector(doc)`
 //   diff     `diffUpdate(bytes, sv)`               vs  `encodeStateAsUpdate(doc, sv)`
 //   merge    text of merged bytes                  vs  text of sequential applies
 //
-// ⚠ AND THE MIDDLE ONE IS NOT A BYTE COMPARISON, WHICH IS A FINDING RATHER THAN A
-// CONVENIENCE. Measured on this yjs: for a three-frame history and an empty asking
-// state vector, `diffUpdate` returns 31 bytes where `encodeStateAsUpdate` returns
-// 23 — the doc-free answer carries the history's own framing, the doc-based one
-// carries the document's compacted runs. They are different ENCODINGS of the same
-// information, so the assertion has to be about what they DO: apply each to a peer
-// that is genuinely at the asking state vector, and require that both peers land
-// on the same text and the same state vector as the full document. A byte
-// comparison here would have been written, would have failed, and would have been
-// "fixed" by weakening it to a length check.
+// The diff is not a byte comparison, because the bytes differ. Measured on this
+// yjs: for a three-frame history and an empty asking state vector, `diffUpdate`
+// returns 31 bytes where `encodeStateAsUpdate` returns 23; the doc-free answer
+// carries the history's own framing, the doc-based one the document's compacted
+// runs. They are different encodings of the same information, so the assertion is
+// about effect: apply each to a peer that is genuinely at the asking state vector,
+// and require that both peers land on the same text and the same state vector as
+// the full document.
 //
-// The other half of the file is the ledger's own branches, and the rule is that
-// every one of them is REACHABLE by a test rather than argued for in a comment:
-// the malformed frame, both of I26's triggers at their boundary in both
-// directions, the compaction that would grow the bytes, the three arms of
-// `reconcileFromDoc` including the one where the document refuses to encode, and
-// the conservation identity that says no frame went anywhere unaccounted.
+// The rest of the file reaches every one of the ledger's branches with a test: the
+// malformed frame, both compaction triggers at their boundary in both directions,
+// the compaction that would grow the bytes, the three arms of `reconcileFromDoc`
+// including the one where the document refuses to encode, and the conservation
+// identity that says no frame went anywhere unaccounted.
 //
 // `SL_LEDGER_ROOMS` scales the storm case: 250 by default so `npm test` stays a
-// unit suite, on `server/test/mux.test.js`'s `SL_MUX_ROOMS` precedent.
+// unit suite, like `SL_MUX_ROOMS` in `server/test/mux.test.js`.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,14 +61,14 @@ function room(n: number): string {
 /**
  * The expensive answer to every question the ledger answers cheaply.
  *
- * This is the ORACLE, and it is deliberately the most obvious implementation
- * anybody would write if heap were free: one `Y.Doc` per room, `applyUpdate` per
- * frame, and the document's own encoders for everything else. Its whole value is
- * that it shares no code with the thing it is checking.
+ * Deliberately the most obvious implementation anybody would write if heap were
+ * free: one `Y.Doc` per room, `applyUpdate` per frame, and the document's own
+ * encoders for everything else. Its value is that it shares no code with the
+ * thing it checks.
  */
 class DocOracle {
   private readonly docs = new Map<string, Y.Doc>();
-  /** Frames the document REFUSED, which is the other half of the malformed claim. */
+  /** Frames the document refused: the other half of the malformed-frame check. */
   readonly refused: string[] = [];
 
   append(name: string, update: Uint8Array): void {
@@ -113,7 +106,7 @@ class DocOracle {
   }
 }
 
-/** The text an update encodes, read the only way a text can be read. */
+/** The text an update encodes, read through a document. */
 function textOf(update: Uint8Array): string {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, update);
@@ -130,15 +123,12 @@ function replay(frames: readonly Uint8Array[]): Y.Doc {
 }
 
 /**
- * A `Y.Doc` whose encode THROWS — the instrument `reconcileFromDoc`'s third arm
- * needs, and the one the spec's §7 asks for by name ("a store double whose encode
- * can THROW").
+ * A `Y.Doc` whose encode throws, for `reconcileFromDoc`'s third arm.
  *
- * It is a REAL document with a real history, not a duck-typed stand-in: the point
- * of the case is that the ledger caught a refusal from the encoder it actually
- * calls, on an object it would actually be handed, and kept the bytes it already
- * had. A `{}` cast to `Y.Doc` would prove that yjs throws on garbage, which is not
- * the claim.
+ * It is a real document with a real history, not a duck-typed stand-in: the case
+ * claims the ledger caught a refusal from the encoder it actually calls, on an
+ * object it would actually be handed, and kept the bytes it already had. A `{}`
+ * cast to `Y.Doc` would only prove that yjs throws on garbage.
  */
 function refusingDoc(reason: string): Y.Doc {
   const doc = new Y.Doc();
@@ -175,7 +165,7 @@ interface History {
  *
  * The mix is deliberate: single-character typing (the common case and the one
  * `mergeUpdates` grows on), bulk inserts (a paste, a projection), scattered
- * single-character deletes (the shape that makes a COMPACTION bigger than the
+ * single-character deletes (the shape that makes a compaction bigger than the
  * merge) and bulk deletes (a cut).
  */
 function history(seed: number, ops: number): History {
@@ -206,17 +196,15 @@ function history(seed: number, ops: number): History {
 }
 
 /**
- * Plain typing: one character at the end, `ops` times, which is the shape the
- * spec's own I26 measurement used.
+ * Plain typing: one character at the end, `ops` times.
  *
- * ⚠ IT IS A SEPARATE GENERATOR BECAUSE COMPACTION IS HISTORY-DEPENDENT, and that
- * is a finding rather than a fixture convenience. Measured on this yjs: the
- * document encoding of 500 appended keystrokes is 0.11x the merged frames, and the
- * document encoding of 60 random-POSITION edits is 0.98x — while a bulk insert
- * cut up by 100 scattered single-character deletes encodes to 4.4x the merged
- * frames, because the document has to carry every split the deletes made. So every
- * case below that asserts "the compaction shrank" uses typing, and the cases that
- * assert "it did not, and was refused" use the shapes that do not.
+ * A separate generator because compaction is history-dependent. Measured on this
+ * yjs: the document encoding of 500 appended keystrokes is 0.11x the merged
+ * frames, and of 60 random-position edits 0.98x, while a bulk insert cut up by 100
+ * scattered single-character deletes encodes to 4.4x the merged frames, because
+ * the document has to carry every split the deletes made. So every case below
+ * that asserts "the compaction shrank" uses typing, and the cases that assert "it
+ * did not, and was refused" use the shapes that do not.
  */
 function typing(ops: number): History {
   const doc = new Y.Doc();
@@ -242,11 +230,10 @@ function shuffled<T>(items: readonly T[], seed: number): T[] {
   return out;
 }
 
-// ================================================================ §7's three assertions
+// ================================================================ the three differential assertions
 
 test('the ledger\'s state vector is the document\'s, byte for byte', () => {
-  // §7 assertion one. Byte equality is claimed here and NOT for the diff below,
-  // and the difference is real rather than a style choice: a state vector is a
+  // Byte equality is claimed here and not for the diff below: a state vector is a
   // canonical map of client to clock, so two encoders of the same state must agree
   // exactly, and this is what `reconcileFromDoc` compares to decide whether it may
   // replace bytes or must union them.
@@ -269,10 +256,10 @@ test('the ledger\'s state vector is the document\'s, byte for byte', () => {
 });
 
 test('the ledger\'s answer to a Step1 brings a peer exactly where the document would', () => {
-  // §7 assertion two, stated as EFFECT rather than as bytes — see the header. The
-  // asking state vectors are taken from real peers at real points in the history,
-  // including a peer that has everything (the answer must be empty of content) and
-  // a peer that has nothing (I24's full re-download).
+  // Stated as effect rather than as bytes; see the header. The asking state
+  // vectors are taken from real peers at real points in the history, including a
+  // peer that has everything (the answer must be empty of content) and a peer that
+  // has nothing (a full re-download).
   let compared = 0;
   let differedByBytes = 0;
 
@@ -320,9 +307,9 @@ test('the ledger\'s answer to a Step1 brings a peer exactly where the document w
   }
 
   assert.ok(compared >= 64, `the differential compared ${compared} answers`);
-  // The finding this file's header records. If this ever drops to zero the two
-  // encoders have converged, and the effect-based assertion above could be
-  // tightened to bytes — but nobody may assume that without measuring it again.
+  // The header's measurement. If this ever drops to zero the two encoders have
+  // converged and the assertion above could be tightened to bytes, but only after
+  // measuring it again.
   assert.ok(
     differedByBytes > 0,
     'the two encoders produced byte-identical answers everywhere, which is not what '
@@ -332,9 +319,9 @@ test('the ledger\'s answer to a Step1 brings a peer exactly where the document w
 });
 
 test('merging updates and applying them one by one reach the same text', () => {
-  // §7 assertion three. The ledger's whole shape rests on this: it never applies a
-  // frame anywhere, it only merges, and "merge then apply" has to be the same
-  // thing as "apply then apply" or a closed note reopens missing an edit.
+  // The ledger's whole shape rests on this: it never applies a frame anywhere, it
+  // only merges, and "merge then apply" has to be the same thing as "apply then
+  // apply" or a closed note reopens missing an edit.
   for (let seed = 1; seed <= 24; seed++) {
     const h = history(seed, 30);
     let merged: Uint8Array = EMPTY_UPDATE;
@@ -350,10 +337,9 @@ test('merging updates and applying them one by one reach the same text', () => {
 // ================================================================ the frame stream
 
 test('a malformed frame is refused by the merge, and the document refuses it too', () => {
-  // The agreement the plan asks for by name: the ledger must not be STRICTER than
-  // a document (it would drop frames a hot room would have accepted) and it must
-  // not be LOOSER (it would store bytes no document can hydrate, which is the one
-  // state `fold`'s induction rests on not existing).
+  // The ledger must not be stricter than a document (it would drop frames a hot
+  // room would have accepted) and must not be looser (it would store bytes no
+  // document can hydrate, the one state `fold`'s induction rests on not existing).
   const malformed = [
     new Uint8Array([0, 2, 9, 9, 9]),
     new Uint8Array([1]),
@@ -395,9 +381,9 @@ test('a malformed frame is refused by the merge, and the document refuses it too
 });
 
 test('re-appending a frame changes nothing, in either order', () => {
-  // The fake's `duplicate()` knob, asked of the ledger. `append` is a push with no
-  // membership test, so idempotence is `mergeUpdates`' and has to be measured
-  // rather than assumed — and it is what lets the push be a push.
+  // `FakeMux.duplicate()`, asked of the ledger. `append` is a push with no
+  // membership test, so idempotence comes from `mergeUpdates` and has to be
+  // measured rather than assumed.
   const h = history(11, 25);
   const name = room(11);
 
@@ -432,9 +418,8 @@ test('re-appending a frame changes nothing, in either order', () => {
 });
 
 test('frames delivered out of order fold to the same bytes as frames in order', () => {
-  // `hold`/`release` on one room while another kept flowing is a shipped capability
-  // of the fake, so a shuffled stream is a real arrival order rather than a
-  // hypothetical one.
+  // `FakeMux` can `hold`/`release` one room while another keeps flowing, so a
+  // shuffled stream is a real arrival order rather than a hypothetical one.
   for (let seed = 1; seed <= 12; seed++) {
     const h = history(seed, 30);
     const name = room(seed);
@@ -456,9 +441,8 @@ test('frames delivered out of order fold to the same bytes as frames in order', 
 });
 
 test('an unknown room answers from the constant, and holds no row for having been asked', () => {
-  // The S10 lock in behavioural form. `EMPTY_UPDATE` is asserted to BE what an
-  // empty document encodes to, so the constant is not merely a plausible pair of
-  // bytes somebody typed.
+  // `EMPTY_UPDATE` is asserted to be what an empty document encodes to, so the
+  // constant is not merely a plausible pair of bytes somebody typed.
   const empty = new Y.Doc();
   assert.deepEqual(EMPTY_UPDATE, Y.encodeStateAsUpdate(empty), 'EMPTY_UPDATE is not an empty doc');
   assert.deepEqual([...EMPTY_UPDATE], [0, 0]);
@@ -501,7 +485,7 @@ test('a Step1 whose state vector will not decode is answered with nothing, and c
   ledger.destroy();
 });
 
-// ================================================================ I26, both triggers
+// ================================================================ the compaction schedule, both triggers
 
 test('the frame trigger fires at the threshold and not one frame before it (I26)', () => {
   const threshold = 60;
@@ -544,12 +528,11 @@ test('the frame trigger fires at the threshold and not one frame before it (I26)
 });
 
 test('the size trigger fires the first fold past the ratio, and not while under it (I26)', () => {
-  // ⚠ THE RATIO IS AGAINST THE LAST COMPACTED SIZE, not against projected text —
-  // the recorded deviation from I26 as written, because a cold room has no
-  // projected text without the document the tier exists not to build. What this
-  // case pins is that the deviation is a SCHEDULE and not a suggestion: the
-  // predicate is checked at EVERY fold, it is strict, and it is disarmed until a
-  // baseline exists.
+  // The ratio is against the last compacted size, not against projected text,
+  // because a cold room has no projected text without the document this tier
+  // exists not to build. This case pins that the size trigger is a schedule and
+  // not a suggestion: the predicate is checked at every fold, it is strict, and it
+  // is disarmed until a baseline exists.
   //
   // The baseline is established through `reconcileFromDoc` rather than through the
   // frame trigger, so this case has exactly one trigger armed and nothing to
@@ -561,7 +544,7 @@ test('the size trigger fires the first fold past the ratio, and not while under 
     compactFrames: 1_000_000, compactRatio: ratio, foldPendingMax: 1,
   });
 
-  // Before any compaction the size trigger is DISARMED, or a fresh room would
+  // Before any compaction the size trigger is disarmed, or a fresh room would
   // compact against EMPTY_UPDATE's two bytes on its very first frame.
   for (let i = 0; i < 40; i++) ledger.append(name, h.frames[i]);
   assert.equal(ledger.room(name)!.compactions, 0, 'the size trigger fired with no baseline');
@@ -573,7 +556,7 @@ test('the size trigger fires the first fold past the ratio, and not while under 
   const baseline = ledger.room(name)!.lastCompactedBytes;
   assert.ok(baseline > 0 && baseline === ledger.room(name)!.bytes);
 
-  // Now one frame at a time, checking BOTH sides of the boundary at every step:
+  // Now one frame at a time, checking both sides of the boundary at every step:
   // under the ratio nothing may fire, and the step that fires must be the one that
   // took the bytes past it.
   let firedAt = -1;
@@ -616,11 +599,11 @@ function replayText(frames: readonly Uint8Array[]): string {
 }
 
 test('a compaction that would GROW the bytes is discarded, counted, and not retried', () => {
-  // The inverted ratio, and it is measured rather than imagined. A bulk insert
-  // followed by scattered single-character deletes merges to 463 B and encodes to
-  // 2,026 B on this yjs — 4.4x the WRONG way, because the document has to carry
-  // every split the deletes made. Taking that compaction would grow the number it
-  // was scheduled to shrink and then schedule itself again, forever.
+  // The inverted ratio, measured: a bulk insert followed by scattered
+  // single-character deletes merges to 463 B and encodes to 2,026 B on this yjs,
+  // 4.4x the wrong way, because the document has to carry every split the deletes
+  // made. Taking that compaction would grow the number it was scheduled to shrink
+  // and then schedule itself again, forever.
   const doc = new Y.Doc();
   const frames: Uint8Array[] = [];
   doc.on('update', (u: Uint8Array) => { frames.push(u); });
@@ -651,7 +634,7 @@ test('a compaction that would GROW the bytes is discarded, counted, and not retr
   assert.equal(textOf(ledger.bytes(name)), expected, 'and the text is still right');
 
   // Not retried: the next fold does not try again, because both triggers were
-  // re-armed from the size the row KEPT.
+  // re-armed from the size the row kept.
   ledger.fold(name);
   ledger.stateVector(name);
   assert.equal(ledger.room(name)!.compactionsVain, 1, 'it tried again immediately');
@@ -660,10 +643,10 @@ test('a compaction that would GROW the bytes is discarded, counted, and not retr
 });
 
 test('compacting a room that is already compact shrinks nothing, and says so', () => {
-  // The other vain shape, and the commoner one: a stream of DUPLICATES, which the
-  // fake can produce by name. The frame count climbs to the trigger, the bytes do
-  // not move because `mergeUpdates` is idempotent, and the compaction that comes
-  // round finds there is nothing left to do.
+  // The other vain shape, and the commoner one: a stream of duplicates, which
+  // `FakeMux.duplicate()` produces. The frame count climbs to the trigger, the
+  // bytes do not move because `mergeUpdates` is idempotent, and the compaction that
+  // comes round finds there is nothing left to do.
   const threshold = 12;
   const h = typing(threshold);
   const name = room(13);
@@ -687,7 +670,7 @@ test('compacting a room that is already compact shrinks nothing, and says so', (
   ledger.destroy();
 });
 
-// ================================================================ reconcileFromDoc — I25
+// ================================================================ reconcileFromDoc
 
 test('reconcile replaces the bytes when the state vectors agree, and calls it a compaction', () => {
   const h = typing(120);
@@ -713,15 +696,14 @@ test('reconcile replaces the bytes when the state vectors agree, and calls it a 
 });
 
 test('reconcile KEEPS the bytes when the document would encode bigger, and says so', () => {
-  // ⚠ THE BRANCH THE PLAN DID NOT HAVE, and it exists because the measurement
-  // disagreed with the plan. "State vectors agree, so replace — a free compaction"
-  // is true for typing and FALSE for editing that splits items: a bulk insert cut
-  // up by scattered single-character deletes merges to 463 B and encodes to
-  // 2,026 B. Replacing unconditionally would make every eviction of such a room
-  // grow the ledger 4x, on the path whose whole justification is that it is free.
+  // "State vectors agree, so replace: a free compaction" is true for typing and
+  // false for editing that splits items: a bulk insert cut up by scattered
+  // single-character deletes merges to 463 B and encodes to 2,026 B. Replacing
+  // unconditionally would make every eviction of such a room grow the ledger 4x,
+  // on the path whose whole justification is that it is free.
   //
-  // The state vectors agreed, so both encodings hold the same state and keeping
-  // either is correct. Keeping the smaller is the rule `compactIfDue` already had.
+  // Both sides hold the same frames here, so keeping either encoding is correct.
+  // Keeping the smaller is the same rule `compactIfDue` applies.
   const doc = new Y.Doc();
   const frames: Uint8Array[] = [];
   doc.on('update', (u: Uint8Array) => { frames.push(u); });
@@ -752,9 +734,9 @@ test('reconcile KEEPS the bytes when the document would encode bigger, and says 
 });
 
 test('reconcile UNIONS when the document is ahead, and keeps what only it had', () => {
-  // The hot room that took edits the ledger's own listener never saw — the exact
-  // failure a mutant produces by removing the local-origin append. The union is
-  // what makes that a counted divergence instead of lost content.
+  // A hot room that took edits the ledger's own listener never saw, which is what
+  // removing the local-origin append would produce. The union makes that a counted
+  // divergence instead of lost content.
   const h = history(22, 60);
   const name = room(22);
   const ledger = new RoomLedger(NEVER);
@@ -777,7 +759,7 @@ test('reconcile UNIONS when the document is ahead, and keeps what only it had', 
 test('reconcile UNIONS when the LEDGER is ahead, and discards nothing either way', () => {
   // The other direction, and the one an assignment would silently destroy: a
   // remote frame that arrived while the document was being torn down. Whichever
-  // side is ahead wins because neither side is trusted — that is I25 as structure.
+  // side is ahead wins, because neither side is trusted.
   const h = history(23, 60);
   const name = room(23);
   const ledger = new RoomLedger(NEVER);
@@ -824,19 +806,19 @@ test('reconcile folds and counts a fallback when the document refuses to encode'
   ledger.destroy();
 });
 
-// ============================================ a state vector is not a state (I25)
+// ============================================ a state vector is not a state
 
 /**
- * A typed history, plus ONE more frame that only DELETES — no structs, no clock.
+ * A typed history, plus one more frame that only deletes: no structs, no clock.
  *
- * ⚠ THE FRAME THIS FIXTURE EXISTS FOR IS THE ONE NO STATE VECTOR CAN SEE. In Yjs a
- * state vector covers struct clocks and the delete set is not in it, so a peer's
- * backspace moves nothing a vector comparison can compare. Everything downstream of
- * "the state vectors agree, so both sides hold the same state" is false in exactly
- * this case, and it is not exotic: it is a peer pressing backspace.
+ * No state vector can see that frame. In Yjs a state vector covers struct clocks
+ * and the delete set is not in it, so a peer's backspace moves nothing a vector
+ * comparison can compare. "The state vectors agree, so both sides hold the same
+ * state" is false in exactly this case, and it is not exotic: it is a peer
+ * pressing backspace.
  *
  * Typing rather than scattered editing, because these cases are about the branch
- * that REPLACES, and only typing makes the document's encoding the smaller one
+ * that replaces, and only typing makes the document's encoding the smaller one
  * (0.11x; see `typing`).
  */
 function typingThenOneDelete(ops: number, cut: number): {
@@ -844,7 +826,7 @@ function typingThenOneDelete(ops: number, cut: number): {
   deleteFrame: Uint8Array;
   /** The text a side that took the delete frame holds. */
   text: string;
-  /** The text a side that did NOT take it holds. */
+  /** The text a side that did not take it holds. */
   textWithout: string;
 } {
   const doc = new Y.Doc();
@@ -867,24 +849,22 @@ function typingThenOneDelete(ops: number, cut: number): {
 }
 
 test('reconcile keeps a DELETION the document has not heard of, which no state vector reports', () => {
-  // ⚠ THE PREMISE UNDER "VERIFY THEN REPLACE", TESTED DIRECTLY. `reconcileFromDoc`
+  // The premise under "verify then replace", tested directly. `reconcileFromDoc`
   // compares state vectors and then replaces the row with the document's encoding.
-  // That was only ever safe because both sides happened to hold identical FRAME
-  // SETS — at eviction they do. Hand it a row one delete-only frame ahead and the
-  // vectors still agree, the replacement is still taken, and the deletion is gone
-  // from the row: measured over 300 random histories, 193 reached this state and the
-  // replacement lost text in every one of them.
+  // Hand it a row one delete-only frame ahead and the vectors still agree and the
+  // replacement is still taken, so the replacement must carry the row's own delete
+  // set or the deletion is gone from the row.
   //
   // The row is what `attach` hydrates the next open from and what a peer's Step1 is
-  // answered from, so what this case is really asserting is that a closed note does
-  // not hand back text its owner deleted.
+  // answered from, so this case asserts that a closed note does not hand back text
+  // its owner deleted.
   const h = typingThenOneDelete(400, 300);
   const name = room(26);
   const ledger = new RoomLedger(NEVER);
   for (const frame of h.frames) ledger.append(name, frame);
   ledger.append(name, h.deleteFrame);
 
-  // The document holds every frame EXCEPT the delete, which is the whole fixture.
+  // The document holds every frame except the delete, which is the whole fixture.
   const doc = replay(h.frames);
   assert.deepEqual(
     ledger.stateVector(name), Y.encodeStateVector(doc),
@@ -915,12 +895,11 @@ test('reconcile keeps a DELETION the document has not heard of, which no state v
 });
 
 test('the HELD schedule keeps a DELETION the document has not heard of, on the same rule', () => {
-  // The same premise at I26's schedule rather than at eviction. `compactFromHeldDoc`
-  // is the other verify-then-replace in this file and it inherited the same false
-  // reading of a state vector; the ordering fix in `LiveRoom` means a held row and
-  // its document now hold the same frames whenever this runs, and this case is what
-  // says the replacement is sound WITHOUT that guarantee — because the next caller
-  // to reach it may not carry one.
+  // The same premise on the compaction schedule rather than at eviction.
+  // `compactFromHeldDoc` is the ledger's other verify-then-replace. `LiveRoom`'s
+  // ordering means a held row and its document hold the same frames whenever this
+  // runs; this case says the replacement is sound without that guarantee, because
+  // the next caller to reach it may not carry one.
   const h = typingThenOneDelete(400, 300);
   const name = room(27);
   const ledger = new RoomLedger({
@@ -1028,23 +1007,21 @@ test('every frame is folded, pending or malformed — never merely gone', () => 
   assert.equal(census.malformed, 6, 'the malformed frames were not all found');
   assert.equal(census.rows, 20);
 
-  // ⚠ THE BRANCH THAT MUST STAY UNREACHABLE, ASSERTED WHERE IT WOULD FIRST BE
-  // REACHED. `compactIfDue` hydrates the row's own bytes into a scratch document,
-  // and this harness is the only thing in the build that drives that line over
-  // thousands of generated histories including deliberately malformed frames. The
-  // induction says it cannot throw — `bytes` advances only through a merge that
-  // SUCCEEDED — and the counter is what turns "cannot" into a value rather than an
-  // argument. A non-zero here means the induction is wrong and the two APIs have
-  // diverged, which is exactly what this file exists to notice.
+  // A branch that must stay unreachable, asserted where it would first be reached.
+  // `compactIfDue` hydrates the row's own bytes into a scratch document, and this
+  // harness is the only thing in the build that drives that line over thousands of
+  // generated histories, deliberately malformed frames included. By induction it
+  // cannot throw (`bytes` advances only through a merge that succeeded), and the
+  // counter turns "cannot" into a value. Non-zero means the induction is wrong and
+  // the two APIs have diverged.
   assert.equal(
     census.compactionsFailed, 0,
     'a scratch document refused the row\'s own bytes: the merge and `Y.Doc` disagree '
     + 'about what is well-formed, which is the premise every path here rests on',
   );
-  // Every transient document built ends in exactly one accounted outcome. It is an
-  // inequality and not an equality because `reconcileFromDoc` reaches the same two
-  // counters from the HOT side without building anything — which is the whole of
-  // why a room with a document needs no transient one.
+  // Every transient document built ends in exactly one accounted outcome. An
+  // inequality, because `reconcileFromDoc` reaches the same counters from the hot
+  // side without building anything.
   assert.ok(
     census.scratchDocs <= census.compactions + census.compactionsVain + census.compactionsFailed,
     'a transient document was built for a compaction that was neither taken, nor counted '
@@ -1065,26 +1042,25 @@ test('every frame is folded, pending or malformed — never merely gone', () => 
 });
 
 test('a compaction attempt leaves BOTH of I26\'s triggers armed from the size the row kept', () => {
-  // ⚠ THE INVARIANT ONE BRANCH BROKE, PINNED WHERE EVERY BRANCH PASSES THROUGH IT.
+  // Every attempt must re-arm both triggers, checked where every branch passes.
   // `framesAtLastCompaction` re-arms itself the instant the frame trigger fires, so a
-  // branch that advanced only that one still read as quiet from every counter this
-  // file had. `lastCompactedBytes` has nothing to re-arm it but the attempt, and
-  // `bytes > ratio x lastCompactedBytes` is strict and PERMANENT once true: leave the
+  // branch that advanced only that one would still read as quiet from every other
+  // counter here. `lastCompactedBytes` has nothing to re-arm it but the attempt, and
+  // `bytes > ratio x lastCompactedBytes` is strict and permanent once true: leave the
   // baseline behind and the row rebuilds and discards a scratch document on every
-  // fold thereafter — and `fold` is reached from `bytes()`, `stateVector()` and
+  // fold thereafter. `fold` is reached from `bytes()`, `stateVector()` and
   // `answerStep1()` as well as from `append`, so on a cold room that is a full
   // hydrate-and-encode per peer Step1 answered.
   //
   // A frame can reach the vain branch and the real one. It cannot reach the refused
-  // one — the induction above says a document cannot refuse bytes the merge accepted
-  // — so that branch is measured with an injected refusal instead. This is the half a
-  // generated history drives, and it is the half that would have caught the defect.
+  // one (by the induction above, a document cannot refuse bytes the merge accepted),
+  // so that branch is measured with an injected refusal instead. This is the half a
+  // generated history drives.
   //
-  // Only the SIZE baseline is asserted, because it is the only one of the two the
-  // census carries and because it is the one nothing else re-arms. The frame baseline
-  // is pinned from the other side, by the size-trigger case above: a row that kept
-  // firing on frames it had already compacted against would fire inside the ratio
-  // there and fail it.
+  // Only the size baseline is asserted: it is the only one of the two the census
+  // carries, and the one nothing else re-arms. The frame baseline is pinned by the
+  // size-trigger case above: a row that kept firing on frames it had already
+  // compacted against would fire inside the ratio there and fail it.
   const ratio = 4;
   const ledger = new RoomLedger({ compactFrames: 30, compactRatio: ratio, foldPendingMax: 8 });
   let attempts = 0;
@@ -1114,10 +1090,9 @@ test('a compaction attempt leaves BOTH of I26\'s triggers armed from the size th
 });
 
 test(`the whole ledger agrees with ${ROOMS} documents, and reports its own bytes exactly`, () => {
-  // The storm, at `SL_LEDGER_ROOMS` (250 by default; the DoD runs it at 2,000).
-  // Every room is checked against its own document, because "2,000 rooms finished"
-  // and "2,000 rooms are correct" are different claims and only the second is
-  // worth anything.
+  // The storm, at `SL_LEDGER_ROOMS` (250 by default, 2,000 for a full run). Every
+  // room is checked against its own history, because "every room finished" and
+  // "every room is correct" are different claims.
   const ledger = new RoomLedger(SHIPPED);
   const expected = new Map<string, string>();
   let frames = 0;

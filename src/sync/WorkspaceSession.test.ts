@@ -1,29 +1,22 @@
 // src/sync/WorkspaceSession.test.ts
 //
-// Spec §6.1. The session is the one component that binds a shared document into
-// the live editor, so every test below is about a way that goes wrong:
+// The session is the one component that binds a shared document into the live
+// editor, so every test below is about a way that goes wrong:
 //
-//  - I4: seeding a document whose provider never synced doubles it on reconnect.
-//  - I5: seeding a document this device did not create concatenates two copies
-//        of the note into every peer's editor.
-//  - I7: mounting the wrong document into the wrong leaf, which the (up to ~11 s)
-//        wait window makes reachable whenever the user switches notes.
-//  - I17: marking a node published before the server acknowledged the write, or
-//        recording a watermark for bytes this device does not hold.
+//  - seeding a document whose provider never synced doubles it on reconnect.
+//  - seeding a document this device did not create concatenates two copies of
+//    the note into every peer's editor.
+//  - mounting the wrong document into the wrong leaf, which the (up to ~11 s)
+//    wait window makes reachable whenever the user switches notes.
+//  - marking a node published before the server acknowledged the write, or
+//    recording a watermark for bytes this device does not hold.
 //
-// This header used to end "everything except the CodeMirror mount runs against
-// the in-memory fakes; the mount itself is behind `EditorBinding` and is
-// GUI-verified (spec §10 Group D)". That sentence cost a live share. `mount` was
-// binding a shared document into an editor it never made equal to it, and the
-// fake behind `EditorBinding` had no document to be wrong about — so "mounted a
-// 184-character document into an editor showing 166 characters" and "mounted
-// correctly" were the same assertion, in every one of these tests.
-//
-// `EditorState` needs no DOM. `CodeMirrorBinding` is therefore driven directly,
-// at the bottom of this file, and the session runs against `FakeEditorBinding`,
-// which keeps a real document per leaf and runs that same shipped binding over
-// it. What is genuinely GUI-only is narrower than it looked: whether Obsidian
-// saves the buffer the mount dirtied, and how soon.
+// `EditorState` needs no DOM, so `CodeMirrorBinding` is driven directly at the
+// bottom of this file, and the session runs against `FakeEditorBinding`, which
+// keeps a real document per leaf and runs the same shipped binding over it. A
+// fake binding with no document cannot tell a mount that left the editor unequal
+// to the shared document from a correct one. Only whether Obsidian saves the
+// buffer the mount dirtied, and how soon, is GUI-only.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,14 +75,13 @@ interface RoomConfig {
   /** What the server already holds, applied to the doc when the room syncs. */
   remote: string;
   /**
-   * The same thing as the UPDATE it actually is, for the tests where the shared
-   * history matters.
+   * The same content as a Yjs update, for the tests where the shared history
+   * matters.
    *
    * `remote` inserts a string locally, so two rooms configured with one string
-   * hold two disjoint Yjs insertions — which is the right model for "two devices
-   * seeded the same doc" (I5) and the wrong one for "two devices received the
-   * same doc". Convergence after a concurrent repair is only a question at all in
-   * the second case.
+   * hold two disjoint Yjs insertions: the right model for "two devices seeded
+   * the same doc" and the wrong one for "two devices received the same doc".
+   * Convergence after a concurrent repair is only a question in the second case.
    */
   remoteUpdate: Uint8Array | null;
   /** What `flush()` resolves to. False models "the update never came back". */
@@ -99,19 +91,17 @@ interface RoomConfig {
 }
 
 /**
- * `y-protocols`' local-state semantics, and the fake exists FOR them.
+ * `y-protocols`' local-state semantics, which are the reason this fake exists.
  *
- * ⚠ `setLocalStateField` DOES NOTHING WHEN THE LOCAL STATE IS NULL, exactly as the
- * real `Awareness` does (`if (state !== null) { … }`). The previous fake was a bare
- * `Map` that accepted every write, which is why a session announcing itself with
- * the field setter looked correct in every one of 1,098 client cases while a real
- * peer saw no cursor at all: the state a departure had removed could not be written
- * back, and nothing here could say so.
+ * `setLocalStateField` does nothing when the local state is null, exactly as the
+ * real `Awareness` does (`if (state !== null) { … }`). A fake that accepted every
+ * write would pass a session that re-announces itself through the field setter
+ * while a real peer sees no cursor: once a departure has nulled the state, the
+ * field setter cannot write it back.
  *
- * ⚠ AND ONE OF THESE IS SHARED BY EVERY PROVIDER FOR A ROOM, because that is what
- * `RoomRegistry` does — the `Awareness` is the room's, not the mount's. A fake with
- * one per provider cannot express the case this file's session-level tests are
- * about: a note closed and REOPENED onto an entry somebody else kept alive.
+ * One of these is shared by every provider for a room, as in `RoomRegistry`: the
+ * `Awareness` is the room's, not the mount's. A fake with one per provider cannot
+ * express a note closed and reopened onto an entry somebody else kept alive.
  */
 class FakeAwareness implements SessionAwareness {
   /** null is a state a departure removed. A fresh `Awareness` constructs `{}`. */
@@ -188,21 +178,20 @@ class FakeProvider implements SessionProvider {
   }
 
   /**
-   * This session is in the room. Announced through the PROVIDER and written whole,
-   * which is what makes a mount onto a room somebody else kept alive work — see
-   * `FakeAwareness`.
+   * This session is in the room. Announced through the provider and written
+   * whole, which is what makes a mount onto a room somebody else kept alive work:
+   * see `FakeAwareness`.
    */
   announcePresence(user: { name: string; color: string; colorLight: string }): void {
     this.awareness.claim(this, user);
   }
 
   /**
-   * The session is done with the room — a REFERENCE given back, not a socket
-   * closed. `destroyed` still says exactly what it always said about this
-   * provider; what is new is that the room's document may outlive it, because the
-   * publish queue may be holding the same one.
+   * The session is done with the room: a reference given back, not a socket
+   * closed. The room's document may outlive this provider, because the publish
+   * queue may be holding the same one.
    *
-   * It takes back the presence THIS provider announced and no other's, which is
+   * It takes back the presence this provider announced and no other's, which is
    * `LeaseProvider.destroy`'s rule.
    */
   destroy(): void {
@@ -213,14 +202,11 @@ class FakeProvider implements SessionProvider {
   }
 
   /**
-   * Deliver the server's state and announce a GENUINE sync.
+   * Deliver the server's state and announce a genuine sync.
    *
-   * ⚠ NO RELAY WHEN A `Rooms` IS IN PLAY, and that absence is slice 3. This used
-   * to call `rooms.join(room, doc)` — a real Yjs relay between the session's own
-   * document and the room's — because the session HAD its own document. It
-   * borrows the room's now, so there is nothing to relay between: `this.doc` IS
-   * `rooms.doc(this.room)`, and a test can no longer be written that passes
-   * because two copies each held the right string.
+   * With a `Rooms` in play nothing is applied: `this.doc` is
+   * `rooms.doc(this.room)`, the one document the session and the queue both
+   * write, so there is no second copy to relay into.
    */
   emitSync(): void {
     if (this.rooms === null) {
@@ -250,29 +236,18 @@ class FakeProvider implements SessionProvider {
 }
 
 /**
- * ONE `Y.Doc` PER ROOM, which is what a room is — and the reason this exists.
+ * One `Y.Doc` per room, which is what a room is.
  *
  * The session reaches a content document through `ProviderPort`; the publish
  * queue reaches the same document through `DocPort`. Modelling those as two
- * registries that happen to agree on the room NAME makes every question about
- * their ORDERING unaskable: whichever one writes, the other cannot see it, so a
- * test can assert that both put the right string in their own copy and learn
- * nothing about what a peer would receive. That is exactly how a test named
- * "the note the seed arm refused still reaches the workspace" came to be made
- * about a document the session had never seen.
+ * registries that agree on the room name makes every question about their
+ * ordering unaskable: whichever one writes, the other cannot see it, so a test
+ * learns nothing about what a peer would receive.
  *
- * This is the document, for both. `Rooms` IS the `DocPort` the queue publishes
- * through, and a `FakeProviders` constructed over it hands the session THE SAME
- * OBJECT — so `insertIfEmpty`'s I5 guard is the real one, asked of the one
- * document that exists, and a double seed shows up as the concatenation it is.
- *
- * ⚠ THE RELAY IS GONE, AND ITS ABSENCE IS SLICE 3 (P3 §9: "`Rooms` drives both
- * consumers"). This class used to `join` the session's private `Y.Doc` to the
- * room's with a pair of update listeners, because the session built its own —
- * which modelled the shipped defect faithfully and could therefore never fail on
- * it. `RoomRegistry` removed the second document, so the fake has no second
- * document to relay to, and "the session and the queue disagreed about what the
- * room holds" stopped being a state this fake can even express.
+ * `Rooms` is the `DocPort` the queue publishes through, and a `FakeProviders`
+ * constructed over it hands the session the same object, so `insertIfEmpty`'s
+ * refusal to seed twice is asked of the one document that exists, and a double
+ * seed shows up as the concatenation it is.
  */
 class Rooms implements DocPort {
   readonly docs = new Map<string, Y.Doc>();
@@ -298,7 +273,7 @@ class Rooms implements DocPort {
 
   async insertIfEmpty(handle: DocHandle, text: string): Promise<boolean> {
     const content = this.doc(handle.room).getText('content');
-    if (content.length !== 0) return false;                      // I5, for real
+    if (content.length !== 0) return false;                      // never a second seed
     content.insert(0, text);
     return true;
   }
@@ -313,27 +288,25 @@ class Rooms implements DocPort {
 /**
  * `RoomRegistry`'s refcounting, in the shape a fake needs it.
  *
- * ⚠ IT HANDS THE DOCUMENT OUT RATHER THAN TAKING ONE, which is the port's new
- * signature and the whole seam this slice moves: there is no parameter through
- * which the session could supply a second document for a room. Two providers on
- * one room name get one document and it goes when the second of them is released
- * — exactly `RoomRegistry.acquire`/`release`, so a test written against this fake
- * is asking the real question.
+ * It hands the document out rather than taking one, as the port does: there is
+ * no parameter through which the session could supply a second document for a
+ * room. Two providers on one room name get one document, and it goes when the
+ * second of them is released, as with `RoomRegistry.acquire`/`release`.
  */
 class FakeProviders implements ProviderPort {
   readonly created: FakeProvider[] = [];
   private readonly configs = new Map<string, RoomConfig>();
-  /** ONE `Y.Doc` per room name while anybody holds it. */
+  /** One `Y.Doc` per room name while anybody holds it. */
   private readonly held = new Map<string, { doc: Y.Doc; refs: number }>();
   /**
-   * ONE `Awareness` per room name, and it OUTLIVES every provider for it.
+   * One `Awareness` per room name, and it outlives every provider for it.
    *
-   * ⚠ DELIBERATELY LONGER-LIVED THAN THE REAL ONE, which the registry rebuilds when
-   * a room falls to zero refs. Keeping it is what lets a session-level test ask the
-   * question a real peer asks — "reopen the note; can I see you?" — without the
-   * fake having to model a publish queue holding the room. A fake that is harder to
-   * satisfy than production is the safe direction here: the shipped defect was
-   * invisible precisely because the fake threw the shared object away.
+   * Deliberately longer-lived than the real one, which the registry rebuilds
+   * when a room falls to zero refs. Keeping it lets a session-level test ask what
+   * a real peer asks, "reopen the note; can I see you?", without modelling a
+   * publish queue holding the room. A fake harder to satisfy than production is
+   * the safe direction: one that threw the shared object away would hide a
+   * reopen that never re-announced.
    */
   private readonly presence = new Map<string, FakeAwareness>();
 
@@ -442,10 +415,10 @@ class GatedVault implements VaultPort {
 }
 
 /**
- * A vault whose `create` always fails — a full disk, a read-only volume, a
- * permission the user revoked. I15's rule is that the failure must not abort the
- * open and must not be silent; I1's is that it must not be followed by a bind,
- * because a bind lets Obsidian save the shared text over bytes nothing holds.
+ * A vault whose `create` always fails: a full disk, a read-only volume, a
+ * permission the user revoked. The failure must not abort the open and must not
+ * be silent, and it must not be followed by a bind, because a bind lets Obsidian
+ * save the shared text over bytes nothing holds.
  */
 class RefusingCreate implements VaultPort {
   constructor(private readonly inner: FakeVault) {}
@@ -480,9 +453,8 @@ interface Harness {
   active: { path: string | null };
   /**
    * Mint a live file node at `Shared/<name>`, put `text` on disk, and open a leaf
-   * showing it. The leaf holds the FILE's bytes, because that is what Obsidian
-   * puts in an editor — which is the whole point: it may differ from the shared
-   * document, and until this fake had a document no test could say so.
+   * showing it. The leaf holds the file's bytes, because that is what Obsidian
+   * puts in an editor, and they may differ from the shared document.
    */
   add(name: string, text: string, over?: { s?: 1; owned?: boolean; initialized?: boolean }): string;
   /** Every path under `ShadowLink Recovered/`, with its contents. */
@@ -548,7 +520,7 @@ function tick(ms = 0): Promise<void> {
  *
  * A fixed number of ticks is a bet on how many awaits a code path contains, and
  * the bet goes stale the moment one is added or removed. This waits for the
- * CONDITION and says what it was waiting for when it never arrives.
+ * condition and says what it was waiting for when it never arrives.
  */
 async function until(cond: () => boolean, what: string): Promise<void> {
   for (let i = 0; i < 500; i++) {
@@ -595,16 +567,10 @@ test('destroy tears the session down and releases the provider', async () => {
 });
 
 test('a throw anywhere in the open still gives the room back', async () => {
-  // ⚠ THE LEASE DISCIPLINE, MADE STRUCTURAL. `doOpen` used to give the reference
-  // back at twelve separate return points with no `try`, so a throw between the
-  // dial and one of them was swallowed by `open()`'s own `.catch` and leaked the
-  // reference until the plugin unloaded. `editor.apply` is the reviewer's own
-  // named example, and it is a dependency, so it is the one that can be made to
-  // do it here.
-  //
-  // What leaks matters more than it used to. On the per-room topology it was one
-  // stranded `WebsocketProvider`; on the mux it is a room the SERVER keeps
-  // registered and keeps fanning out to, and a cursor that never leaves it.
+  // `open()` swallows a throw in its own `.catch`, so a reference not given back
+  // on the throwing path leaks until the plugin unloads: on the mux, a room the
+  // server keeps registered and keeps fanning out to, and a cursor that never
+  // leaves it. `editor.apply` is a dependency, so it is the one made to throw.
   const h = makeHarness();
   const id = h.add('a.md', 'body', { s: 1, owned: true });
   h.providers.configure(`n_${id}`, { remote: 'body' });
@@ -621,11 +587,10 @@ test('a throw anywhere in the open still gives the room back', async () => {
 });
 
 test('a throw AFTER the session takes the room does not give it back underneath it', async () => {
-  // The other half of the flag, and the one a bare `finally` would get wrong: past
-  // the hand-off the session owns the room, and `closeActive` is what returns it.
-  // Releasing here would leave `this.active` holding a provider that has already
-  // been destroyed — a bound editor writing into a document nothing is connected
-  // to, which is worse than the leak.
+  // A bare `finally` would get this half wrong: past the hand-off the session
+  // owns the room, and `closeActive` is what returns it. Releasing here would
+  // leave `this.active` holding a destroyed provider, a bound editor writing into
+  // a document nothing is connected to, which is worse than the leak.
   const h = makeHarness();
   const id = h.add('a.md', 'body', { s: 1, owned: true });
   h.providers.configure(`n_${id}`, { remote: 'body' });
@@ -687,7 +652,7 @@ test('a path outside the share never resolves a room', async () => {
 });
 
 test('a sibling path that lines up with the share root by length resolves nothing', async () => {
-  // The classic prefix trap. `SharedXnotes/x.md` is NOT inside `Shared`, but it
+  // The classic prefix trap. `SharedXnotes/x.md` is not inside `Shared`, but it
   // is exactly one character longer, so slicing off `root.length + 1` characters
   // yields `notes/x.md` — the share-relative path of a real node. Only the '/'
   // boundary test tells the two apart, and without it this unrelated file would
@@ -752,7 +717,7 @@ test('the room is the node id, so a rename cannot change it', async () => {
   assert.equal(h.providers.created[1].room, `n_${id}`, 'same room after a rename');
 });
 
-// ================================================================ I4 — sync
+// ================================================================ sync
 
 test('a provider that never syncs is torn down and seeds nothing (I4)', async () => {
   const h = makeHarness();
@@ -773,14 +738,13 @@ test('a provider that never syncs is torn down and seeds nothing (I4)', async ()
 // ================================================================ presence
 
 test('reopening the SAME note puts the user back in the room, not silently nowhere', async () => {
-  // ⚠ THE ROOM'S `Awareness` OUTLIVES THE MOUNT, which is what makes this a
-  // question at all. Closing the note removes this client's local state from it;
-  // the reopen used to re-establish the cursor with `setLocalStateField`, and
-  // `y-protocols` returns without writing when the state is null. Nothing went out,
-  // no clock moved, and the user edited a note every peer believed they had left —
-  // for the life of the room entry, since the 15 s renewal re-sends only a state
-  // that is not null. Closing a note schedules its publish, so the queue holding
-  // the room across a quick reopen is the ordinary sequence rather than a race.
+  // The room's `Awareness` outlives the mount. Closing the note nulls this
+  // client's local state, and `y-protocols`' `setLocalStateField` returns without
+  // writing when the state is null, so a reopen through it sends nothing: the
+  // user edits a note every peer believes they left, for the life of the room
+  // entry, since the 15 s renewal re-sends only a state that is not null. Closing
+  // a note schedules its publish, so the queue holding the room across a quick
+  // reopen is the ordinary sequence, not a race.
   const h = makeHarness();
   const id = h.add('a.md', 'the real bytes', { owned: true });
   h.providers.configure(`n_${id}`, { remote: 'the real bytes' });
@@ -802,7 +766,7 @@ test('reopening the SAME note puts the user back in the room, not silently nowhe
 });
 
 test('the departure is the mount\'s own, so an earlier one cannot silence a later', async () => {
-  // The rule's other direction at the session's own seam: `doOpen` releases its
+  // A provider withdraws only the presence it announced. `doOpen` releases its
   // lease in a `finally` on every path it does not keep, and a superseded open
   // reaches that `finally` after the open that superseded it has announced.
   const h = makeHarness();
@@ -825,7 +789,7 @@ test('the departure is the mount\'s own, so an earlier one cannot silence a late
   assert.equal(bound.destroyed, false, 'the bound provider went with it');
 });
 
-// ================================================================ I5 — owner gate
+// ================================================================ owner gate
 
 test('a device that does not own an unseeded node never seeds it (I5)', async () => {
   const h = makeHarness();
@@ -891,24 +855,22 @@ test('an already-seeded empty document is never re-seeded, and the empty doc win
   assert.equal(provider.flushes, 0, 'no seed was attempted');
   assert.equal(provider.doc.getText('content').toString(), '');
   assert.equal(h.editor.current?.notePath, `${SHARE}/a.md`);
-  // This test's comment used to say "The shared (empty) doc wins; the local
-  // bytes are preserved out of the way" and assert neither half. Both halves are
-  // the point: the second is I1, and the first is the only thing that stops the
-  // next open finding the same divergence and stashing again.
+  // The shared (empty) doc wins and the local bytes are preserved out of the
+  // way. The editor taking the empty doc is what stops the next open finding the
+  // same divergence and stashing again.
   assert.equal(h.editor.document(`${SHARE}/a.md`), '', 'the shared (empty) doc wins in the editor');
   assert.deepEqual(h.stashes().map(([, text]) => text), ['local leftovers'], 'and the bytes are kept');
 });
 
-// ================================================================ I6 — publishing
+// ================================================================ publishing
 //
-// `s` is the whole definition of "published" for a note, and it had three
-// writers. This one was the unguarded one, and it was also the one that ran
-// first: Obsidian's "New note" is a 0-byte file that Obsidian then OPENS, so the
-// session reached it before the queue could refuse it, flushed an empty
-// document — which round-trips and confirms perfectly, and confirms nothing —
-// and told every peer to materialize content that does not exist. A 0-byte file
-// on the canonical path looks correct, gets deleted by hand, and that hand
-// deletion is a tombstone that propagates to everybody, the author included.
+// `s` is the whole definition of "published" for a note, and the session is the
+// first of its writers to run: Obsidian's "New note" is a 0-byte file that
+// Obsidian then opens. Flushing an empty document round-trips and confirms
+// perfectly, and confirms nothing; marking it published tells every peer to
+// materialize content that does not exist. A 0-byte file on the canonical path
+// looks correct, gets deleted by hand, and that deletion is a tombstone that
+// propagates to everybody, the author included.
 
 test('an empty new note is not published just because Obsidian opened it (I6)', async () => {
   const h = makeHarness();
@@ -927,15 +889,13 @@ test('an empty new note is not published just because Obsidian opened it (I6)', 
 });
 
 test('the same note goes live the moment it has a byte in it', async () => {
-  // Not when it closes. `publishOne` DEFERS on a node this session holds open
-  // (I7), and a deferral is "not now" rather than "not ever", so without this the
-  // note is invisible to every peer for as long as it is open and the entry keeps
-  // asking the reconciler to look at it.
+  // Not when it closes. `publishOne` defers on a node this session holds open,
+  // since only one writer may touch an open note, so without this the note is
+  // invisible to every peer for as long as it is open and the entry keeps asking
+  // the reconciler to look at it.
   //
-  // The first byte arrives through the document rather than through `type()`,
-  // because the editor -> Y.Text direction is `yCollab`'s and the fake
-  // deliberately does not re-implement it. What is being tested is the observer
-  // on the document, which is where that direction lands in production too.
+  // The first byte arrives through the document: what is being tested is the
+  // observer on the document, which is where typing lands in production too.
   const published: string[] = [];
   const h = makeHarness({ markPublished: (nodeId) => { published.push(nodeId); } });
   const id = h.add('Untitled.md', '', { owned: true });
@@ -993,11 +953,8 @@ test('closing the note disarms the publisher', async () => {
 
 // ================================================================ divergence
 //
-// The lengths below are the ones that were on disk in the incident: the
-// workspace held 184 characters, the peer's file held 166, and the peer's 166
-// were NOT a prefix of the 184 — an earlier revision, not a truncation. Nothing
-// in this product could tell those apart, which is why the peer displayed a
-// stale note indefinitely and nothing ever noticed.
+// The workspace holds 184 characters and the peer's file 166, and the 166 are
+// not a prefix of the 184: an earlier revision, not a truncation.
 
 const STALE = '# Sans titre\n\nAn earlier revision, still sitting on the peer\'s disk.'.padEnd(166, '.');
 const SHARED = '# Sans titre\n\nThe workspace\'s revision, which that peer has never seen.'.padEnd(184, '.');
@@ -1009,13 +966,8 @@ test('the divergence fixture matches the incident: 166 vs 184, and not a prefix'
 });
 
 test('a peer holding a stale revision gets the shared document, on screen and on disk', async () => {
-  // The failure the user met, in the shape it was found in: vault B's file is an
-  // earlier revision of a note the workspace has moved past, B's editor shows
-  // B's file, and no pass in this product will ever revisit a bound note.
-  //
-  // Before the fix this stopped at the first assertion: `mount` reconfigured a
-  // compartment and touched neither the editor nor the file, so the editor still
-  // showed the 166 stale characters and the disk still held them — for ever.
+  // Vault B's file is an earlier revision of a note the workspace has moved
+  // past, B's editor shows B's file, and no pass will ever revisit a bound note.
   const h = makeHarness();
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   h.providers.configure(`n_${id}`, { remote: SHARED });
@@ -1026,7 +978,7 @@ test('a peer holding a stale revision gets the shared document, on screen and on
   assert.equal(h.editor.document(path), SHARED, 'the editor shows the shared document');
   assert.equal(h.session.openNodeId(), id, 'and it is genuinely bound');
 
-  // Obsidian, not the plugin, is what puts an open note's bytes on disk (I7).
+  // Obsidian, not the plugin, is what puts an open note's bytes on disk.
   assert.equal(h.vault.snapshot()[path], STALE, 'until Obsidian saves, the disk still lags');
   h.editor.save(path);
   assert.equal(h.vault.snapshot()[path], SHARED, 'and then the file is the workspace\'s copy');
@@ -1038,11 +990,8 @@ test('a peer holding a stale revision gets the shared document, on screen and on
 });
 
 test('nine opens of a stale note produce one copy, not nine', async () => {
-  // `ShadowLink Recovered/` held nine near-identical files three minutes after
-  // the share was created, and one of them — in the surviving evidence — was
-  // byte-identical to the file still sitting at the canonical path. A stash of
-  // bytes nothing replaced preserves nothing; a second stash of bytes already
-  // preserved preserves nothing either.
+  // A stash of bytes nothing replaced preserves nothing, and a second stash of
+  // bytes already preserved preserves nothing either.
   const h = makeHarness();
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   h.providers.configure(`n_${id}`, { remote: SHARED });
@@ -1051,8 +1000,8 @@ test('nine opens of a stale note produce one copy, not nine', async () => {
   for (let i = 0; i < 9; i++) {
     await h.session.open(path);
     await h.session.open(null);
-    // Deliberately NOT saving: this models the window in which Obsidian has not
-    // written the buffer yet, which is the window all nine landed in.
+    // Deliberately not saving: this models the window in which Obsidian has not
+    // written the buffer yet.
   }
 
   const stashes = h.stashes();
@@ -1061,9 +1010,8 @@ test('nine opens of a stale note produce one copy, not nine', async () => {
 });
 
 test('a stale copy that is empty is not stashed at all', async () => {
-  // The loud version of the same failure: a peer materialized a 0-byte file from
-  // a document that was empty at that instant, and every open wrote a 0-byte
-  // "local copy" of it. Nine files, not one of which held anything.
+  // A peer materialized a 0-byte file from a document that was empty at that
+  // instant. A 0-byte "local copy" of it would hold nothing.
   const h = makeHarness();
   const id = h.add('Sans fasdfa1.md', '', { s: 1 });
   h.providers.configure(`n_${id}`, { remote: 'fasdffasdfsdfs' });
@@ -1083,15 +1031,11 @@ test('a stale copy that is empty is not stashed at all', async () => {
 });
 
 test('a remote edit after a divergent open lands in the editor instead of raising', async () => {
-  // The user's console, and the reason it was full of RangeErrors:
-  //
-  //   RangeError: Invalid change range 15 to 16 (in doc of length 0)
-  //   RangeError: Invalid position 184 in document of length 166
-  //
   // `YSyncPluginValue._observer` turns a Y.Text delta into CodeMirror changes at
   // Y.Text offsets and checks nothing about the editor's length, because the
   // library's contract is that the two were equal at bind time. A mount that
-  // does not establish that makes every subsequent remote keystroke an error.
+  // does not establish that makes every later remote keystroke a RangeError
+  // ("Invalid position 184 in document of length 166").
   const h = makeHarness();
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   h.providers.configure(`n_${id}`, { remote: SHARED });
@@ -1106,13 +1050,13 @@ test('a remote edit after a divergent open lands in the editor instead of raisin
 
 test('an editor whose state has no compartment is refused before anything is decided', async () => {
   // `Compartment.reconfigure` aimed at a state that does not contain the
-  // compartment is inert and SILENT. Without a liveness check the session is
-  // told a binding exists when none does — so it defers the reconciler's repairs
-  // for that node and records a watermark, for a note nothing is bound to.
+  // compartment is inert and silent. Without a liveness check the session is
+  // told a binding exists when none does, so it defers the reconciler's repairs
+  // for that node and records a watermark for a note nothing is bound to.
   //
-  // The check now lives in `bufferOf`, which is the first thing the session
-  // asks: there is no buffer to decide about, so no plan is made, no arm runs,
-  // and nothing is dispatched at the editor at all.
+  // The check lives in `bufferOf`, the first thing the session asks: with no
+  // buffer to decide about, no plan is made and nothing is dispatched at the
+  // editor.
   const h = makeHarness();
   const id = h.add('a.md', 'body', { s: 1, owned: true, initialized: false });
   const path = `${SHARE}/a.md`;
@@ -1141,33 +1085,28 @@ test('a local copy matching the shared document is not stashed', async () => {
 
 // ================================================================ the typing window
 //
-// Everything above reasons about two strings — the file's bytes and the shared
-// document — and treats the editor as showing the first of them. Between the
+// Everything above reasons about two strings, the file's bytes and the shared
+// document, and treats the editor as showing the first of them. Between the
 // `vault.read` that starts an open and the bind that ends it there is a third
 // string, and it is the newest: the buffer the user is typing into. That window
-// is the provider's connect-and-sync round trip, i.e. the first second after
-// opening a note, i.e. when people type.
+// is the provider's connect-and-sync round trip, the first second after opening
+// a note, which is when people type.
 //
-// The previous round answered that with "preserve it elsewhere before you throw
-// it away". These two say the answer is not to throw it away: on both arms below
-// the buffer is PROVABLY this device's own continuation of the shared text, so
-// it goes into the CRDT and the editor is never dispatched into at all. The
-// cursor and the selection survive with it.
+// Where the buffer is provably this device's own continuation of the shared
+// text, it goes into the CRDT and the editor is never dispatched into, so the
+// cursor and the selection survive.
 
 test('a brand-new note typed into while it opens keeps the typing, and shares it', async () => {
-  // Blocker 1, and the worst of the six, because this is the SEEDING arm: the
-  // shared document is empty by definition, the file is a 0-byte "New note", and
-  // the buffer is the ONLY copy of that note in existence anywhere. The open
-  // replaced it with the empty shared document and filed the user's first
-  // sentence under ShadowLink Recovered/, beside a notice about "the shared
-  // copy" that this very device was about to seed and that was empty.
+  // The seeding arm: the shared document is empty by definition, the file is a
+  // 0-byte "New note", and the buffer is the only copy of that note anywhere, so
+  // replacing it with the empty shared document would lose the user's first
+  // sentence.
   //
-  // `save()` is Obsidian persisting the dirty buffer, and it is what AUTHORISES
+  // `save()` is Obsidian persisting the dirty buffer, and it is what authorises
   // the seed: the file is where a new note's bytes come from, and until it has
-  // any there is nothing here that says whether the buffer is this note's first
-  // sentence or the previous note's whole body. The open does not WAIT for it —
-  // a wait cannot make that question answerable, because Obsidian's autosave
-  // debounce restarts on every keystroke — it simply refuses, changing nothing,
+  // any nothing says whether the buffer is this note's first sentence or the
+  // previous note's whole body. The open does not wait for it, since Obsidian's
+  // autosave debounce restarts on every keystroke: it refuses, changing nothing,
   // and the open after the save does the work.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('Untitled.md', '', { owned: true });
@@ -1199,11 +1138,11 @@ test('a brand-new note typed into while it opens keeps the typing, and shares it
 });
 
 test('keystrokes typed while a healthy note is opening stay in the editor', async () => {
-  // Blocker 2. Nothing is wrong with this note: the file and the shared document
-  // agree, so the open had no divergence to resolve and took no stash branch at
-  // all — and it still threw the user's characters away, with no copy and no
-  // notice, because the buffer stopped being the file's bytes the moment they
-  // typed and the mount replaced the buffer unconditionally.
+  // Nothing is wrong with this note: the file and the shared document agree, so
+  // there is no divergence to resolve. But the buffer stops being the file's
+  // bytes the moment the user types, and a mount that replaced the buffer
+  // unconditionally would throw those characters away with no copy and no
+  // notice.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('a.md', 'shared body', { s: 1, owned: true });
   const path = `${SHARE}/a.md`;
@@ -1251,12 +1190,10 @@ test('the catch-up produces genuine ops, so a peer\'s edit after it still lands'
 
 test('swapping one emoji for another during the open window shares the emoji', async () => {
   // The catch-up computes its edit over JavaScript strings and applies it to a
-  // `Y.Text`, and the two index spaces agree on every value except the one that
-  // matters. `todo 🔴 urgent` -> `todo 🔵 urgent` put the boundary between the
-  // high and the low surrogate; Yjs replaced BOTH halves with U+FFFD, wrote the
-  // mojibake into the CRDT, broadcast it, and only THEN did the bind gate notice
-  // the two sides were unequal — by which time the peers had it and the local
-  // user had been told nothing.
+  // `Y.Text`. `todo 🔴 urgent` -> `todo 🔵 urgent` shares the leading surrogate,
+  // so a plain prefix scan puts the boundary between the high and the low one;
+  // Yjs then replaces both halves with U+FFFD and broadcasts the mojibake before
+  // the bind gate can notice the two sides are unequal.
   const before = 'todo \u{1F534} urgent';
   const after = 'todo \u{1F535} urgent';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -1281,9 +1218,9 @@ test('swapping one emoji for another during the open window shares the emoji', a
 });
 
 test('an astral catch-up whose boundaries both land mid-pair still binds', async () => {
-  // The prefix boundary AND the suffix boundary inside a pair, in one edit.
-  // U+1F534 and U+1F535 share their LEADING unit, so the prefix scan stops after
-  // it; U+1F134 and U+1F534 share their TRAILING one, so the common suffix
+  // The prefix boundary and the suffix boundary inside a pair, in one edit.
+  // U+1F534 and U+1F535 share their leading unit, so the prefix scan stops after
+  // it; U+1F134 and U+1F534 share their trailing one, so the common suffix
   // begins on a low surrogate whose partner differs.
   const head = 'head that is long and unchanged ';
   const tail = ' tail that is long and unchanged';
@@ -1306,14 +1243,14 @@ test('an astral catch-up whose boundaries both land mid-pair still binds', async
   assert.equal(text.toString(), after);
   assert.equal(h.editor.inStep(path), true);
 
-  // And it is still an EDIT: a peer's delta after it lands where it aimed.
+  // And it is still an edit: a peer's delta after it lands where it aimed.
   h.editor.remoteDelta(path, (t) => { t.insert(0, 'x '); });
   assert.equal(h.editor.document(path), `x ${after}`);
   assert.equal(h.editor.inStep(path), true);
 });
 
 test('a brand-new note seeded with an emoji seeds the emoji', async () => {
-  // The SEED arm runs the same `affixEdit`, from the empty string. Nothing here
+  // The seed arm runs the same `affixEdit`, from the empty string. Nothing here
   // can land mid-pair — the whole buffer is the insert — but the arm publishes
   // under a new node's name, so it is the one where a U+FFFD would be the note's
   // only revision anywhere.
@@ -1333,15 +1270,14 @@ test('a brand-new note seeded with an emoji seeds the emoji', async () => {
 });
 
 test('a buffer that is not a continuation of this note never enters the CRDT', async () => {
-  // The one hazard master did not have and none of the three designs closed.
   // `viewFor` resolves a leaf by `view.file.path` while reading `view.editor.cm`,
-  // and Obsidian sets the file before it loads the document — so the buffer this
-  // arm is about to broadcast can belong to a different note. It shares a prefix
-  // and a suffix with the shared text, so an affix check alone accepts it.
+  // and Obsidian sets the file before it loads the document, so the buffer this
+  // arm is about to broadcast can belong to a different note. This one shares a
+  // prefix and a suffix with the shared text, so an affix check alone accepts it.
   //
   // The retention bound refuses it: an edit may not delete more than half of the
-  // shared text. Nothing is lost — the buffer is preserved and the user is told —
-  // and the CRDT is untouched.
+  // shared text. The buffer is preserved, the user is told, and the CRDT is
+  // untouched.
   const shared = `# Notes\n${'the workspace\'s own paragraph. '.repeat(12)}\nend`;
   const foreign = '# Notes\na line from another note entirely.\nend';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -1365,19 +1301,17 @@ test('a buffer that is not a continuation of this note never enters the CRDT', a
 });
 
 test('the note the user just left never seeds the note the leaf now answers for', async () => {
-  // THE SEED ARM IS WHERE A FOREIGN BUFFER BECOMES A SHARED NOTE, and for five
-  // rounds nothing stopped it. `retains(base, buf)` answers true unconditionally
-  // for `base === ''`, and arm 3 hands it the FILE's bytes — which for Obsidian's
-  // "New note" is a 0-byte file. So every buffer passed.
+  // The seed arm is where a foreign buffer becomes a shared note.
+  // `retains(base, buf)` answers true unconditionally for `base === ''`, and for
+  // Obsidian's "New note" the base is a 0-byte file, so retention alone lets
+  // every buffer through.
   //
-  // The window is R15: `viewFor` matches on `view.file.path` while reading
-  // `view.editor.cm`, and Obsidian sets the file before it loads the document.
-  // Obsidian reuses the leaf, so the document still in it is the note the user
-  // just left.
+  // `viewFor` matches on `view.file.path` while reading `view.editor.cm`, and
+  // Obsidian sets the file before it loads the document. Obsidian reuses the
+  // leaf, so the document still in it is the note the user just left.
   //
-  // The answer is not a comparison against that note. It is that a 0-byte file
-  // authorises nothing at all, whatever the buffer holds and wherever it came
-  // from.
+  // The answer is not a comparison against that note: a 0-byte file authorises
+  // nothing at all, whatever the buffer holds and wherever it came from.
   const bodyA = 'note A, and several sentences of the user\'s own writing in it.';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const idA = h.add('a.md', bodyA, { s: 1, owned: true });
@@ -1407,15 +1341,10 @@ test('the note the user just left never seeds the note the leaf now answers for'
 });
 
 test('ONE keystroke into the previous note no longer opens the seed arm', async () => {
-  // The guard this replaces was `prior.text === B` — an exact match against the
-  // text the previous note held AT BIND TIME. `yCollab` carries every local
-  // keystroke into the `Y.Text`, so one character typed into note A before
-  // switching away left it naming a revision no leaf was showing, and note A's
-  // whole body was published under the new node with `s: 1` and no notice.
-  //
-  // Measured on the branch this replaces, and only measurable at all once
-  // `FakeEditorBinding` grew the editor -> `Y.Text` direction: the shipped test
-  // above and this one differ by one call to `type`.
+  // A guard matching the buffer against the text the previous note held at bind
+  // time is defeated by one keystroke: `yCollab` carries every local keystroke
+  // into the `Y.Text`, so the remembered text names a revision no leaf is
+  // showing. This test and the one above differ by one call to `type`.
   const bodyA = 'note A, and several sentences of the user\'s own writing in it.';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const idA = h.add('a.md', bodyA, { s: 1, owned: true });
@@ -1436,10 +1365,10 @@ test('ONE keystroke into the previous note no longer opens the seed arm', async 
 });
 
 test('a collaborator typing into the open note does not open it either', async () => {
-  // The same defeat with NO user action at all, which is what makes it the
-  // ordinary state of a real-time collaboration plugin rather than an edge case:
-  // a co-editor appends a word to the note you have open, and the previous
-  // guard's remembered string stops matching what the leaf holds.
+  // The same defeat with no user action at all, which makes it the ordinary
+  // state of a real-time collaboration plugin: a co-editor appends a word to the
+  // note you have open, and a remembered string stops matching what the leaf
+  // holds.
   const bodyA = 'note A, and several sentences of the user\'s own writing in it.';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const idA = h.add('a.md', bodyA, { s: 1, owned: true });
@@ -1460,14 +1389,14 @@ test('a collaborator typing into the open note does not open it either', async (
 });
 
 test('a colleague\'s note this session never bound is not laundered under our node', async () => {
-  // I5 is what this arm exists to protect, and this is the shape that walked
-  // straight through it: note C is a COLLEAGUE's, its room never syncs, so
-  // nothing binds and no remembered string names it. Obsidian then reuses C's
-  // leaf for a brand-new note this device owns, and C's whole body is published
-  // under a node every peer will attribute to us.
+  // This arm exists so that only a note's creator publishes it. Note C is a
+  // colleague's and its room never syncs, so nothing binds and no remembered
+  // string names it. Obsidian then reuses C's leaf for a brand-new note this
+  // device owns, and seeding from the buffer would publish C's whole body under
+  // a node every peer attributes to us.
   //
-  // No comparison against a previously bound note could have caught this. The
-  // file could, and does: the new note's file is 0 bytes.
+  // No comparison against a previously bound note can catch this. The file
+  // does: the new note's file is 0 bytes.
   const bodyC = 'a colleague\'s note, published by them and materialised here.';
   const h = makeHarness({ syncTimeoutMs: 5 });
   const idA = h.add('a.md', 'note A.', { s: 1, owned: true });
@@ -1491,15 +1420,11 @@ test('a colleague\'s note this session never bound is not laundered under our no
 });
 
 test('a one-byte stub file never authorises the previous note\'s body', async () => {
-  // THE BOUND WAS STILL VACUOUS WHERE IT MATTERED MOST. `retains(f, B)` scales
-  // its evidence requirement with `|f|`, and on the seed arm `f` is a brand-new
-  // note's file — for `|f| <= 2` one coincidentally shared character satisfies
-  // it. A template stub, or a note whose first keystroke was Return, is exactly
-  // that file.
-  //
-  // Measured on the branch this replaces: `standup.md`'s shared document became
-  // `salary.md`'s entire body, published and flagged, bound, with zero notices
-  // and zero copies filed. `s` is never re-offered, so it was permanent.
+  // `retains(f, B)` scales its evidence requirement with `|f|`, and on the seed
+  // arm `f` is a brand-new note's file: for `|f| <= 2` one coincidentally shared
+  // character satisfies it. A template stub, or a note whose first keystroke was
+  // Return, is exactly that file. `s` is never re-offered, so a wrong seed here
+  // is permanent.
   const body = 'Salary review notes.\n\nAsked for 12%. M said the band tops out at 9.\n';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const idA = h.add('salary.md', body, { s: 1, owned: true });
@@ -1522,11 +1447,11 @@ test('a one-byte stub file never authorises the previous note\'s body', async ()
 });
 
 test('the seed arm never empties a note it will not seed', async () => {
-  // The refusal's SHAPE, and the reason it is not a `take-shared`. `R === ''` on
-  // this arm, so falling through would replace the buffer with nothing: the
-  // user's note cleared on screen, their text filed under ShadowLink Recovered/
-  // as a conflicted copy of a note no second device has ever opened, and
-  // Obsidian's next save writing the empty string over the note's own bytes.
+  // Why the refusal is not a `take-shared`: `R === ''` on this arm, so falling
+  // through would replace the buffer with nothing. The user's note would be
+  // cleared on screen, their text filed under ShadowLink Recovered/ as a
+  // conflicted copy of a note no second device has ever opened, and Obsidian's
+  // next save would write the empty string over the note's own bytes.
   const file = 'a file this note really does hold, and quite a lot of it.\n';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('new.md', file, { owned: true });
@@ -1550,14 +1475,11 @@ test('the seed arm never empties a note it will not seed', async () => {
 });
 
 test('a duplicated note seeds from its own file instead of being refused', async () => {
-  // The false-positive direction, and it was permanent. Obsidian's "Make a copy"
-  // is one click, and it produces a brand-new owned node whose buffer legitimately
-  // equals the note this session last bound. The guard this replaces refused it,
-  // told the user its editor was showing another note, and advised switching away
-  // and back — which re-bound the source and re-armed the comparison with the same
-  // string, so following the instruction reproduced the refusal for ever.
-  //
-  // The file is the whole answer here too: a copy's file already holds the bytes.
+  // The false-positive direction. Obsidian's "Make a copy" is one click, and it
+  // produces a brand-new owned node whose buffer legitimately equals the note
+  // this session last bound, so a guard comparing against that note would refuse
+  // it for ever. The file is the answer here too: a copy's file already holds
+  // the bytes.
   const bodyA = 'note A, and several sentences of the user\'s own writing in it.';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const idA = h.add('a.md', bodyA, { s: 1, owned: true });
@@ -1577,8 +1499,8 @@ test('a duplicated note seeds from its own file instead of being refused', async
 });
 
 test('a brand-new note is seeded once its own bytes have reached the disk', async () => {
-  // The other side of the rule, and the whole promise the refusal makes. The
-  // first open is refused because nothing on this disk says what the note holds;
+  // The other side of the rule, and the promise the refusal makes. The first
+  // open is refused because nothing on this disk says what the note holds;
   // Obsidian then writes the buffer out, which it does by itself, and the next
   // open of the same note seeds and binds from those bytes with nothing said.
   const bodyA = 'note A, and several sentences of the user\'s own writing in it.';
@@ -1609,10 +1531,9 @@ test('a brand-new note is seeded once its own bytes have reached the disk', asyn
 
 test('the ordinary Cmd-N binds an empty document and pays nothing to do it', async () => {
   // A 0-byte file and an empty buffer is arm 1: the two sides already agree, an
-  // empty document is bound, and I6's first-byte publisher shares it on the
-  // first keystroke. It is the commonest open in the plugin and it must stay
-  // instant — a round that put a three-second poll in front of arm 3 is the
-  // reason this is measured rather than assumed.
+  // empty document is bound, and the first-byte publisher shares it on the first
+  // keystroke. It is the commonest open in the plugin and it must stay instant,
+  // so this is measured rather than assumed.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('Untitled.md', '', { owned: true });
   const path = `${SHARE}/Untitled.md`;
@@ -1629,26 +1550,21 @@ test('the ordinary Cmd-N binds an empty document and pays nothing to do it', asy
 
 // ================================================================ one instant
 //
-// `decide` compares four strings and two booleans, and the whole design rests on
-// them naming ONE moment. The three tests below are the mechanical statement of
-// that: no `await` may separate the read of the shared document from the write
-// into it, and no wait in this file may be one a newer `open()` cannot cut short.
-//
-// They are not hypotheticals. A round put a three-second poll between those two
-// points and all three went red at once.
+// The whole design rests on `decide`'s inputs naming one moment. The next three
+// tests state that mechanically: no `await` may separate the read of the shared
+// document from the write into it, and no wait in the session may be one a
+// newer `open()` cannot cut short.
 
 test('the seed arm writes the shared document in the turn that read it', async () => {
-  // THE PROBE IS THE EVENT LOOP ITSELF. A microtask queued from `bufferOf` — the
-  // last thing the session reads before it decides — runs at the FIRST await the
+  // The probe is the event loop itself. A microtask queued from `bufferOf`, the
+  // last thing the session reads before it decides, runs at the first await the
   // code path reaches. If there is none between the read and the write, `apply`
   // has already run when it fires; if there is one, it runs first, and the
-  // converge-up edit is then computed from an `R` that has stopped being empty.
+  // converge-up edit is computed from an `R` that has stopped being empty.
   //
-  // The two orders are distinguishable in the document rather than only in a log:
-  // `affixEdit('', B)` inserts at position 0, so seeding first gives
-  // `PEER + body` and seeding on a stale snapshot gives `body + PEER`. That is
-  // the I5 concatenation, and it was measured on a live provider with `s` set and
-  // nothing said to the user.
+  // The two orders show in the document, not only in a log: `affixEdit('', B)`
+  // inserts at position 0, so seeding first gives `PEER + body` and seeding on a
+  // stale snapshot gives `body + PEER`, the double-seed concatenation.
   const body = 'the first sentence of a new note';
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('Untitled.md', body, { owned: true });     // the file vouches for it
@@ -1687,10 +1603,9 @@ test('the seed arm writes the shared document in the turn that read it', async (
 });
 
 test('switching notes is never stalled behind a brand-new note\'s open', async () => {
-  // Every wait in this file registers in `waiters`, so a newer `open()` cuts it
-  // short — except the one a round added, which slept on a bare timer. Measured
-  // at production numbers on that branch: switching away from a note whose bytes
-  // had not landed took 2920 ms, and `destroy()` blocked for the same.
+  // Every wait in the session registers in `waiters`, so a newer `open()` cuts
+  // it short. A wait on a bare timer would stall switching away from a note
+  // whose bytes have not landed, and block `destroy()` for as long.
   const h = makeHarness();
   const idA = h.add('Untitled.md', '', { owned: true });
   const pathA = `${SHARE}/Untitled.md`;
@@ -1714,13 +1629,12 @@ test('switching notes is never stalled behind a brand-new note\'s open', async (
 });
 
 test('the file is read as this device last knew the note, not as the buffer saved it', async () => {
-  // ARM 4's WHOLE CONDITION IS `R === f`, and the temptation to re-read the file
-  // on the far side of the sync wait is what would destroy it. Obsidian saves the
-  // dirty buffer while the room is connecting, so a fresh `f` equals the BUFFER
-  // rather than the note as the workspace knows it — and this device's own typing
-  // during the open window stops being catch-up and becomes arm 5: reverted on
-  // screen, filed under `ShadowLink Recovered/` as a conflicted copy of a note
-  // nothing went wrong with.
+  // Arm 4's whole condition is `R === f`, so the file must not be re-read after
+  // the sync wait. Obsidian saves the dirty buffer while the room is connecting,
+  // so a fresh `f` equals the buffer rather than the note as the workspace knows
+  // it, and this device's own typing during the open window would become arm 5:
+  // reverted on screen and filed under `ShadowLink Recovered/` as a conflicted
+  // copy of a note nothing went wrong with.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('a.md', 'the shared body.', { s: 1, owned: true });
   const path = `${SHARE}/a.md`;
@@ -1745,18 +1659,12 @@ test('the file is read as this device last knew the note, not as the buffer save
 });
 
 test('the note the seed arm refused still reaches the workspace, from the file', async () => {
-  // THE HANDOFF, end to end, because "the publish path takes it from here" is
+  // The handoff, end to end, because "the publish path takes it from here" is
   // the load-bearing half of refusing to seed from a buffer and is worth nothing
   // as an assertion about the session alone. One vault, one tree, one state
-  // file, ONE `Y.Doc` PER ROOM, a real session and a real queue.
-  //
-  // The document matters as much as the rest of it. This test used to wire the
-  // queue to a `FakeDocs` of its own while the session was connected through
-  // `h.providers` — two registries agreeing on the room NAME and sharing nothing
-  // — so `docs.text(...)` asserted the queue had written a string into a
-  // document the session had never seen, and no ordering between the two could
-  // be observed at all. Now the assertion is made about the document the session
-  // is bound through, which is the one a peer would receive.
+  // file, one `Y.Doc` per room, a real session and a real queue: the assertions
+  // are about the document the session is bound through, the one a peer would
+  // receive.
   const rooms = new Rooms();
   const h = makeHarness({ syncTimeoutMs: 5_000 }, { rooms });
   const id = h.add('Untitled.md', '', { owned: true });
@@ -1784,7 +1692,7 @@ test('the note the seed arm refused still reaches the workspace, from the file',
 
   // Obsidian persists the dirty buffer. It is the only writer of an open note's
   // bytes: `VaultPort` has no `modify` and `VaultWatcher.onModify` returns early
-  // for a note by design (I7).
+  // for a note by design.
   h.vault.seed(path, 'f', 'the first sentence the user typed');
 
   assert.equal(await queue.repark(), true, 'ONE tick lifts the park');
@@ -1794,9 +1702,9 @@ test('the note the seed arm refused still reaches the workspace, from the file',
   assert.deepEqual(queue.parked(), []);
   assert.equal(queue.pendingCount(), 0, 'nothing is left owed');
 
-  // And the note becomes collaborative again on its own: the next open — which
-  // `drainTick` now asks for when nothing is bound (R18) — reads that same
-  // document and agrees with the buffer Obsidian saved.
+  // And the note becomes collaborative again on its own: the next open, which
+  // `drainTick` asks for when nothing is bound, reads that same document and
+  // agrees with the buffer Obsidian saved.
   h.editor.openLeaf(path, 'the first sentence the user typed');
   await h.session.open(path);
   assert.equal(h.session.openNodeId(), id, 'bound, from the document the queue published');
@@ -1805,14 +1713,13 @@ test('the note the seed arm refused still reaches the workspace, from the file',
 });
 
 test('a drain landing inside an open publishes once, and the session adds no copy', async () => {
-  // THE ORDERING THE OLD TEST COULD NOT ASK ABOUT. `publishOne` defers on a node
-  // the session holds OPEN (I7), and `openNodeId()` is null for the whole of
-  // `doOpen` — so this device's own drain can seed the room from the file while
-  // an open of the same note is still in flight. Both writers are real here and
-  // they share one document, so a second seed would show up as the concatenation
-  // I5 is named for.
+  // `publishOne` defers on a node the session holds open, but `openNodeId()` is
+  // null for the whole of `doOpen`, so this device's own drain can seed the room
+  // from the file while an open of the same note is still in flight. Both
+  // writers are real here and share one document, so a second seed would show
+  // up as a concatenation.
   //
-  // What makes it safe is that the session reads the shared document AFTER its
+  // What makes it safe is that the session reads the shared document after its
   // last await and writes into it in the same turn: by the time it decides, the
   // queue's insert is simply part of `R`.
   const body = 'the first sentence the user typed';
@@ -1846,10 +1753,9 @@ test('a drain landing inside an open publishes once, and the session adds no cop
 });
 
 test('a new note whose bytes never reach the disk binds nothing and loses nothing', async () => {
-  // The refusal, and everything it must leave alone. This is the cost of the
-  // rule and it is stated rather than hidden: the buffer is untouched, no copy is
-  // filed, nothing is published, and the sentence the user gets promises only
-  // what the publish queue will actually do.
+  // The refusal, and everything it must leave alone: the buffer is untouched, no
+  // copy is filed, nothing is published, and the notice promises only what the
+  // publish queue will actually do.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('Untitled.md', '', { owned: true });
   const path = `${SHARE}/Untitled.md`;
@@ -1873,10 +1779,10 @@ test('a new note whose bytes never reach the disk binds nothing and loses nothin
 });
 
 test('the previous note\'s body does not reach the CRDT on the catch-up arm either', async () => {
-  // The other arm that writes the buffer into the shared document, and the one
-  // arm `foreign` is still consulted on. Here the retention bound would let the
-  // stale buffer through: it keeps most of what the shared text holds, because
-  // it IS most of it.
+  // The other arm that writes the buffer into the shared document, and the only
+  // one that consults `foreign`. Here the retention bound would let the stale
+  // buffer through: it keeps most of what the shared text holds, because it is
+  // most of it.
   const shared = 'a shared body that both notes happen to be built from, at length.';
   const bodyA = `${shared} And note A's own last line.`;
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -1898,15 +1804,11 @@ test('the previous note\'s body does not reach the CRDT on the catch-up arm eith
 });
 
 test('the catch-up arm still refuses it after the previous note has MOVED', async () => {
-  // The test above only ever ran against a leaf frozen at bind time, because the
-  // harness could not express anything else — which is exactly the state
-  // `foreign` is about, so the guard looked total while one keystroke defeated
-  // it. Measured with the fake's editor -> `Y.Text` direction: note A's own last
-  // line reached note B's shared document.
-  //
-  // What closes it is WHEN the comparison's string is taken. Read at RELEASE
-  // rather than at bind, it is what the leaf actually holds when Obsidian reuses
-  // it, and no further delta can arrive to age it — the room is gone.
+  // The test above uses a leaf frozen at bind time; here note A moves after the
+  // bind. What closes this is when the comparison's string is taken: read at
+  // release rather than at bind, it is what the leaf actually holds when
+  // Obsidian reuses it, and no further delta can arrive to age it, because the
+  // room is gone.
   const shared = 'a shared body that both notes happen to be built from, at length.';
   const bodyA = `${shared} And note A's own last line.`;
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -1950,7 +1852,7 @@ test('a peer\'s edit to the open note ages the comparison the same way', async (
 });
 
 test('a one-word deletion inside a long note is still a catch-up, not a refusal', async () => {
-  // The other side of the bound, and the reason it is one HALF rather than
+  // The other side of the bound, and the reason it is one half rather than
   // anything tighter: an ordinary edit made during the open window has to pass.
   const shared = `# Notes\n${'the workspace\'s own paragraph. '.repeat(12)}\nend`;
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -1993,10 +1895,10 @@ test('an empty buffer against a non-empty file is refused, never taken as a dele
 });
 
 test('a divergent open preserves what was on screen, not the revision read off disk', async () => {
-  // I1's rule applied to the right string. The stash used to hold `localText` —
-  // the bytes read before the round trip — so a user who typed into a stale note
-  // while it opened had a revision they had already moved past carefully
-  // preserved for them, and the paragraph they had just written destroyed.
+  // The stash holds the buffer, not `localText` (the bytes read before the round
+  // trip): otherwise a user who typed into a stale note while it opened would
+  // keep a revision they had already moved past and lose the paragraph they had
+  // just written.
   const h = makeHarness({ syncTimeoutMs: 5_000 });
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   const path = `${SHARE}/Sans titre.md`;
@@ -2017,7 +1919,7 @@ test('a divergent open preserves what was on screen, not the revision read off d
 });
 
 test('a mount that refuses AFTER replacing the buffer still preserves what it replaced', async () => {
-  // `CodeMirrorBinding.mount`'s belt-and-braces arm: the replacement went in, the
+  // `CodeMirrorBinding.apply`'s belt-and-braces arm: the replacement went in, the
   // bind did not take, and the buffer is deliberately left holding the shared
   // text rather than re-dirtied with bytes the workspace has moved past. The
   // displaced characters are gone from the editor either way, so a refusal owes
@@ -2048,7 +1950,7 @@ test('a mount that refuses AFTER replacing the buffer still preserves what it re
 test('a mount that replaced nothing and found no divergence stashes nothing', async () => {
   // The other direction, and the reason `replaced` is optional rather than
   // "whatever the editor held": a stash of bytes nothing replaced preserves
-  // nothing, and that is what nine near-identical files in three minutes was.
+  // nothing.
   const h = makeHarness();
   const id = h.add('a.md', 'shared body', { s: 1, owned: true });
   h.providers.configure(`n_${id}`, { remote: 'shared body' });
@@ -2060,12 +1962,11 @@ test('a mount that replaced nothing and found no divergence stashes nothing', as
 });
 
 test('a preservation that fails means NO BIND, and says so (I15)', async () => {
-  // The ordering that makes I1 a rule rather than an aspiration. The copy is
-  // written BEFORE the buffer is displaced, so a `create` that throws leaves the
-  // user's text exactly where it is — and the note deliberately does not bind,
-  // because binding would let Obsidian save the shared text over bytes nothing
-  // holds. Every step is inside the try, hashing and name-finding included: a
-  // rule that only holds for the failures somebody happened to wrap is not one.
+  // The copy is written before the buffer is displaced, so a `create` that
+  // throws leaves the user's text exactly where it is, and the note deliberately
+  // does not bind, because binding would let Obsidian save the shared text over
+  // bytes nothing holds. Every step is inside the try, hashing and name-finding
+  // included.
   const h = makeHarness({}, { wrapVault: (inner) => new RefusingCreate(inner) });
   const id = h.add('a.md', STALE, { s: 1 });
   const path = `${SHARE}/a.md`;
@@ -2091,17 +1992,17 @@ test('a preservation that fails means NO BIND, and says so (I15)', async () => {
 
 // ================================================================ redundancy
 //
-// Notes are never rewritten from the CRDT while closed — the reconciler skips
-// every bound node — and the only two writers of a note's bytes are materialize
-// (unbound only) and adopt. So a STALE DISK COPY IS THE NORMAL STATE of every
-// note a collaborator has touched, and a design that preserves on every
-// divergence writes a recovery file and a "your local copy differed" notice on
-// the single most common event in the product.
+// Notes are never rewritten from the CRDT while closed (the reconciler skips
+// every bound node), and the only two writers of a note's bytes are materialize
+// (unbound only) and adopt. So a stale disk copy is the normal state of every
+// note a collaborator has touched, and preserving on every divergence would
+// write a recovery file and a "your local copy differed" notice on the most
+// common event in the product.
 //
-// A copy is owed only for bytes nothing else holds. Two watermarks can answer
-// that, and they answer different questions: `contentHash` says THIS DISK held
-// these bytes, and the session's own record of what it last BOUND says THIS
-// WORKSPACE'S DOCUMENT held them.
+// A copy is owed only for bytes nothing else holds. Two watermarks answer that,
+// and they answer different questions: `contentHash` says this disk held these
+// bytes, and the session's record of what it last bound says this workspace's
+// document held them.
 
 test('an ordinary collaborative open preserves nothing, because the disk is redundant', async () => {
   const h = makeHarness();
@@ -2139,10 +2040,10 @@ test('with nothing able to vouch for the disk, the same open preserves exactly o
 
 test('a second divergent open does not fork the revision the workspace itself gave it', async () => {
   // The case `contentHash` cannot answer: a divergent open deliberately deletes
-  // the watermark (I17 — after it there are no bytes both in the workspace and
-  // on this disk), so on the NEXT divergence nothing would vouch for a buffer
-  // this very session put there. Without a second record, every peer edit after
-  // a conflict files another copy of the workspace's own text.
+  // the watermark (after it there are no bytes both in the workspace and on this
+  // disk), so on the next divergence nothing would vouch for a buffer this very
+  // session put there. Without a second record, every peer edit after a conflict
+  // files another copy of the workspace's own text.
   const h = makeHarness();
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   const path = `${SHARE}/Sans titre.md`;
@@ -2192,11 +2093,10 @@ test('typing during the preservation is preserved too, rather than replacing it'
 test('a preservation that fails AFTER the bind says what actually happened', async () => {
   // The pre-write's notice is true where it is said: nothing has been displaced,
   // so "your text is untouched" is a fact. The belt-and-braces call runs on the
-  // far side of the bind — the buffer already holds the shared text — and it was
-  // saying the same sentence. Both halves of it were false, in the direction
-  // that stops the user looking: the note IS syncing, the shared copy HAS been
-  // applied, and the characters typed during the preservation window are gone
-  // with no copy anywhere.
+  // far side of the bind, when the buffer already holds the shared text, and
+  // there the same sentence would be false in the direction that stops the user
+  // looking: the note is syncing, the shared copy has been applied, and the
+  // characters typed during the preservation window are gone with no copy.
   let gated: GatedVault | null = null;
   const h = makeHarness({}, {
     wrapVault: (inner) => { gated = new GatedVault(inner); return gated; },
@@ -2210,12 +2110,12 @@ test('a preservation that fails AFTER the bind says what actually happened', asy
   const open = h.session.open(path);
   await until(() => vault.parked, 'the open to park writing the first copy');
   h.editor.type(path, ' and one more thought');
-  vault.release();                                   // the FIRST create succeeds
+  vault.release();                                   // the first create succeeds
   await until(() => vault.parked === false, 'the first copy to land');
   vault.gates.add('create');
   vault.rejectOnRelease = true;
   await until(() => vault.parked, 'the open to park writing the second copy');
-  vault.release();                                   // the SECOND create throws
+  vault.release();                                   // the second create throws
   await open;
 
   const failure = h.notices.find((n) => n.startsWith('Could not save a copy of "a.md"'));
@@ -2232,7 +2132,7 @@ test('a preservation that fails AFTER the bind says what actually happened', asy
     failure.includes('could not be saved'),
     `it has to say the characters are gone: ${failure}`,
   );
-  // The FOLLOW-UP notice must not contradict it. The file that did land holds
+  // The follow-up notice must not contradict it. The file that did land holds
   // the buffer the decision was made about, not the one that was on screen a
   // moment ago — "what was on your screen is saved to" would send the user to
   // open it and conclude their last sentence is in it.
@@ -2249,16 +2149,15 @@ test('a preservation that fails AFTER the bind says what actually happened', asy
 });
 
 test('an occupied name holding OTHER bytes is not mistaken for a copy of these', async () => {
-  // The dedup rested on 32 bits. `forkName` embeds `hash.slice(0, 8)`, and an
-  // occupied destination was read as proof that it "already holds these exact
-  // bytes" — so a prefix collision between two revisions of one note meant the
-  // second was silently not written while the user was told it was saved there.
-  // `Reconciler.forkPathFor`, which the comment says this mirrors, pairs the
-  // deterministic name with `uniquify` for exactly this reason.
+  // `forkName` embeds `hash.slice(0, 8)`, so an occupied destination is no proof
+  // that it already holds these exact bytes: a 32-bit prefix collision between
+  // two revisions of one note would leave the second unwritten while the user is
+  // told it was saved there. `Reconciler.forkPathFor` pairs the deterministic
+  // name with `uniquify` for the same reason.
   //
   // A real 32-bit collision is not something a test can produce, so the file is
-  // put in the way directly. What is being checked is the inference, and the
-  // inference is wrong for every reason a name can be occupied.
+  // put in the way directly: the inference is wrong for every reason a name can
+  // be occupied.
   const h = makeHarness();
   const id = h.add('a.md', STALE, { s: 1 });
   const path = `${SHARE}/a.md`;
@@ -2282,7 +2181,7 @@ test('an occupied name holding OTHER bytes is not mistaken for a copy of these',
 
 test('an occupied name that DOES hold these bytes is still one file, not nine', async () => {
   // The other half, and the property the content-derived name exists for: nine
-  // `file-open`s inside Obsidian's save window produce ONE file, structurally,
+  // `file-open`s inside Obsidian's save window produce one file, structurally,
   // and it survives a plugin reload where a session-scoped map would not.
   const h = makeHarness();
   const id = h.add('a.md', STALE, { s: 1 });
@@ -2320,18 +2219,13 @@ test('a preservation that fails BEFORE the bind still says the text is untouched
   assert.equal(h.editor.document(path), STALE);
 });
 
-// ================================================================ I17 — the watermark
+// ================================================================ the watermark
 
 test('a divergent open records no watermark, and removes the one it finds (I17)', async () => {
-  // Read off the two live vaults on the day this was written:
-  //
-  //   SL-A: file 184 bytes (matches the server), watermark len 166 — B's file
-  //   SL-B: file 166 bytes,                      watermark len 184 — the server's
-  //
-  // Each device had recorded the OTHER side's content as its own base, because
-  // the base was taken from the CRDT immediately after a mount that wrote
-  // nothing. §5.3's `proven` check reads this to choose between the vault trash
-  // and a rescue, so it is a data-loss path, not a cosmetic one.
+  // A base taken from the CRDT right after a mount that wrote nothing records the
+  // other side's content as this device's own. `Deletions`' `proven` check reads
+  // the watermark to choose between the vault trash and a rescue, so a wrong one
+  // is a data-loss path, not a cosmetic one.
   const h = makeHarness();
   const id = h.add('Sans titre.md', STALE, { s: 1 });
   h.providers.configure(`n_${id}`, { remote: SHARED });
@@ -2372,24 +2266,18 @@ test('once the disk has caught up, the next open records what is on it (I17)', a
 
 // ================================================================ line endings
 //
-// This section replaces a test that asserted a CRLF `Y.Text` bound into an LF
-// buffer was "not a difference" and that the mount succeeded. It did succeed —
-// with 21 characters in the document and 19 in the editor — and that is the
-// incident. A test that pins a bug is worse than no test, so it is inverted
-// rather than adjusted.
-//
-// CodeMirror cannot hold a `\r` AT ALL. `EditorState.create({doc:'a\r\nb'})`
+// CodeMirror cannot hold a `\r` at all. `EditorState.create({doc:'a\r\nb'})`
 // gives "a\nb"; `{doc:'a\rb'}` gives "a\nb"; `lineSeparator` does not change it,
 // and `y-sync.js` sends `sliceString(0, len, '\n')`. There is therefore no
-// configuration in which a `Y.Text` holding `\r` and a buffer are equal — so a
-// comparison that decides a BINDING cannot be normalised into agreement, and the
+// configuration in which a `Y.Text` holding `\r` and a buffer are equal, so a
+// comparison that decides a binding cannot be normalised into agreement, and the
 // document has to be repaired instead.
 
 test('a note containing a lone \\r is repaired, bound, and forks nothing', async () => {
-  // Blocker 5. `normLF` handled `\r\n` and not `\r`, and CodeMirror normalises
-  // both — so the buffer was 'one\ntwo' for ever, the document was 'one\rtwo'
-  // for ever, the two never compared equal, and every launch refused the mount
-  // and manufactured another recovery file for a note nothing was wrong with.
+  // CodeMirror normalises a lone `\r` as well as `\r\n`. A repair that handled
+  // only `\r\n` would leave the buffer 'one\ntwo' and the document 'one\rtwo' for
+  // ever: the two never compare equal, and every launch refuses the mount and
+  // manufactures another recovery file for a note nothing is wrong with.
   const h = makeHarness();
   const id = h.add('mac.md', 'one\rtwo', { s: 1, owned: true });
   h.providers.configure(`n_${id}`, { remote: 'one\rtwo' });
@@ -2412,11 +2300,9 @@ test('a note containing a lone \\r is repaired, bound, and forks nothing', async
 });
 
 test('a CRLF document is repaired before it is bound, so a peer\'s edit lands where it aimed', async () => {
-  // Blocker 6, and the incident's own error class. Measured on the shipped
-  // binding: a `Y.Text` holding 'alpha\r\nbravo\r\ncharlie' (21) bound into a
-  // 19-character buffer returned ok, a peer's insert after `bravo` showed up
-  // before `charlie`, and the next append raised
-  // `Invalid change range 22 to 22 (in doc of length 20)`.
+  // Bound unrepaired, a `Y.Text` holding 'alpha\r\nbravo\r\ncharlie' (21) in a
+  // 19-character buffer puts a peer's insert after `bravo` before `charlie`, and
+  // the next append raises `Invalid change range 22 to 22 (in doc of length 20)`.
   const h = makeHarness();
   const id = h.add('win.md', 'alpha\nbravo\ncharlie', { s: 1, owned: true });
   h.providers.configure(`n_${id}`, { remote: 'alpha\r\nbravo\r\ncharlie' });
@@ -2437,12 +2323,12 @@ test('a CRLF document is repaired before it is bound, so a peer\'s edit lands wh
 });
 
 test('the repair converges however many peers run it at once', async () => {
-  // The design rests on this and it was measured rather than reasoned about, so
-  // it is pinned. The session's repair is driven through a real open on each
-  // simulated peer, and the resulting documents are merged pairwise.
+  // The design rests on this, so it is pinned. The session's repair is driven
+  // through a real open on each simulated peer, and the resulting documents are
+  // merged pairwise.
   const repaired = async (seed: string, peers: number): Promise<string[]> => {
-    // ONE history, handed to every peer — which is what `remoteUpdate` is for.
-    // Seeding each of them from the same STRING would give disjoint insertions,
+    // One history, handed to every peer, which is what `remoteUpdate` is for.
+    // Seeding each of them from the same string would give disjoint insertions,
     // and their merge would concatenate rather than converge.
     const origin = new Y.Doc();
     origin.getText('content').insert(0, seed);
@@ -2465,10 +2351,10 @@ test('the repair converges however many peers run it at once', async () => {
     assert.equal(out[0], 'one\ntwo\nthree', `CRLF costs nothing with ${peers} peers`);
   }
 
-  // A LONE `\r` is the case with a price, and it is N-1 extra breaks per site.
-  // Convergent and cosmetic. The alternative rule — delete without inserting —
-  // is idempotent, but it JOINS those lines on every device with no concurrency
-  // required at all, which is destroying structure the user typed.
+  // A lone `\r` is the case with a price: N-1 extra breaks per site, convergent
+  // and cosmetic. The alternative rule, delete without inserting, is idempotent,
+  // but it joins those lines on every device with no concurrency required at
+  // all, which destroys structure the user typed.
   const two = await repaired('one\rtwo\rthree', 2);
   assert.ok(two.every((x) => x === two[0]));
   assert.equal(two[0], 'one\n\ntwo\n\nthree');
@@ -2479,7 +2365,7 @@ test('the repair converges however many peers run it at once', async () => {
 
 test('binding an UNREPAIRED CRLF document is what raised the incident\'s RangeError', () => {
   // The half that has to stay red if the repair is ever deleted. The shipped
-  // binding, a real `EditorState`, and a `Y.Text` nobody repaired: the gate now
+  // binding, a real `EditorState`, and a `Y.Text` nobody repaired: the gate
   // refuses it, and the observer shows why refusing is the only honest answer.
   const binding = new CodeMirrorBinding(() => leaf.view);
   const leaf = leafOf('alpha\nbravo\ncharlie', binding.editorExtension());
@@ -2499,7 +2385,7 @@ test('binding an UNREPAIRED CRLF document is what raised the incident\'s RangeEr
   );
 });
 
-// ================================================================ I7 — cancellation
+// ================================================================ cancellation
 
 test('an open superseded while waiting for sync never mounts and releases its doc', async () => {
   const h = makeHarness({ syncTimeoutMs: 5_000 });
@@ -2522,7 +2408,7 @@ test('an open superseded while waiting for sync never mounts and releases its do
   assert.equal(h.editor.mounts.length, 1, 'only the winner mounted');
   assert.equal(h.editor.current?.notePath, `${SHARE}/b.md`);
   assert.equal(h.session.openNodeId(), b);
-  // The token is tested BEFORE `synced`. Testing `synced` first would announce
+  // The token is tested before `synced`. Testing `synced` first would announce
   // "this note is not syncing" about a note the user has already navigated away
   // from — a wait that was cancelled is not a wait that failed.
   assert.deepEqual(h.notices, [], 'a superseded open says nothing');
@@ -2540,7 +2426,7 @@ test('a sync that lands in the same turn as a newer open still loses to the newe
   await tick();
   const providerA = h.providers.forRoom(`n_${a}`)[0];
 
-  // The genuine sync arrives and the user switches note in the SAME turn, so the
+  // The genuine sync arrives and the user switches note in the same turn, so the
   // resumed open wakes up already superseded — `synced` is true and the token is
   // the only thing standing between note A's document and note B's editor.
   providerA.emitSync();
@@ -2576,7 +2462,7 @@ test('an open superseded at the flush await marks no node seeded and keeps no se
   assert.equal(h.tree.get(a)?.s, undefined, 'a superseded open advances no watermark');
   assert.equal(h.state.data.contentHash[a], undefined);
   assert.equal(providerA.destroyed, true);
-  // The seeding arm binds FIRST and publishes after, because the buffer is the
+  // The seeding arm binds first and publishes after, because the buffer is the
   // only copy of a brand-new note and the way to keep it is to keep it where it
   // is. So `a` did bind, and losing the token is what unbinds it again.
   assert.deepEqual(h.editor.mounts.map((m) => m.notePath), [`${SHARE}/a.md`, `${SHARE}/b.md`]);
@@ -2586,7 +2472,7 @@ test('an open superseded at the flush await marks no node seeded and keeps no se
 });
 
 test('a newer open interrupts the previous wait instead of letting it run its course', async () => {
-  // The token alone is not enough: it is only READ at an await boundary, so a
+  // The token alone is not enough: it is only read at an await boundary, so a
   // wait that is not woken keeps the user staring at an unbound editor for the
   // whole (production: 3 s + 8 s) window after they switched notes.
   const h = makeHarness({ syncTimeoutMs: 30_000, nodeWaitMs: 30_000 });
@@ -2699,10 +2585,10 @@ test('an open superseded by a read failure stays silent', async () => {
   assert.equal(a in h.state.data.contentHash, false);
 });
 
-// The preservation runs BEFORE the displacement, so it is a pre-bind await point
-// again — and the strongest one there is. An open that loses its token there has
-// written the user's bytes to disk and has NOT touched the editor, which is
-// exactly the pair of guarantees I1 and I7 want out of it.
+// The preservation runs before the displacement, so it is a pre-bind await
+// point, and the strongest one there is. An open that loses its token there has
+// written the user's bytes to disk and has not touched the editor: the bytes are
+// kept, and the editor of a note the user has left is not written.
 
 test('an open superseded while preserving still writes the bytes, and binds nothing', async () => {
   let gated: GatedVault | null = null;
@@ -2737,14 +2623,13 @@ test('an open superseded while preserving still writes the bytes, and binds noth
 
 test('a re-open of the SAME note stashes once and replaces the document once', async () => {
   // Obsidian fires `file-open` more than once for one file, so the newer open
-  // targets the same path — the active-file re-check cannot tell the two apart
+  // targets the same path: the active-file re-check cannot tell the two apart
   // and the token is the only thing that can.
   //
-  // The re-open matters more than it used to. Obsidian's save of the editor's
-  // buffer is asynchronous, so the second open still reads the STALE bytes off
-  // disk and still sees a divergence. Without the session remembering what it
-  // already preserved, that is a fresh "local copy" per `file-open` — the nine
-  // files in three minutes the user actually met.
+  // Obsidian's save of the editor's buffer is asynchronous, so the second open
+  // still reads the stale bytes off disk and still sees a divergence. Without
+  // the session remembering what it already preserved, that is a fresh "local
+  // copy" per `file-open`.
   let gated: GatedVault | null = null;
   const h = makeHarness({}, {
     wrapVault: (inner) => { gated = new GatedVault(inner); return gated; },
@@ -2914,9 +2799,7 @@ test('opening a second note closes the first', async () => {
 
 // ================================================================ CodeMirrorBinding
 //
-// The shipped binding, driven directly against a real `EditorState`. This used
-// to be declared untestable and left to a GUI checklist, which is how a mount
-// that never made the editor equal the document it bound survived three phases.
+// The shipped binding, driven directly against a real `EditorState`.
 // `EditorState` needs no DOM; the only thing that does is `EditorView`, and
 // `CodeMirrorBinding` uses nothing from it but `state` and `dispatch`.
 
@@ -2946,10 +2829,9 @@ function ytextOf(content: string): Y.Text {
 }
 
 /**
- * `bufferOf` + `apply` on the `take-shared` arm — which is what the single
- * `mount` these tests used to call always did, and is now one arm of three. It
- * is spelled out rather than hidden behind a helper on the binding, because
- * choosing the arm is the whole of what the session decides.
+ * `bufferOf` + `apply` on the `take-shared` arm. It is spelled out here rather
+ * than hidden behind a helper on the binding, because choosing the arm is the
+ * whole of what the session decides.
  */
 function takeShared(
   binding: CodeMirrorBinding,
@@ -2989,7 +2871,7 @@ test('the replacement is kept out of the undo history', () => {
 
 test('mount reports the text it replaced, so the caller can preserve it', () => {
   // A boolean cannot say what the editor was holding, and the editor is the only
-  // place the user's most recent characters exist. The caller stashes THIS, not
+  // place the user's most recent characters exist. The caller stashes this, not
   // the file it read before the round trip.
   const binding = new CodeMirrorBinding(() => leaf.view);
   const leaf = leafOf(`${STALE} and what I typed`, binding.editorExtension());
@@ -3028,8 +2910,7 @@ test('mount reports what it replaced even when it then refuses', () => {
 test('the agree arm leaves a document that already matches completely alone', () => {
   // Arm 1, and the only arm `decide` can return for a buffer that already equals
   // the shared text. Nothing is written to either side, so nothing is reported
-  // and nothing is ever preserved here — which is half of why nine `file-open`s
-  // on one note no longer produce nine files.
+  // and nothing is ever preserved here.
   const binding = new CodeMirrorBinding(() => leaf.view);
   const leaf = leafOf(SHARED, binding.editorExtension());
 
@@ -3043,7 +2924,7 @@ test('the agree arm leaves a document that already matches completely alone', ()
 });
 
 test('a plan made about a buffer that has since moved is refused, not executed', () => {
-  // The can't-happen guard. On the two arms that write the buffer INTO the CRDT
+  // The can't-happen guard. On the two arms that write the buffer into the CRDT
   // there is no await between reading it and acting on it — but what this would
   // otherwise write is a string nobody looked at, into a document every peer
   // reads, so it costs one comparison.
@@ -3065,7 +2946,7 @@ test('a plan made about a buffer that has since moved is refused, not executed',
 test('mount into a state without the compartment is refused, and writes nothing', () => {
   // The silent hole: `Compartment.reconfigure` aimed at a state that does not
   // contain the compartment is inert, and `compartment.get(state)` is undefined
-  // there. Checking that BEFORE the replacement is what keeps a mount that
+  // there. Checking that before the replacement is what keeps a mount that
   // cannot bind from having thrown the user's buffer away first.
   const binding = new CodeMirrorBinding(() => leaf.view);
   const leaf = leafOf(STALE, null);
@@ -3275,12 +3156,14 @@ test('a pane that mirrors the bound note keeps what it is handed out of its hist
   assert.equal(last(other), undefined, 'and with nothing bound nothing is a mirror');
 });
 
-// ================================================================ I19, as a table
+// ================================================================ decide, as a table
 //
-// `decide` is pure, so the whole of I19 is a table rather than a set of
-// scenarios. Every arm of it is here, including the ones the session's own
-// early checks make unreachable — a rule with a hole in the table is a rule
-// somebody will re-derive differently next time.
+// A `Y.Text` is bound only when it and the buffer are the same string, and only
+// the provably stale side is moved to get there. `decide` is that rule, and it
+// is pure, so the whole rule is a table rather than a set of scenarios. Every
+// arm is here, including the ones the session's own early checks make
+// unreachable: a rule with a hole in the table is a rule somebody will
+// re-derive differently next time.
 
 test('affixEdit is exact: applying it reproduces the target', () => {
   const cases: Array<[string, string]> = [
@@ -3313,21 +3196,21 @@ function splitsAPair(s: string, i: number): boolean {
 }
 
 test('affixEdit never lands a boundary inside a surrogate pair', () => {
-  // The indices stay UTF-16 CODE UNITS — `Y.Text` indexes in code units and
+  // The indices stay UTF-16 code units: `Y.Text` indexes in code units and
   // nothing else would address the same positions. What must never happen is a
-  // boundary in the MIDDLE of a pair: Yjs's `ContentString.splice` refuses to
-  // split one and rewrites BOTH halves as U+FFFD instead. Every emoji in a
-  // 1024-point block shares its leading unit, so swapping one for another put
-  // the prefix boundary exactly there.
+  // boundary in the middle of a pair: Yjs's `ContentString.splice` refuses to
+  // split one and rewrites both halves as U+FFFD instead. Every emoji in a
+  // 1024-point block shares its leading unit, so swapping one for another puts
+  // a plain prefix boundary exactly there.
   const cases: Array<[string, string]> = [
-    ['todo \u{1F534} urgent', 'todo \u{1F535} urgent'],   // measured: 🔴 -> 🔵
+    ['todo \u{1F534} urgent', 'todo \u{1F535} urgent'],   // 🔴 -> 🔵
     ['\u{1F44D}', '\u{1F44E}'],                           // 👍 -> 👎
     ['due \u{1F4C5}', 'due \u{1F4C6}'],                   // 📅 -> 📆
     ['a \u{1D11E} b', 'a \u{1D11F} b'],                   // 𝄞 -> 𝄟
-    // The SUFFIX boundary on its own: U+1F134 and U+1F534 share their TRAILING
+    // The suffix boundary on its own: U+1F134 and U+1F534 share their trailing
     // unit, so the common suffix starts on a low surrogate.
     ['x\u{1F134}', 'x\u{1F534}'],
-    // BOTH boundaries mid-pair in one edit: the leading unit matches at the
+    // Both boundaries mid-pair in one edit: the leading unit matches at the
     // front and the trailing unit matches at the back.
     ['\u{1F534}A\u{1F134}', '\u{1F535}A\u{1F534}'],
     ['\u{1F534}\u{1F134}', '\u{1F535}\u{1F534}'],
@@ -3348,9 +3231,9 @@ test('affixEdit never lands a boundary inside a surrogate pair', () => {
 
 test('a Y.Text moved by affixEdit ends up holding exactly the target', () => {
   // The assertion above is about indices; this one is about what Yjs does with
-  // them, because the two disagree and that disagreement IS the defect. A string
-  // splice at a mid-pair index splits the character; `ContentString.splice`
-  // replaces both halves with U+FFFD, and the mojibake is what gets broadcast.
+  // them, because the two disagree. A string splice at a mid-pair index splits
+  // the character; `ContentString.splice` replaces both halves with U+FFFD, and
+  // the mojibake is what gets broadcast.
   const cases: Array<[string, string]> = [
     ['todo \u{1F534} urgent', 'todo \u{1F535} urgent'],
     ['\u{1F44D} ok', '\u{1F44E} ok'],
@@ -3387,10 +3270,10 @@ test('retains bounds the claim that a buffer was built from this note', () => {
 });
 
 test('vouches refuses a short file that cannot account for a long buffer', () => {
-  // `retains` scales its requirement with the BASE, which on the seed arm is a
-  // brand-new note's file — the shortest string it will ever see. A twelve-stub
-  // by eight-body sweep put 16 of 96 pairs through it. `vouches` asks the other
-  // half of the question as well, and the sweep goes to 0.
+  // `retains` scales its requirement with the base, which on the seed arm is a
+  // brand-new note's file, the shortest string it will ever see. `vouches` also
+  // asks the other half of the question: does the file account for half of what
+  // the buffer holds?
   const body = 'Salary review notes.\n\nAsked for 12%. M said the band tops out at 9.\n';
   for (const stub of ['\n', '\n\n', '#', '# ', '---\n', ' ', '-']) {
     assert.equal(vouches(stub, body), false, `${JSON.stringify(stub)} vouches for a whole note`);
@@ -3410,9 +3293,9 @@ test('decide covers every arm of I19', () => {
   const F = (B: string, R: string, f: string, own: boolean, seeded: boolean): string =>
     decide(B, R, f, own, seeded, true).kind;
 
-  // 2b. A buffer this device can SHOW belongs to another note is refused on the
-  //     CATCH-UP arm, and only there — nothing is written to either side. The
-  //     SEED arm does not consult it at all: the file decides there, so the flag
+  // 2b. A buffer this device can show belongs to another note is refused on the
+  //     catch-up arm, and only there: nothing is written to either side. The
+  //     seed arm does not consult it at all: the file decides there, so the flag
   //     changes nothing on that arm in either direction.
   assert.equal(F('same', 'same', 'other', false, true), 'agree', 'arm 1 still wins');
   assert.equal(F('foreign', 'body', 'body', false, true), 'local-only', 'the CATCH-UP arm');
@@ -3429,7 +3312,7 @@ test('decide covers every arm of I19', () => {
   assert.equal(F('typed', '', '\n', true, false), 'local-only',
     'and so does a stub too short to account for them');
 
-  // 1. AGREE, whatever else is true — including two empty strings, which is a
+  // 1. Agree, whatever else is true, including two empty strings, which is a
   //    brand-new note nobody has typed into yet.
   assert.equal(D('same', 'same', 'other', false, true), 'agree');
   assert.equal(D('', '', '', true, false), 'agree');
@@ -3439,7 +3322,7 @@ test('decide covers every arm of I19', () => {
   assert.equal(D('', 'body', 'body', true, true), 'local-only');
   assert.equal(D('', 'body', '', true, true), 'take-shared', 'an empty FILE is not that case');
 
-  // 3. The shared document has never held anything, so the FILE is the only
+  // 3. The shared document has never held anything, so the file is the only
   //    thing that may authorise a first publish under a new node's name.
   assert.equal(D('typed', '', '', false, false), 'local-only', 'I5: not ours to seed');
   assert.equal(D('typed', '', 'typed', true, false), 'converge-up', 'SEED, authorised by the file');
@@ -3466,10 +3349,10 @@ test('decide covers every arm of I19', () => {
 });
 
 test('nothing in the decision is normalised, at any point', () => {
-  // I18's second clause, as a guard rather than a comment: a `\r` reaching
-  // `decide` must NOT be smoothed into agreement with its own normalisation.
-  // The repair upstream is what makes the equality achievable; a normaliser here
-  // would make it a lie again.
+  // A comparison that decides a binding is never normalised, so a `\r` reaching
+  // `decide` must not be smoothed into agreement inside it. The repair upstream
+  // is what makes the equality achievable; a normaliser here would make it a
+  // lie.
   assert.equal(decide('a\nb', 'a\r\nb', 'a\nb', true, true).kind, 'take-shared');
   assert.equal(decide('a\nb', 'a\nb', 'a\r\nb', true, true).kind, 'agree');
 });
@@ -3484,8 +3367,8 @@ test('the path-derived room encoder is gone (spec §6.3: no migration)', () => {
 });
 
 test('the irreversible vault calls appear nowhere in WorkspaceSession.ts (I1)', () => {
-  // Assembled from fragments: the definition of done requires these strings to
-  // appear NOWHERE under src/, so spelling them out would break that grep.
+  // Assembled from fragments: these strings must appear nowhere under src/, so
+  // spelling them out would break that grep.
   const banned = [`vault.${'delete'}(`, `${'trash'}(file, true)`];
   const source = readFileSync(new URL('./WorkspaceSession.ts', import.meta.url), 'utf8');
   for (const needle of banned) {

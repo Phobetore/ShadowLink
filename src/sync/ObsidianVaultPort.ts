@@ -1,28 +1,29 @@
 // src/sync/ObsidianVaultPort.ts
-// `VaultPort` (spec §4.0) over Obsidian's real `Vault`.
+// `VaultPort` over Obsidian's real `Vault`.
 //
 // One of only three files in `src/sync/` allowed to import `obsidian`. Everything
-// it does is dictated by `FakeVault` in `fakes.ts`: every reconciler test in Group
-// B runs against that fake, so a divergence here does not fail loudly — it makes
-// the whole suite pass while the real thing corrupts a vault. The departures the
+// it does is dictated by `FakeVault` in `fakes.ts`: every reconciler test runs
+// against that fake, so a divergence here does not fail loudly — it makes the
+// whole suite pass while the real thing corrupts a vault. The departures the
 // real API forces are spelled out where they happen.
 //
 // Three behaviours are load-bearing and are the reason this file is not a
 // two-line pass-through:
 //
-//  I1  — removal is Obsidian's trash call with the system flag FALSE: the
-//        vault-local `.trash`, restorable from inside Obsidian on every platform
-//        including mobile. The hard delete and the system-trash variant are
-//        banned outright and are guarded by `banned-calls.test.ts`, which greps
-//        shipped source — so neither is spelled here, not even in a comment.
-//  I11 — `vault.getAbstractFileByPath` is a case-SENSITIVE map lookup, and macOS
-//        and Windows are not case-sensitive. Every resolution below therefore
-//        falls back to a folded scan of the loaded-file index, so a case-variant
-//        neighbour is found rather than silently truncated by the next `create`.
-//  I16 — renames go through `vault.rename`. The other API rewrites backlinks, and
-//        backlink rewriting must happen exactly once, on the machine where the
-//        human performed the rename; if every peer rewrote too, the same logical
-//        edit would be inserted N times into one shared `Y.Text`.
+//  - Removal is Obsidian's trash call with the system flag false: the
+//    vault-local `.trash`, restorable from inside Obsidian on every platform
+//    including mobile. Nothing is ever destroyed irreversibly: the hard delete
+//    and the system-trash variant are banned outright and are guarded by
+//    `banned-calls.test.ts`, which greps shipped source — so neither is spelled
+//    here, not even in a comment.
+//  - `vault.getAbstractFileByPath` is a case-sensitive map lookup, and macOS
+//    and Windows are not case-sensitive. Every resolution below therefore
+//    falls back to a folded scan of the loaded-file index, so a case-variant
+//    neighbour is found rather than silently truncated by the next `create`.
+//  - Renames go through `vault.rename`. The other API rewrites backlinks, and
+//    backlink rewriting must happen exactly once, on the machine where the
+//    human performed the rename; if every peer rewrote too, the same logical
+//    edit would be inserted N times into one shared `Y.Text`.
 //
 // The two visibility levels `VaultPort` documents are honoured literally:
 // `list()` mirrors the in-memory index and never sees dot paths; `exists()` and
@@ -34,7 +35,7 @@ import type { DataAdapter, FileView, TAbstractFile, TFile, Vault, Workspace } fr
 import { fold } from '../tree/paths.ts';
 import type { Kind, VaultPort } from './VaultPort.ts';
 
-/** I18: NFC, POSIX separators, no edge slashes — applied at every ingestion point. */
+/** NFC, POSIX separators, no edge slashes: applied at every ingestion point. */
 function normPath(path: string): string {
   return path.normalize('NFC').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 }
@@ -47,7 +48,7 @@ function isDotPath(path: string): boolean {
 /**
  * The one place a `Uint8Array` becomes the `ArrayBuffer` Obsidian's API wants.
  *
- * `data.buffer` is handed over UNCOPIED when the view spans it exactly, which is
+ * `data.buffer` is handed over uncopied when the view spans it exactly, which is
  * the common case and the one that matters: a 100 MB attachment copied here is a
  * second 100 MB allocation at the moment the device is already holding the first.
  * A view over part of a larger buffer is sliced, because handing the whole buffer
@@ -72,8 +73,8 @@ export interface ObsidianVaultPortDeps {
   vault: Vault;
   workspace: Workspace;
   /**
-   * Read FRESH on every `list()`: the user can move the shared folder mid-session
-   * and §4.1's `shareRootGuard` follows it without a reload.
+   * Read fresh on every `list()`: the user can move the shared folder mid-session
+   * and `VaultWatcher.shareRootGuard` follows it without a reload.
    */
   getShareRoot: () => string;
 }
@@ -102,8 +103,7 @@ export class ObsidianVaultPort implements VaultPort {
    * says `list()` cannot see them, `DiskIndex` is built from it, and the folder
    * sweep reads "not in the index" as "not claimed by the tree" — so a `.git`
    * directory leaking in here would become a sweep candidate. `exists()` and
-   * `listDir()` are the two calls that DO see dot paths, and spec test 39 turns on
-   * exactly that gap.
+   * `listDir()` are the two calls that do see dot paths.
    */
   list(): Array<{ path: string; kind: Kind }> {
     const root = normPath(this.getShareRoot());
@@ -130,11 +130,10 @@ export class ObsidianVaultPort implements VaultPort {
   /**
    * Direct children, dot paths included.
    *
-   * It REJECTS for a path that is absent or is a file. Returning `[]` there would
-   * read as "the folder is empty", which is precisely what the reconciler's
-   * empty-folder sweep treats as permission to remove it — invariant I2 says an
-   * absence of evidence is never a delete, so the answer to "I could not look" has
-   * to be an error and not a value.
+   * It rejects for a path that is absent or is a file. Returning `[]` there would
+   * read as "the folder is empty", which the reconciler's empty-folder sweep
+   * treats as permission to remove it. An absence of evidence is never a delete,
+   * so the answer to "I could not look" has to be an error and not a value.
    */
   async listDir(path: string): Promise<string[]> {
     const p = normalizePath(normPath(path));
@@ -166,7 +165,7 @@ export class ObsidianVaultPort implements VaultPort {
    * attachment is read to hash it or to upload it, and both want what is on disk
    * rather than what an editor is showing.
    *
-   * The `ArrayBuffer` becomes a `Uint8Array` HERE and nowhere else. That is the
+   * The `ArrayBuffer` becomes a `Uint8Array` here and nowhere else. That is the
    * single conversion the port contract promises, and it wraps rather than copies:
    * copying a 100 MB attachment to hand it on is exactly what the memory cap
    * exists to avoid.
@@ -183,12 +182,11 @@ export class ObsidianVaultPort implements VaultPort {
   /**
    * `adapter.stat`, with the two answers kept apart.
    *
-   * NULL is a definite not-found. A REJECTION is "I could not look" — a
+   * Null is a definite not-found. A rejection is "I could not look" — a
    * permission error, an unmounted volume, a file another process has locked —
-   * and it is deliberately not caught here. Invariant I2 turns on that
-   * distinction: the reconciler acts on the first and must no-op on the second,
-   * and a `catch { return null }` anywhere on this path is how an unreadable
-   * volume becomes a vault-wide delete.
+   * and it is deliberately not caught here: the reconciler acts on the first and
+   * must no-op on the second, and a `catch { return null }` anywhere on this path
+   * is how an unreadable volume becomes a vault-wide delete.
    *
    * Adapter level, so it sees dot paths, exactly like `exists` and `listDir`.
    */
@@ -205,10 +203,10 @@ export class ObsidianVaultPort implements VaultPort {
   // ---------------------------------------------------------- mutations
 
   /**
-   * `vault.create`, with the occupancy check made against the FOLDED index first.
+   * `vault.create`, with the occupancy check made against the folded index first.
    *
-   * Obsidian's own duplicate check is a case-sensitive lookup (I11), so on macOS
-   * and Windows `create('Notes/README.md')` beside an existing `notes/readme.md`
+   * Obsidian's own duplicate check is a case-sensitive lookup, so on macOS and
+   * Windows `create('Notes/README.md')` beside an existing `notes/readme.md`
    * reaches the filesystem and truncates it. Refusing here is what makes this
    * adapter behave like `FakeVault.create`, which every reconciler test relies on.
    */
@@ -219,16 +217,16 @@ export class ObsidianVaultPort implements VaultPort {
   }
 
   /**
-   * `vault.createBinary`, behind the SAME folded occupancy check as `create`.
+   * `vault.createBinary`, behind the same folded occupancy check as `create`.
    *
-   * The check is not a nicety: Obsidian's own duplicate test is a case-sensitive
-   * lookup (I11), so on macOS and Windows `createBinary('Shared/Shot.png')` beside
-   * an existing `shared/shot.PNG` reaches the filesystem and truncates it. A
-   * truncated attachment is unrecoverable in a way a truncated note is not —
-   * there is no content doc holding a second copy of the bytes.
+   * Obsidian's own duplicate test is a case-sensitive lookup, so on macOS and
+   * Windows `createBinary('Shared/Shot.png')` beside an existing
+   * `shared/shot.PNG` reaches the filesystem and truncates it. A truncated
+   * attachment is unrecoverable in a way a truncated note is not: there is no
+   * content doc holding a second copy of the bytes.
    *
    * There is no in-place variant here on purpose. Replacing an attachment's bytes
-   * goes through the staging journal, which renames the previous bytes out BEFORE
+   * goes through the staging journal, which renames the previous bytes out before
    * the new ones exist, so an interrupted replace leaves a visible file rather
    * than a corrupt one.
    */
@@ -238,7 +236,7 @@ export class ObsidianVaultPort implements VaultPort {
     await this.vault.createBinary(p, toArrayBuffer(data));
   }
 
-  /** Does NOT create intermediates — callers walk the segments through `ensureDirs` (§4.2). */
+  /** Does not create intermediates: callers walk the segments through `ensureDirs`. */
   async createFolder(path: string): Promise<void> {
     const p = normPath(path);
     this.assertFree(p, 'createFolder');
@@ -246,7 +244,7 @@ export class ObsidianVaultPort implements VaultPort {
   }
 
   /**
-   * I16. `vault.rename` moves the file and leaves backlinks alone; the other API
+   * `vault.rename` moves the file and leaves backlinks alone; the other API
    * rewrites every link that pointed at it. On the machine where the human did the
    * rename Obsidian has already rewritten them, and the rewrite travels to every
    * peer as ordinary text edits — so a peer that rewrote as well would insert the
@@ -259,9 +257,9 @@ export class ObsidianVaultPort implements VaultPort {
   }
 
   /**
-   * Removal, invariant I1's only permitted form: the vault-local `.trash`.
+   * Removal, in its only permitted form: the vault-local `.trash`.
    *
-   * The system flag is FALSE on purpose. The system recycle bin does not exist on
+   * The system flag is false on purpose. The system recycle bin does not exist on
    * mobile at all, whereas `<vault>/.trash` is restorable from Settings → Files →
    * Deleted files on every platform. The other two calls — the hard delete and
    * this same call with the flag set to true — are banned outright and are never
@@ -277,12 +275,13 @@ export class ObsidianVaultPort implements VaultPort {
   // ---------------------------------------------------------- editor state
 
   /**
-   * I7. True when some leaf is currently displaying this file.
+   * True when some leaf is currently displaying this file.
    *
    * Every leaf is walked rather than only the active one: a file open in a split,
    * a background tab or another window is just as live under a `yCollab` binding
-   * as the focused one, and a plugin-initiated write to its bytes is exactly the
-   * whole-document overwrite that invariant exists to prevent.
+   * as the focused one, and a plugin-initiated write to its bytes comes back
+   * through Obsidian's external-change reload as a whole-document overwrite
+   * broadcast to every peer.
    */
   isOpenInLeaf(path: string): boolean {
     const key = fold(normPath(path));
@@ -301,17 +300,16 @@ export class ObsidianVaultPort implements VaultPort {
   /**
    * The `TAbstractFile` at `path`, resolved case-insensitively.
    *
-   * The fast path is Obsidian's own lookup, which is a case-SENSITIVE map read
-   * and therefore misses a case-variant neighbour — the exact miss invariant I11
-   * names, after which `vault.create` truncates the file it never saw. The
-   * fallback walks the folder tree segment by segment, comparing each segment
-   * FOLDED against the real names.
+   * The fast path is Obsidian's own lookup, which is a case-sensitive map read
+   * and therefore misses a case-variant neighbour, after which `vault.create`
+   * truncates the file it never saw. The fallback walks the folder tree segment
+   * by segment, comparing each segment folded against the real names.
    *
-   * Segment-wise is not incidental (SD-5): `fold` is `toLowerCase` on an NFC
-   * string, case mapping is neither length-preserving nor guaranteed to
-   * distribute over concatenation, so folding a whole path and slicing it is
-   * unsound. It is also what keeps the fallback proportional to the siblings
-   * along one path rather than to the size of the vault.
+   * Segment-wise is not incidental: `fold` is `toLowerCase` on an NFC string,
+   * case mapping is neither length-preserving nor guaranteed to distribute over
+   * concatenation, so folding a whole path and slicing it is unsound. It is also
+   * what keeps the fallback proportional to the siblings along one path rather
+   * than to the size of the vault.
    */
   private resolve(path: string): TAbstractFile | null {
     const p = normPath(path);

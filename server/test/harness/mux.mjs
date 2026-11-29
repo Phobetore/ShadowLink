@@ -1,16 +1,15 @@
 // server/test/harness/mux.mjs
-// The harness for the P3 `_mux` endpoint (spec §4, slice 1).
+// The harness for the `_mux` endpoint.
 //
-// The rule this file is written to: A FAKE THAT CANNOT EXPRESS A FAILURE HIDES
-// IT. Five defects in this project hid in what a test double could not say, so
-// the doubles here are built to say the hostile things FIRST and the happy path
-// second. Between `FakeSocket` and `MuxClient` a test can express:
+// A fake that cannot express a failure hides it, so the doubles here are built
+// to say the hostile things first and the happy path second. Between
+// `FakeSocket` and `MuxClient` a test can express:
 //
 //   - a frame naming a room that belongs to another workspace;
 //   - a frame naming a malformed docId (traversal, a slash, a dot, empty, 301
 //     characters, a NUL, a lone surrogate);
 //   - a frame that is not a frame at all (truncated varString, empty, noise);
-//   - a frame arriving AFTER the socket closed;
+//   - a frame arriving after the socket closed;
 //   - a socket that never reads, so every broadcast becomes resident memory;
 //   - a room whose `hub.handleConnection` throws;
 //   - a room whose `DocHub` close handler throws during the fan-out;
@@ -19,8 +18,8 @@
 // Two doubles, on purpose. `FakeSocket` is a deterministic `ws` stand-in: it can
 // emit a message after a close, which a real socket will not do on demand, and
 // its `bufferedAmount` is whatever the test says it is. `MuxClient` is the real
-// thing over a real WebSocket to a real `DocHub`, doc-free exactly as the design
-// requires — the ledger holds encoded update bytes and answers handshakes with
+// thing over a real WebSocket to a real `DocHub`, and doc-free: its ledger holds
+// encoded update bytes and answers handshakes with
 // `encodeStateVectorFromUpdate` / `diffUpdate` / `mergeUpdates`, never a `Y.Doc`.
 
 import { EventEmitter } from 'node:events';
@@ -48,7 +47,7 @@ const SYNC_UPDATE = 2;
 
 export const SYNC = { MESSAGE_SYNC, MESSAGE_AWARENESS, SYNC_STEP1, SYNC_STEP2, SYNC_UPDATE };
 
-/** Deliberately a REF'd timer, for the reason `net.mjs` gives at length. */
+/** Deliberately a ref'd timer, for the reason `net.mjs` gives. */
 export const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /** The state vector of an empty document — what an unknown room handshakes from. */
@@ -121,28 +120,25 @@ export function textOfUpdate(bytes, field = 'content') {
  *
  * Everything `attachMux` touches is here and nothing else: `on`, `send`,
  * `close`, `terminate`, `readyState`, `bufferedAmount`. What it adds over a real
- * socket is the ability to be HOSTILE ON DEMAND — deliver a frame after the
- * close event, report an arbitrary `bufferedAmount`, or throw from `send`.
+ * socket is being hostile on demand: deliver a frame after the close event,
+ * report an arbitrary `bufferedAmount`, or throw from `send`.
  */
 export class FakeSocket extends EventEmitter {
   constructor({ bufferedAmount = 0, noTerminate = false, holdsWrites = false } = {}) {
     super();
     /**
-     * ⚠ A socket that drains NOTHING, the way a real one behaves toward a peer
-     * that has stopped reading: `bufferedAmount` grows by exactly the bytes that
-     * were written. `bufferedPerSend` below is the older, coarser knob — a fixed
-     * growth per send, independent of what was sent — and it cannot express the
-     * hard bound at all, because that bound is now tested against the FRAME's
-     * size before the frame is written. A fixture whose buffer grows by an amount
-     * unrelated to the frame can only measure the wrong rule.
+     * A socket that drains nothing, the way a real one behaves toward a peer that
+     * has stopped reading: `bufferedAmount` grows by exactly the bytes written.
+     * `bufferedPerSend` below grows by a fixed amount per send, whatever was sent,
+     * so it cannot express the hard bound, which is tested against the frame's
+     * size before the frame is written.
      */
     this.holdsWrites = holdsWrites;
-    // ⚠ A transport with no `terminate` falls back to `close()`, and this fake's
-    // `close()` emits SYNCHRONOUSLY. That combination is the nastiest reentrancy
-    // the mux can face — backpressure dropping the socket from inside the first
-    // send of a room that is still being opened — and it is what makes
-    // `VirtualConn.deliver`'s readyState check reachable. `ws` itself defers its
-    // close event, which is why this has to be asked for explicitly.
+    // A transport with no `terminate` falls back to `close()`, and this fake's
+    // `close()` emits synchronously. That is the nastiest reentrancy the mux can
+    // face (backpressure dropping the socket from inside the first send of a room
+    // still being opened), and it is what makes `VirtualConn.deliver`'s readyState
+    // check reachable. `ws` defers its close event, so it has to be asked for.
     if (noTerminate) this.terminate = undefined;
     this.readyState = 1;                       // OPEN
     this.bufferedAmount = bufferedAmount;
@@ -180,9 +176,9 @@ export class FakeSocket extends EventEmitter {
     if (this.terminated) return;
     this.terminated = true;
     this.readyState = 3;
-    // `ws` emits the close event from the socket's own close, i.e. NOT
-    // synchronously inside `terminate()`. Imitating that is what makes the
-    // "backpressure cannot re-enter a DocHub broadcast loop" claim testable.
+    // `ws` emits the close event from the socket's own close, not synchronously
+    // inside `terminate()`. Imitating that is what makes the "backpressure cannot
+    // re-enter a DocHub broadcast loop" claim testable.
     queueMicrotask(() => this.emit('close'));
   }
 
@@ -210,15 +206,15 @@ export class FakeSocket extends EventEmitter {
 }
 
 /**
- * A `DocHub` stand-in that can FAIL — the one thing the real hub will not do on
+ * A `DocHub` stand-in that can fail: the one thing the real hub will not do on
  * demand, and the thing "error containment" is a claim about.
  *
  * `failOn` names rooms whose `handleConnection` throws; `failCloseOn` names rooms
  * whose close handler throws during the fan-out; `throwOnMessage` names rooms
- * whose MESSAGE handler throws, which the real `DocHub` cannot be made to do
+ * whose message handler throws, which the real `DocHub` cannot be made to do
  * because it wraps its own handler in a try/catch (DocHub.js:112-118). That
- * wrapper is exactly why several of the mux's containment guards are unreachable
- * through the real hub, and why they are pinned against this one instead.
+ * wrapper is why several of the mux's containment guards are unreachable through
+ * the real hub, and why they are pinned against this one instead.
  */
 export class FlakyHub {
   constructor({ failOn = [], failCloseOn = [], throwOnMessage = [] } = {}) {
@@ -248,13 +244,13 @@ export class FlakyHub {
       if (this.throwOnMessage.has(room)) throw new Error(`message handler threw for ${docName}`);
       entry.received.push(payload);
     });
-    // A second handler on the same room, so "the try/catch is PER HANDLER" is an
+    // A second handler on the same room, so "the try/catch is per handler" is an
     // assertion rather than a reading of the loop.
     conn.on('message', (payload) => { entry.alsoReceived.push(payload); });
     conn.on('close', () => {
       entry.closeHandlerCalls += 1;
-      // ⚠ Imitates `DocHub._closeConn` in the detail that matters: it removes the
-      // connection from its own map BEFORE calling `conn.close()` (DocHub.js:167
+      // Imitates `DocHub._closeConn` in the detail that matters: it removes the
+      // connection from its own map before calling `conn.close()` (DocHub.js:167
       // then :170), so the re-entry that call causes is a no-op there. Without
       // that shape a fake cannot express what the mux's idempotence guard is for.
       if (entry.closed) return;
@@ -281,12 +277,12 @@ export class FlakyHub {
 // ============================================================ real server
 
 /**
- * An in-process server that routes exactly as `server/index.js` does: the REAL
- * `authorizeUpgrade`, the REAL `attachMux`, the REAL `DocHub`, and the legacy
+ * An in-process server that routes as `server/index.js` does: the real
+ * `authorizeUpgrade`, the real `attachMux`, the real `DocHub`, and the legacy
  * per-room route beside it so a test can prove the two reach the same document.
  *
- * Port 0: the OS picks. Nothing here can collide with a developer's own server,
- * and its data directory is its own temp directory, removed on `stop()`.
+ * Port 0: the OS picks, so nothing here can collide with a developer's own
+ * server, and its data directory is its own temp directory, removed on `stop()`.
  */
 export async function startMuxHub({
   serverKey = 'sk_harness',
@@ -356,13 +352,10 @@ export async function startMuxHub({
       for (const client of wss.clients) {
         try { client.terminate(); } catch { /* already gone */ }
       }
-      // ⚠ Every write this server still owes must land BEFORE the directory it
-      // writes into is removed. Without this the snapshot writes race `rmSync`,
-      // which on Windows fails against its own open handles and leaves the temp
-      // directory half-deleted — the leftover `sl-mux-*` directories a previous
-      // session reported after PASSING runs, not only failing ones. Reproduced:
-      // one directory per full run of this file, holding 176 of the four-phase
-      // test's 250 snapshots.
+      // Every write this server still owes must land before the directory it
+      // writes into is removed. Otherwise the snapshot writes race `rmSync`, which
+      // on Windows fails against their open handles and leaves `sl-mux-*` temp
+      // directories half-deleted, after passing runs as well as failing ones.
       //
       // `mux.shutdown()` rather than `mux.drained`: a client aborting is
       // asynchronous, so at this point the close event may not have fired yet and
@@ -382,13 +375,12 @@ export async function startMuxHub({
 }
 
 /**
- * Put `text` into a room with NO socket attached.
+ * Put `text` into a room with no socket attached.
  *
- * A test that measures what the server writes TOWARD a client must not first pay
+ * A test that measures what the server writes toward a client must not first pay
  * for a client that wrote it: `DocHub` echoes every update back to the connection
  * that sent it, so a seeding socket meets the same buffer bound as the socket
- * under test and dies of its own upload. Seeding the hub directly keeps the
- * measurement about one socket.
+ * under test and dies of its own upload.
  *
  * It reaches `DocHub._getDocState` because the hub exposes no other way to author
  * a document, and `DocHub.js` may not be modified to add one.
@@ -403,22 +395,19 @@ export function seedRoom(hub, docName, text, field = 'content') {
  * Count how many snapshot writes a real `DocHub` has in flight at once.
  *
  * The close fan-out's cost is one `_writeSnapshot` per room and its danger is how
- * many of those overlap — one open file descriptor each, against a hard,
- * process-wide limit. Nothing the hub exposes says that, and `DocHub.js` may not
- * be modified to make it say it, so the method is wrapped here. This is the
- * instrument the blocker was measured with: at the shipped room cap the
- * unbounded fan-out peaked at 8,192 concurrent writes, hit EMFILE, and left
- * 8,189 of 8,192 snapshots on disk.
+ * many of those overlap: one open file descriptor each, against a hard,
+ * process-wide limit (EMFILE). Nothing the hub exposes says that, and `DocHub.js`
+ * may not be modified to make it say it, so the method is wrapped here.
  *
  * Returns the counters plus `restore()`, so a test leaves the hub as it found it.
  */
 export function instrumentWrites(hub) {
-  // ⚠ Sit UNDER the write budget, never on top of it. `governSnapshotWrites`
-  // wraps `_writeSnapshot` too, and a counter wrapped around THAT would count
-  // writes that are waiting for a slot as though they were running — the exact
-  // number this instrument exists to measure. Both orders end up the same way:
-  // if the governor is already installed we replace its inner function, and if
-  // it is not, it will capture this counter as its inner when it installs.
+  // Sit under the write budget, never on top of it. `governSnapshotWrites` wraps
+  // `_writeSnapshot` too, and a counter wrapped around that would count writes
+  // waiting for a slot as though they were running, the very number this
+  // instrument measures. Both install orders end the same way: if the governor
+  // is already installed we replace its inner function, and if it is not, it
+  // will capture this counter as its inner when it installs.
   const governed = snapshotWriteGovernor(hub);
   const original = governed === undefined
     ? hub._writeSnapshot.bind(hub)
@@ -453,16 +442,15 @@ export function instrumentWrites(hub) {
 // ============================================================ MuxClient
 
 /**
- * The doc-free mux client the design is built on (spec §1.1 `RoomLedger`).
+ * A doc-free mux client.
  *
- * Per room it holds ONE thing: the encoded update bytes. A SyncStep1 is answered
+ * Per room it holds one thing: the encoded update bytes. A SyncStep1 is answered
  * from `Y.encodeStateVectorFromUpdate`, a SyncStep2 from `Y.diffUpdate`, and an
  * inbound update is folded in with `Y.mergeUpdates`. No `Y.Doc` is instantiated
- * for a room nobody is looking at — `textOf` hydrates one on demand purely so a
- * test can read the room, which is exactly the "hydrate, read, destroy" the
- * design budgets at 0.262 ms.
+ * for a room nobody is looking at; `textOf` hydrates one on demand so a test can
+ * read the room, then destroys it.
  *
- * It is also the hostile client: `sendFrame` will send ANY room string, and
+ * It is also the hostile client: `sendFrame` will send any room string, and
  * `stopReading` pauses the underlying socket so the server's send buffer grows.
  */
 export class MuxClient {
@@ -516,7 +504,7 @@ export class MuxClient {
 
   // ------------------------------------------------------------- hostile
 
-  /** Send a frame for ANY room string, valid or not. */
+  /** Send a frame for any room string, valid or not. */
   sendFrame(room, payload) {
     const frame = encodeMuxFrame(room, payload);
     this.bytesOut += frame.byteLength;
@@ -555,11 +543,11 @@ export class MuxClient {
   }
 
   /**
-   * Leave: a frame for `room` with an EMPTY payload.
+   * Leave: a frame for `room` with an empty payload.
    *
-   * Written through `sendFrame` rather than through `encodeMuxLeave`, so what the
-   * suite exercises is the bytes a frame with no payload actually has rather than
-   * an encoder that could agree with the server about the wrong thing.
+   * Written through `sendFrame` rather than through `encodeMuxLeave`, so the suite
+   * exercises the bytes a frame with no payload actually has rather than an
+   * encoder that could agree with the server about the wrong thing.
    */
   leave(room) {
     this.sendFrame(room, new Uint8Array(0));
@@ -582,10 +570,9 @@ export class MuxClient {
   }
 
   /**
-   * Arm a wait for the server's SyncStep2 on each room, BEFORE subscribing.
-   * Armed first on purpose: a Step2 that lands between subscribe and await is a
-   * lost wakeup, and that is exactly the flake a storm test would show as a
-   * timeout in a random room.
+   * Arm a wait for the server's SyncStep2 on each room, before subscribing: a
+   * Step2 that lands between subscribe and await would be a lost wakeup, which a
+   * storm test shows as a timeout in a random room.
    */
   expect(rooms) {
     return Promise.all(rooms.map((room) => new Promise((resolve) => {
@@ -637,7 +624,7 @@ export class MuxClient {
     const dec = decoding.createDecoder(payload);
     const messageType = decoding.readVarUint(dec);
     if (messageType === MESSAGE_AWARENESS) {
-      // A cold room drops awareness at ~zero cost (spec §2). Recorded, not applied.
+      // A cold room drops awareness at near-zero cost. Recorded, not applied.
       this.awareness.push(room);
       return;
     }
@@ -668,10 +655,9 @@ export class MuxClient {
 // ============================================================ legacy client
 
 /**
- * One room over the LEGACY per-room route, with a real `Y.Doc`, so the mixed
- * fleet claim can be tested rather than inferred: spec §10's own assumption list
- * says that claim "is inferred, not measured end to end" and that slice 1 should
- * add exactly this.
+ * One room over the legacy per-room route, with a real `Y.Doc`, so the claim
+ * that a mixed fleet of mux and per-room clients meets in the same document is
+ * measured end to end rather than inferred.
  */
 export class RoomClient {
   constructor(url) {

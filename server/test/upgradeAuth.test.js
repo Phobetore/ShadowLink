@@ -33,9 +33,9 @@ test('rejects a malformed URL with 400', () => {
   assert.equal(authorizeUpgrade(undefined, ok).code, 400);
 });
 
-// The two ids are now named predicates, because the P3 mux has to ask the same
-// questions at frame time rather than at upgrade time. These pin what they mean;
-// `mux.test.js` pins that the mux really is asking THESE and not a second copy.
+// The mux asks the same two questions at frame time rather than at upgrade time.
+// These pin what the predicates mean; `mux.test.js` pins that the mux asks these
+// and not a second copy.
 
 test('isValidDocId is the charset that makes a room name safe as a path segment', () => {
   for (const good of ['_tree', '_mux', 'n_AbCdEfGhIjKlMnOpQrStUv', 'a', 'A-b_C9', 'a'.repeat(300)]) {

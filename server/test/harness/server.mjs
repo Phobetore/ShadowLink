@@ -1,5 +1,5 @@
 // server/test/harness/server.mjs
-// Boot and tear down the REAL server process for the structural end-to-end
+// Boot and tear down the real server process for the structural end-to-end
 // suite. Everything the suite asserts travels over a real WebSocket into
 // `server/index.js`, so nothing here may stub any part of it.
 
@@ -29,15 +29,14 @@ function health(port) {
  * Start `server/index.js` on `port`, persisting into `dir` (a fresh temp
  * directory unless one is supplied, so a restart can reuse the same snapshots).
  *
- * `env` adds settings the case under test needs — a small `MAX_FILE_SIZE_MB`, a
- * short `INCOMPLETE_UPLOAD_TTL_HOURS` — read by the real `loadConfig`, so what is
- * exercised is the shipped configuration path and not a test-only injection.
+ * `env` adds settings the case under test needs (a small `MAX_FILE_SIZE_MB`, a
+ * short `INCOMPLETE_UPLOAD_TTL_HOURS`), read by the real `loadConfig`, so the
+ * shipped configuration path is what gets exercised.
  *
- * `entry` names a different module to run. There is exactly one caller and one
- * reason: `harness/legacy-server.mjs` is `server/index.js` as it stood before any
- * of the P3 work, run so that the client's fallback is proved against a server
- * that GENUINELY lacks the endpoint rather than against a flag. Everything else
- * gets the shipped entry point, which is the whole point of this harness.
+ * `entry` names a different module to run. Its only use is
+ * `harness/legacy-server.mjs`, a server without the `_mux` route, so the client's
+ * fallback is proved against a server that genuinely lacks the endpoint.
+ * Everything else gets the shipped entry point.
  */
 export async function startServer({ port, dir = null, env = {}, entry = null, stdio = 'ignore' }) {
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'sl-e2es-'));

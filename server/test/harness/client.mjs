@@ -1,20 +1,18 @@
 // server/test/harness/client.mjs
 // One simulated ShadowLink client for the structural end-to-end suite.
 //
-// Everything below the vault is REAL: the shipped `Bootstrap`, `VaultWatcher`,
+// Everything below the vault is real: the shipped `Bootstrap`, `VaultWatcher`,
 // `Reconciler`, `Deletions`, `PublishQueue`, `TreeDoc`, `TreeIndex`, `DiskIndex`,
-// `Tickets` and `DeviceState`, wired exactly as spec §4.1/§4.3/§4.5 describe. Only
-// the two ports are simulated, and only in the way the spec's §4.0 anticipates:
-// the vault is `FakeVault` (in-memory, case-insensitive, retains what it trashes)
-// and the doc port is a real WebSocket to the real server.
+// `Tickets` and `DeviceState`. Only the two ports are simulated: the vault is
+// `FakeVault` (in-memory, case-insensitive, retains what it trashes) and the doc
+// port is a real WebSocket to the real server.
 //
-// The one piece of fidelity this file adds over the Group B fakes is EVENT ECHO.
-// Obsidian fires `create` / `rename` / `delete` for the plugin's own vault
-// mutations, and those echoes are the whole reason tickets and invariant I8
-// exist. `WatchedVault` therefore feeds every mutation back through the watcher,
-// synchronously, exactly as Obsidian does — so a broken ticket or a
-// non-idempotent handler shows up here as an echo loop rather than as nothing at
-// all (Group C test 71).
+// What this file adds over the plain fakes is event echo. Obsidian fires
+// `create` / `rename` / `delete` for the plugin's own vault mutations, and those
+// echoes are why tickets and idempotent handlers exist. `WatchedVault` feeds
+// every mutation back through the watcher, synchronously, as Obsidian does, so a
+// broken ticket or a non-idempotent handler shows up as an echo loop rather than
+// as nothing at all.
 
 import {
   DESKTOP_FETCH_LIMITS, DESKTOP_MEMORY_CAP, DESKTOP_PASS_LIMITS, FakeVault,
@@ -44,7 +42,7 @@ function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 /**
  * `FakeVault` that reports its own mutations, the way Obsidian's vault does.
  *
- * The handler is invoked SYNCHRONOUSLY from the mutating call, because every
+ * The handler is invoked synchronously from the mutating call, because every
  * watcher handler consumes its suppression ticket before its first `await` — so
  * a delayed delivery would silently turn every ticket into a miss and hide the
  * echo-suppression behaviour this harness is meant to exercise.
@@ -89,14 +87,14 @@ class WatchedVault extends FakeVault {
   }
 
   /**
-   * The USER replacing an attachment's bytes — a re-export from an image editor,
+   * The user replacing an attachment's bytes: a re-export from an image editor,
    * a re-scan, a file copied over the old one.
    *
    * Obsidian has no in-place binary write and neither does `VaultPort`, so this
-   * goes in under the port surface (like `seed`) rather than through it: it is
-   * something that happened TO the vault, not something the plugin did. The
-   * plugin learns about it exactly as it does in production — from the `modify`
-   * event, and from the size and mtime it finds on the next pass.
+   * goes in under the port surface (like `seed`) rather than through it: it
+   * happened to the vault, the plugin did not do it. The plugin learns about it
+   * as it does in production, from the `modify` event and from the size and
+   * mtime it finds on the next pass.
    */
   async userWriteBinary(path, bytes) {
     const callCount = this.calls.length;
@@ -106,10 +104,10 @@ class WatchedVault extends FakeVault {
   }
 
   /**
-   * The USER removing something, by hand or through an external tool.
+   * The user removing something, by hand or through an external tool.
    *
    * It reaches the plugin as a bare `delete` event and nothing else: it must not
-   * appear in `trashed` (which is how a test proves the PLUGIN trashed a file)
+   * appear in `trashed` (which is how a test proves the plugin trashed a file)
    * and it must not appear in `calls` (which is how a test proves the plugin
    * mutated the vault at all).
    */
@@ -170,7 +168,7 @@ export class Client {
     this.eventErrors = [];
     /** Answers the first-sync modal. Tests may swap it out before `start()`. */
     this.decision = { proceed: true, shareLocalFiles: true };
-    /** Answer to §5.4's aggregated remote-delete dialog. */
+    /** Answer to the aggregated remote-delete dialog. */
     this.bulkChoice = 'apply';
 
     /** Every handler promise started by an echo, awaited by `drainEvents`. */
@@ -181,7 +179,7 @@ export class Client {
      * Per-item failures reported by the most recent reconcile pass.
      *
      * A pass that threw `RetryLater` on a content doc did not converge, it
-     * DEFERRED — the file it was asked to materialize is still missing and the
+     * deferred: the file it was asked to materialize is still missing and the
      * next pass is expected to fetch it. `settleAll` reads this so that it keeps
      * pumping instead of counting a deferral as a quiet round.
      */
@@ -204,7 +202,7 @@ export class Client {
     this.tree.observe((isLocal) => {
       if (isLocal) return;
       this.remoteTxns += 1;
-      this.dirty = true;                       // spec §4.3: mark dirty, schedule
+      this.dirty = true;
     });
 
     this.treeLink = new DocLink(server.url('_tree', workspace), this.tree.doc);
@@ -214,7 +212,7 @@ export class Client {
       flushTimeoutMs: docSyncTimeoutMs,
     });
 
-    // The REAL blob port, against the REAL server's HTTP routes on the same port
+    // The real blob port, against the real server's HTTP routes on the same port
     // the relay rides. `request` only counts what goes over it, so a test can
     // assert that publishing a conflicted copy uploads nothing.
     this.blobPatches = [];
@@ -228,9 +226,8 @@ export class Client {
       },
     });
 
-    // §7.4/§7.2's platform numbers are required arguments, and this suite is a
-    // desktop client: the shared constants below are the same values the engine
-    // used to fall back to, now said out loud.
+    // The platform limits are required arguments, and this suite is a desktop
+    // client, so it passes the shared desktop constants.
     this.publishQueue = new PublishQueue({
       ...DESKTOP_MEMORY_CAP,
       docs: this.docs,
@@ -296,9 +293,9 @@ export class Client {
       displayName: name,
       entries: () => this.tree.entries(),
       pendingDecision: () => this.watcher.pendingDecision,
-      // §3.5 rule 2: a local replacement is published, never quietly reverted.
+      // A local replacement is published, never quietly reverted.
       requeuePublish: (nodeId, intent) => { this.publishQueue.requeue(nodeId, intent); },
-      // Spec §4.5: tombstones stay off until bootstrap's first reconcile is done.
+      // Tombstones stay off until bootstrap's first reconcile is done.
       applyDeletions: (ctx) => (
         this.bootstrap.tombstonesEnabled ? this.deletions.apply(ctx) : Promise.resolve()
       ),
@@ -306,7 +303,7 @@ export class Client {
         for (const path of paths) await this.watcher.onCreate(path, 'f');
         await this.publishQueue.drain();
       },
-      // §3.5: the modify handler's hint about where to spend the re-hash budget.
+      // The modify handler's hint about where to spend the re-hash budget.
       takeDirtyPaths: () => this.watcher.takeDirtyPaths(),
       notice: (m) => this.notices.push(m),
     });
@@ -339,7 +336,7 @@ export class Client {
 
   // ---------------------------------------------------------- lifecycle
 
-  /** Spec §4.5. Returns the bootstrap result. */
+  /** Runs the bootstrap and returns its result. */
   async start() {
     this._eventsEnabled = true;
     const result = await this.bootstrap.run();
@@ -348,9 +345,9 @@ export class Client {
   }
 
   /**
-   * Spec §4.6, after a partition heals.
+   * Reconnect after a partition heals.
    *
-   * Reviving the socket is the PROVIDER's job, not `Bootstrap`'s: a client that
+   * Reviving the socket is the provider's job, not `Bootstrap`'s: a client that
    * is already `ready` short-circuits `onReconnect`, and in Obsidian the
    * y-websocket provider has reconnected on its own by the time the status
    * transition that calls this fires.
@@ -385,7 +382,7 @@ export class Client {
     let promise;
     if (ev.op === 'create') promise = this.watcher.onCreate(ev.path, ev.kind);
     else if (ev.op === 'rename') promise = this.watcher.onRename(ev.path, ev.oldPath, ev.kind);
-    // A modify is an optimization, never the mechanism: reconciler step 2.5 is a
+    // A modify is an optimization, never the mechanism: the reconciler does a
     // full recompute, so a client that hears nothing converges on the next pass.
     else if (ev.op === 'modify') promise = this.watcher.onModify(ev.path);
     else { this.watcher.onDelete(ev.path, ev.kind); promise = Promise.resolve(); }
@@ -436,7 +433,7 @@ export class Client {
     await this.drainEvents();
   }
 
-  /** Save over an attachment that is already there — the replace half of §3.5. */
+  /** Save over an attachment that is already there. */
   async userReplaceBinary(rel, bytes) {
     await this.vault.userWriteBinary(this.path(rel), bytes);
     await this.drainEvents();
@@ -452,7 +449,7 @@ export class Client {
     await this.drainEvents();
   }
 
-  /** Move a path out of the share entirely (spec §5.5). */
+  /** Move a path out of the share entirely. */
   async userMoveOutOfShare(fromRel, absoluteTo) {
     await this.vault.rename(this.path(fromRel), absoluteTo);
     await this.drainEvents();
@@ -526,7 +523,7 @@ export class Client {
     return this.derived().get(nodeId) ?? null;
   }
 
-  /** The live node whose STORED path is `rel`, or null. */
+  /** The live node whose stored path is `rel`, or null. */
   nodeAt(rel) {
     for (const [id, f] of this.tree.entries()) {
       if (isLive(f) && fold(relPath(f)) === fold(rel)) return id;
@@ -539,7 +536,7 @@ export class Client {
     const files = {};
     const folders = [];
     for (const entry of this.vault.list()) {
-      if (!entry.path.startsWith(`${SHARE_ROOT}/`)) continue;   // the root is not a node (I14)
+      if (!entry.path.startsWith(`${SHARE_ROOT}/`)) continue;   // the root is not a node
       if (entry.kind === 'd') folders.push(entry.path);
     }
     const snapshot = this.vault.snapshot();
@@ -556,7 +553,7 @@ export class Client {
   }
 
   /**
-   * Everything under the share as raw BYTES, hex-encoded so two clients can be
+   * Everything under the share as raw bytes, hex-encoded so two clients can be
    * compared with a plain deepEqual. Text would not do: a UTF-8 round trip is
    * exactly what an attachment must never go through.
    */
@@ -605,11 +602,10 @@ export class Client {
  * reconcile locally, nothing deferred to a later pass, and nothing new arriving
  * from the server.
  *
- * The clients handed here are ones the caller expects to be SYNCING. A client
- * that never got past `boot` mutates nothing and therefore looks perfectly quiet
- * — which is how a tree provider that failed to sync used to surface three
- * hundred lines later as "only 0 live nodes", a sentence about a symptom rather
- * than about the cause. Say the cause instead.
+ * The clients handed here must be syncing. A client that never got past `boot`
+ * mutates nothing and so looks quiet, and a tree provider that failed to sync
+ * would surface much later as a symptom ("only 0 live nodes"). This throws with
+ * the cause instead.
  */
 export async function settleAll(clients, { rounds = 25, waitMs = 60 } = {}) {
   for (const client of clients) {
@@ -635,11 +631,10 @@ export async function settleAll(clients, { rounds = 25, waitMs = 60 } = {}) {
       if (before !== after || client.dirty) changed = true;
       if (client.lastFailures.length > 0) deferred = true;
     }
-    // A pass that reported per-item failures changed nothing precisely BECAUSE
-    // it could not — a content doc that had not synced yet leaves the file it
-    // was going to write still missing. Reading that as quiet is what let this
-    // pump exit with a client half-materialized, and every assertion afterwards
-    // then described a state nobody was still waiting for.
+    // A pass that reported per-item failures may have changed nothing because it
+    // could not: a content doc that had not synced yet leaves the file it was
+    // going to write still missing. That is not quiet, and exiting on it would
+    // leave a client half-materialized.
     quietRounds = (changed || deferred) ? 0 : quietRounds + 1;
     // Two consecutive silent rounds: one for the local fixpoint, one to prove
     // nothing was still in flight when the first one ended.

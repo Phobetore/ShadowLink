@@ -20,30 +20,28 @@ export interface ShadowLinkSettings {
    */
   deviceId: string;
   /**
-   * Spec §7.5. Has the user said they do not want to be told again that new
-   * attachments would land outside the shared folder?
+   * Has the user said they do not want to be told again that new attachments
+   * would land outside the shared folder?
    *
    * It lives in the plugin's settings rather than in device state because it is a
-   * preference about a VAULT-GLOBAL Obsidian setting, and device state is
+   * preference about a vault-global Obsidian setting, and device state is
    * discarded whole whenever it names another device or another workspace — which
    * would re-open a dialog the user already dismissed, on a schedule they could
    * not predict.
    */
   attachmentFolderWarningDismissed: boolean;
   /**
-   * Force the previous, per-room connection for this vault instead of the
-   * multiplexed one (P3 spec §4).
+   * Force the per-room compatibility connection for this vault instead of the
+   * multiplexed one.
    *
-   * ⚠ THE LEVER, AND IT IS A LEVER BECAUSE THERE IS NO SOUND INFERENCE. A
-   * deployment can accept the `/_mux` upgrade and then carry nothing on it — a
-   * proxy that upgrades the socket and drops the frames, a tunnel that forwards
-   * the handshake and nothing after it. From inside the client that is
-   * indistinguishable from a path that is merely slow, and three rounds of
-   * arithmetic that tried to tell them apart each shipped a sentence telling a
-   * user their current server was old. So the client states what it measured and
-   * the person who knows their own deployment decides.
+   * A manual switch, because the client cannot infer the need. A deployment can
+   * accept the `/_mux` upgrade and then carry nothing on it: a proxy that upgrades
+   * the socket and drops the frames, a tunnel that forwards the handshake and
+   * nothing after it. From inside the client that is indistinguishable from a path
+   * that is merely slow, so the client states what it measured and the person who
+   * knows their own deployment decides.
    *
-   * It lives HERE rather than in `share` because the first three fields of
+   * It lives here rather than in `share` because the first three fields of
    * `ShareConfig` must be identical for every member of a workspace and this is a
    * fact about one device's path to the server. It is read once, when the runtime
    * starts, so turning it off returns to the multiplexed route on the next
@@ -64,9 +62,8 @@ export interface ShareConfig {
   serverKey: string;
   /**
    * Identical for every member of a workspace, and constrained by
-   * `WORKSPACE_ID_RE` in `src/tree/ids.ts` — which is where the client states that
-   * charset, once, for both the settings tab and the two filenames the id becomes.
-   * Restating the pattern here would make this a third copy to keep in step.
+   * `WORKSPACE_ID_RE` in `src/tree/ids.ts`, the one place the client states that
+   * charset, for both the settings tab and the two filenames the id becomes.
    *
    * `''` means "not configured yet"; `ShadowLinkPlugin.configured` reads it.
    */

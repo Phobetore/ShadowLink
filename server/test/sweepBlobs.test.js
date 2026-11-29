@@ -1,19 +1,18 @@
 // server/test/sweepBlobs.test.js
-// The offline orphan sweeper (spec §6.5, §11 C9).
+// The offline orphan sweeper.
 //
 // This is the only code in the project that removes a blob, so almost every test
-// below is about a REFUSAL. That is not defensiveness for its own sake: the
-// sweeper decides what to delete by reading a tree snapshot, and every way that
-// snapshot can be wrong — absent, truncated, empty, or simply older than the
-// uploads around it — produces the same wrong answer, "nothing references these
-// bytes", about a workspace that references all of them.
+// below is about a refusal. The sweeper decides what to delete by reading a tree
+// snapshot, and every way that snapshot can be wrong — absent, truncated, empty,
+// or simply older than the uploads around it — produces the same wrong answer,
+// "nothing references these bytes", about a workspace that references all of
+// them.
 //
-// The failure it is guarding against is specific and unrecoverable. A blob the
-// sweeper removes is a blob some peer's tree still names, and that peer's next
-// pass fetches nothing, writes nothing (I2) and reports the node as unavailable.
-// A missing file, never a corrupt one, and never a delete — but a missing file is
-// still somebody's diagram, so the bar for removing one is a tree that has
-// PROVED it is complete and current.
+// That failure is unrecoverable. A blob the sweeper wrongly removes is a blob
+// some peer's tree still names, and that peer's next pass fetches nothing, writes
+// nothing and reports the node as unavailable. A missing file, never a corrupt
+// one, and never a delete — but a missing file is still somebody's diagram, so
+// the bar for removing one is a tree that has proved it is complete and current.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,8 +115,8 @@ async function withDir(fn) {
 
 // ---------------------------------------------------------------- the refusals
 
-// ⚠ The default. An admin tool whose first run deletes things is a tool people
-// run once, by accident, on the wrong directory.
+// An admin tool whose first run deletes things is a tool people run once, by
+// accident, on the wrong directory.
 test('--dry-run is the default: nothing moves unless apply is asked for', async () => {
   await withDir(async (dir) => {
     const orphan = sha256('orphan');
@@ -133,7 +132,7 @@ test('--dry-run is the default: nothing moves unless apply is asked for', async 
   });
 });
 
-// ⚠ An absent snapshot is the most dangerous input there is: every blob in the
+// An absent snapshot is the most dangerous input there is: every blob in the
 // workspace looks unreferenced, so a sweeper that treated it as "an empty tree"
 // would empty the store.
 test('a workspace with no tree snapshot is refused whole', async () => {
@@ -165,7 +164,7 @@ test('an unparseable tree snapshot is refused whole', async () => {
   });
 });
 
-// ⚠ Zero nodes and "every blob is an orphan" are the same sentence. A tree that
+// Zero nodes and "every blob is an orphan" are the same sentence. A tree that
 // decodes but holds nothing is a snapshot that was truncated, or written before
 // the first node, or belongs to a workspace whose id was mistyped.
 test('a tree that decodes to zero nodes is refused whole', async () => {
@@ -180,7 +179,7 @@ test('a tree that decodes to zero nodes is refused whole', async () => {
   });
 });
 
-// ⚠ The staleness guard. A snapshot is written on a 2 s debounce, so one that is
+// The staleness guard. A snapshot is written on a 2 s debounce, so one that is
 // an hour behind the uploads beside it is not a snapshot of this workspace's
 // current state — and every node minted since is invisible to the scan.
 test('a tree snapshot older than the blobs beside it is refused', async () => {
@@ -211,7 +210,7 @@ test('a note snapshot newer than the tree snapshot is refused too', async () => 
   });
 });
 
-// ⚠ A refusal an operator cannot act on is a refusal they learn to ignore, and
+// A refusal an operator cannot act on is a refusal they learn to ignore, and
 // this one is easy to misread: it fires on a doc snapshot, and typing in a note
 // mints no nodes, so "the tree is stale" is not what the operator did wrong.
 // Name the file, print both clocks, and say in one line what rewrites the tree.
@@ -236,8 +235,8 @@ test('the staleness refusal names the file that tripped it, both times, and what
 // written in the same instant and a sweeper that refused on a second of skew
 // would refuse for ever.
 //
-// ⚠ The fixture has to put the newest artefact AFTER the tree, or the comparison
-// is false by a margin of months and the constant is never exercised: this pair
+// The fixture has to put the newest artefact after the tree, or the comparison is
+// false by a margin of months and the constant is never exercised: this pair
 // straddles STALENESS_SLACK_MS by a second either way, so changing it in either
 // direction turns one of them red.
 test('a snapshot a second inside the hour of slack is accepted', async () => {
@@ -270,7 +269,7 @@ test('a snapshot a second outside the hour of slack is refused', async () => {
   });
 });
 
-// ⚠ A `b` this build cannot parse is bytes it cannot account for. Guessing is
+// A `b` this build cannot parse is bytes it cannot account for. Guessing is
 // how a future reference format turns into a mass deletion of everything using it.
 test('a blob reference this build cannot parse refuses the workspace', async () => {
   await withDir(async (dir) => {
@@ -288,10 +287,10 @@ test('a blob reference this build cannot parse refuses the workspace', async () 
 
 // ---------------------------------------------------------------- what it keeps
 
-// ⚠ The clause the whole design of §5 depends on. A tombstoned node's bytes are
-// exactly the bytes a resurrect needs, an undelete from `.trash` needs, and the
-// `proven` probe asks about before it removes anybody's local copy. Counting them
-// as dead makes every one of those silently impossible.
+// A tombstoned node's bytes are exactly the bytes a resurrect needs, an undelete
+// from `.trash` needs, and the `proven` probe asks about before it removes
+// anybody's local copy. Counting them as dead makes every one of those silently
+// impossible.
 test('a hash named by a TOMBSTONED node is live', async () => {
   await withDir(async (dir) => {
     const dead = sha256('dead');
@@ -322,9 +321,8 @@ test('an orphan younger than the TTL is left alone', async () => {
   });
 });
 
-// §6.5: `parent` is CAUSAL METADATA, not a retention promise. Pinning every
-// ancestor for ever is precisely the unbounded growth the in-tree revision log
-// was rejected for.
+// `parent` is causal metadata, not a retention promise: pinning every ancestor
+// for ever is unbounded growth.
 test('an ancestor named only by a parent hash is not retained', async () => {
   await withDir(async (dir) => {
     const current = sha256('v2');
@@ -343,7 +341,7 @@ test('an ancestor named only by a parent hash is not retained', async () => {
 });
 
 // Isolation: one workspace's tree says nothing about another's bytes, and the
-// store keeps them apart by design (§6.5).
+// store keeps them apart by design.
 test('a hash live in one workspace does not keep it alive in another', async () => {
   await withDir(async (dir) => {
     const shared = sha256('shared');
@@ -361,7 +359,7 @@ test('a hash live in one workspace does not keep it alive in another', async () 
 
 // ---------------------------------------------------------------- what it moves
 
-// ⚠ `.attic` FIRST, and only then unlinked. The gap between the two is the only
+// `.attic` first, and only then unlinked. The gap between the two is the only
 // chance anybody gets to notice that the sweeper was wrong — an admin who reads
 // the report, or a peer that comes back and finds its attachment unavailable.
 test('an orphan past the TTL moves to .attic, and is not unlinked in the same run', async () => {
@@ -395,12 +393,12 @@ test('an attic entry past a FURTHER TTL is unlinked', async () => {
   });
 });
 
-// ⚠ The second TTL protects nothing unless the unlink pass looks again. The
-// scenario is an operator who swept against a tree restored from a stale backup,
-// condemned bytes that were never dead, then put the right snapshot back and left
-// the cron running: every later run reads a tree that names those hashes, and if
-// it does not consult that answer, the age test alone removes them. For an
-// attachment no peer ever fetched, the store's copy was the only copy.
+// The second TTL protects nothing unless the unlink pass looks again. An operator
+// who swept against a tree restored from a stale backup condemned bytes that were
+// never dead; once the right snapshot is back, every later run reads a tree that
+// names those hashes, and if it does not consult that answer, the age test alone
+// removes them. For an attachment no peer ever fetched, the store's copy was the
+// only copy.
 test('an attic entry the tree names again is never unlinked, and is reported', async () => {
   await withDir(async (dir) => {
     const back = sha256('condemned by mistake');
@@ -415,7 +413,7 @@ test('an attic entry the tree names again is never unlinked, and is reported', a
   });
 });
 
-// It is reported the FIRST time it is noticed, not on the run that would finally
+// It is reported the first time it is noticed, not on the run that would finally
 // have removed it — the whole value of the report is that a human reads it while
 // there is still something to save.
 test('a live attic entry is reported even while it is younger than the TTL', async () => {
@@ -433,7 +431,7 @@ test('a live attic entry is reported even while it is younger than the TTL', asy
 
 // ---------------------------------------------------------------- when a move fails
 
-// ⚠ One rejecting call must not cost the operator the record of everything the
+// One rejecting call must not cost the operator the record of everything the
 // run already did. `rename` and `utimes` on this path are exactly the calls
 // Windows fails transiently when a scanner holds a handle, and an unhandled
 // rejection unwinds out of `main` before a single line is printed.
@@ -461,7 +459,7 @@ test('a move that cannot stamp its clock is reported, and the run carries on', a
   });
 });
 
-// ⚠ `renameWithRetry`'s default cleanup is `rm(from)` — right for `_finalize`,
+// `renameWithRetry`'s default cleanup is `rm(from)` — right for `_finalize`,
 // where the source is a `.part`, and catastrophic here, where the source is the
 // object itself. An exhausted retry must leave the blob alone.
 test('a rename that never succeeds leaves the object in the store, not deleted', async () => {
@@ -482,7 +480,7 @@ test('a rename that never succeeds leaves the object in the store, not deleted',
   });
 });
 
-// The attic entry's mtime is the ONLY record of when the bytes were condemned,
+// The attic entry's mtime is the only record of when the bytes were condemned,
 // and a move that lands without it is unlinkable on the next run with no second
 // grace period at all. So the stamp is not allowed to be the step that fails
 // after the point of no return.

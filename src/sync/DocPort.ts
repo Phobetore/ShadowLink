@@ -1,10 +1,10 @@
 // src/sync/DocPort.ts
-// Access to a note's content document without a CodeMirror binding (spec §4.0).
+// Access to a note's content document without a CodeMirror binding.
 //
 // "Headless" matters: the publish queue and the materializer need a document's
-// text while the note is NOT open in an editor. Reusing the editor's binding for
-// that would mean writing under a live `yCollab` session, which invariant I7
-// forbids — Obsidian's external-change reload gets translated into Y.Text ops and
+// text while the note is not open in an editor. Reusing the editor's binding for
+// that would mean writing under a live `yCollab` session, which must never
+// happen: Obsidian's external-change reload gets translated into Y.Text ops and
 // broadcast to every peer as a whole-document overwrite.
 //
 // Like VaultPort, this file must stay free of `obsidian` imports.
@@ -21,8 +21,8 @@ export interface DocPort {
   /**
    * Open `room` without an editor binding.
    *
-   * `synced` reports whether a GENUINE provider sync event was observed. A timeout
-   * is not a sync (invariant I3/I4): callers must branch on this flag, because
+   * `synced` reports whether a genuine provider sync event was observed. A timeout
+   * is not a sync: callers must branch on this flag, because
    * seeding on a timeout produces a doubled document on reconnect — the local
    * insert and the server's existing items are disjoint Yjs insertions and both
    * survive the merge.
@@ -31,8 +31,8 @@ export interface DocPort {
 
   /**
    * Write `text` into the document only if it is still empty; returns false and
-   * changes nothing otherwise. This emptiness check is the guard behind invariant
-   * I5 — concurrent seeding concatenates both copies into every peer's note.
+   * changes nothing otherwise. This emptiness check is the guard against
+   * concurrent seeding, which concatenates both copies into every peer's note.
    */
   insertIfEmpty(handle: DocHandle, text: string): Promise<boolean>;
 
@@ -41,8 +41,8 @@ export interface DocPort {
    * handle have been acknowledged by the server, `false` when that confirmation
    * did not arrive in time.
    *
-   * Invariant I17 is why this returns a boolean rather than `void`. The publish
-   * queue advances two watermarks after seeding — the node's `s` flag and this
+   * It returns a boolean rather than `void` because the publish queue advances
+   * two watermarks after seeding — the node's `s` flag and this
    * device's `contentHash` — and both are claims that the workspace now holds the
    * content. Advancing them on an update that is still sitting in an outbound
    * buffer means the node reads as published on a machine that then loses the

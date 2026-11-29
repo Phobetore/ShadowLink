@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newNodeId, treeRoom, noteRoom, NODE_ID_RE, DOC_RE, isValidWorkspaceId } from './ids.ts';
 
-// Spec test A17
 test('newNodeId is 22 chars of [A-Za-z0-9] and collision-free over 100k draws', () => {
   const seen = new Set<string>();
   for (let i = 0; i < 100_000; i++) {
@@ -21,7 +20,7 @@ test('noteRoom and treeRoom satisfy the server DOC_RE', () => {
 
 // ---------------------------------------------------------------- workspace id
 //
-// The workspaceId is the one id a HUMAN types, and it is used as a filename on
+// The workspaceId is the one id a human types, and it is used as a filename on
 // both sides: `state-<id>-<device>.json` and `tree-<id>.bin` in the plugin's own
 // directory here, and the snapshot name over there. The server states the rule
 // independently and answers 400; these are the client's own statement of it.
@@ -32,7 +31,7 @@ test('a workspace id is letters, digits, _ or -, and at most 64 of them', () => 
   }
 
   for (const bad of [
-    // The empty string is refused HERE and means "not configured yet" to callers;
+    // The empty string is refused here and means "not configured yet" to callers;
     // deciding that is `configured`'s job and the settings tab's, not the charset's.
     '',
     'x'.repeat(65),
@@ -53,7 +52,7 @@ test('no usable workspace id can name a directory, a parent, or a hidden file', 
     assert.ok(!isValidWorkspaceId(bad), `${JSON.stringify(bad)} is refused`);
   }
 
-  // And nothing that IS usable carries any of the characters a path is built out
+  // And nothing that is usable carries any of the characters a path is built out
   // of, whatever else it contains.
   for (const ok of ['a', 'Z9', 'team-alpha_2', '-'.repeat(64), '_'.repeat(64)]) {
     assert.ok(isValidWorkspaceId(ok));
@@ -68,7 +67,6 @@ test('rooms are distinguishable and parse back', () => {
   assert.notEqual(noteRoom(id), treeRoom());
 });
 
-// Spec test A18 — the namespace proof, executed rather than asserted on paper.
 test('a P0 path-derived docId can never collide with the _tree or n_ namespace', () => {
   const b64url = (s: string): string => {
     const bytes = new TextEncoder().encode(s);

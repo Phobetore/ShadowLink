@@ -107,7 +107,7 @@ test('document state persists across hub restarts', async () => {
   rmSync(dir, { recursive: true });
 });
 
-// ============================================================ spec §1.5 — durability
+// ============================================================ durability
 
 const SNAP = (dir, docName) => join(dir, 'yjs', `${docName}.bin`);
 
@@ -160,7 +160,6 @@ test('the snapshot file is never observed truncated while it is being rewritten'
   rmSync(dir, { recursive: true });
 });
 
-// Spec §10 Group C, test 79.
 test('500 updates inside the debounce window produce fewer than 10 writes, and the final snapshot is correct', async () => {
   const dir = tempDir();
   const hub = new DocHub(dir, { persistDebounceMs: 2000 });
@@ -262,13 +261,13 @@ test('flushAllSync writes every resident doc atomically', async () => {
   rmSync(dir, { recursive: true });
 });
 
-// ── Windows rename contention (found by CI on windows-latest) ────────────────
+// ── Windows rename contention ───────────────────────────────────────────────
 //
 // POSIX rename over an existing path cannot fail because somebody is reading the
 // destination. Windows can: a concurrent reader, an antivirus scan or a backup
 // agent holding the snapshot open makes the replace fail with EPERM/EACCES/EBUSY.
 // Without a retry the snapshot silently keeps its previous contents and a `.tmp`
-// is left beside it — a server stopped soon after loses that state.
+// is left beside it, so a server stopped soon after loses that state.
 
 test('a transient rename failure is retried and the snapshot still lands', async () => {
   const dir = tempDir();
