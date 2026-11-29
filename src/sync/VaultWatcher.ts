@@ -41,7 +41,7 @@ import {
 } from '../tree/constants.ts';
 import { DIR_SENTINEL, deriveTree, type DerivedTree } from '../tree/TreeIndex.ts';
 import {
-  fold, hashOf, hashOfBytes, isUnderDir, nodeKindOf, relPath, splitRel, validateRel,
+  fold, hashOf, hashOfBytes, isLive, isUnderDir, nodeKindOf, relPath, splitRel, validateRel,
 } from '../tree/paths.ts';
 import type { NodePatch, TreeDoc } from '../tree/TreeDoc.ts';
 import type { NodeFields, NodeKind } from '../tree/types.ts';
@@ -346,6 +346,10 @@ export class VaultWatcher {
     // APPEARS, where a size is not yet meaningful. The record self-heals in
     // reconciler step 6, which stats it once per pass with the bytes at rest.
     if (this.isOversized(path)) return;
+    // Already the file of a live node, even one the tree has since moved: a second
+    // node here would fork it.
+    const bound = this.boundId(path);
+    if (bound !== undefined && this.isLiveNode(bound)) return;
 
     const idx = this.index();
     const key = fold(rel);
@@ -950,8 +954,11 @@ export class VaultWatcher {
     const queued = [...this.pending];
     this.pending.length = 0;
     for (const event of queued) {
-      if (event.op === 'create') await this.onCreate(event.path, event.kind);
-      else if (event.op === 'rename') await this.onRename(event.path, event.oldPath, event.kind);
+      if (event.op === 'create') {
+        // A file that is no longer there has nothing left to adopt.
+        if (await this.goneSince(event.path)) continue;
+        await this.onCreate(event.path, event.kind);
+      } else if (event.op === 'rename') await this.onRename(event.path, event.oldPath, event.kind);
       else if (event.op === 'modify') await this.onModify(event.path);
       else this.onDelete(event.path, event.kind);
     }
@@ -1029,6 +1036,21 @@ export class VaultWatcher {
       if (fold(bound) === key) return id;
     }
     return undefined;
+  }
+
+  private isLiveNode(id: string): boolean {
+    const f = this.deps.tree.get(id);
+    return f !== null && isLive(f);
+  }
+
+  /** True only on a definite "not there": an `exists` that throws could not look. */
+  private async goneSince(path: string): Promise<boolean> {
+    try {
+      return !(await this.deps.vault.exists(path));
+    } catch (err) {
+      this.lastFailure = err;
+      return false;
+    }
   }
 
   // ---------------------------------------------------------- scope

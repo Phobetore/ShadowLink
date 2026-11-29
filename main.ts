@@ -1097,6 +1097,9 @@ class SyncRuntime {
   }
 
   private async runReconcile(): Promise<void> {
+    // No pass until the bootstrap is ready: the first sync is not confirmed yet,
+    // or sync is paused. The bootstrap pass covers what arrived meanwhile.
+    if (this.bootstrap.phase !== 'ready') return;
     if (this.reconcileRunning) {
       this.reconcileDirty = true;
       return;

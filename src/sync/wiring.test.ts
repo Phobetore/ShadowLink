@@ -735,6 +735,15 @@ test('a download a person asks for is not held back by an earlier failure\'s run
   assert.ok(retry !== -1 && retry < body.indexOf('reconcile('));
 });
 
+// A remote change arriving while the first-sync dialog is open schedules a pass
+// like any other. Run then, it writes files the user has not agreed to receive.
+test('no scheduled pass runs before the bootstrap is ready', () => {
+  const run = block('\n  private async runReconcile(): Promise<void> {', 'main.ts no longer has runReconcile');
+  const gate = run.indexOf("if (this.bootstrap.phase !== 'ready') return;");
+  assert.notEqual(gate, -1, 'the driver must ask the bootstrap first');
+  assert.ok(gate < run.indexOf('this.reconciler.reconcile('), 'before it runs anything');
+});
+
 test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
 });

@@ -660,6 +660,24 @@ test('a warm start with something to upload still asks', async () => {
   assert.deepEqual(h.confirms[0].upload, [`${SHARE}/new note.md`]);
 });
 
+// A peer renamed a note and an image while this device was closed. Both files are
+// still at their old paths here, bound to their nodes: they are not new local
+// files, and sharing them would mint a second node for each.
+test('a file bound to a live node the tree has since moved is never offered for upload', async () => {
+  const h = makeHarness();
+  const note = seededNode(h.tree, 'renamed.md');
+  const img = blobNode(h.tree, 'renamed.png', 4);
+  h.vault.seed(`${SHARE}/old.md`, 'f', 'body');
+  h.vault.seedBinary(`${SHARE}/old.png`, new Uint8Array([1, 2, 3, 4]));
+  warmState(h.port, { materialized: { [note]: `${SHARE}/old.md`, [img]: `${SHARE}/old.png` } });
+
+  const result = await h.boot.run();
+
+  assert.deepEqual(result.buckets.upload, []);
+  assert.deepEqual(h.confirms, [], 'nothing new to share, so nothing to ask');
+  assert.equal(result.outcome, 'ready');
+});
+
 // ================================================================ steps 9-10
 
 test('the phase reaches ready before the bootstrap reconcile, and events replay after it', async () => {

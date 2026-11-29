@@ -496,19 +496,27 @@ export class Bootstrap {
     // mapping does not reliably distribute over concatenation.
     const claimedFold = new Set<string>();
     const deadFold = new Set<string>();
-    for (const [, f] of entries) {
+    const liveIds = new Set<string>();
+    for (const [id, f] of entries) {
       if (!validateRel(f.d, f.n, f.k)) continue;         // invalid: never acted on at all (I10)
       const path = this.vaultPathOf(relPath(f));
       // A LIVE node's stored path counts as claimed even when the node is
       // unseeded or a directory: the question here is "does the tree already
       // have a node here?", which is about identity, not materialization.
-      if (isLive(f)) claimedFold.add(fold(path));
-      else deadFold.add(fold(path));
+      if (isLive(f)) {
+        claimedFold.add(fold(path));
+        liveIds.add(id);
+      } else deadFold.add(fold(path));
     }
     // ...plus the collision-suffixed paths files actually land on, and every
     // folder the tree implies.
     for (const rel of derived.files.values()) claimedFold.add(fold(this.vaultPathOf(rel)));
     for (const rel of derived.folders) claimedFold.add(fold(this.vaultPathOf(rel)));
+    // ...plus every file this device has bound to a live node. A peer may have
+    // moved the node while this device was away; the file is still that node's.
+    for (const [id, path] of Object.entries(this.deps.state.data.materialized)) {
+      if (liveIds.has(id)) claimedFold.add(fold(path));
+    }
 
     const declined = new Set(this.deps.state.data.declinedPaths);
     const rootDepth = this.shareRoot.split('/').length;
