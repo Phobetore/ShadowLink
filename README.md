@@ -204,7 +204,7 @@ shipped, and the load-bearing ones are enforced rather than intended:
 - **The engine runs without Obsidian at all.** Everything touching the vault, the
   network or the Obsidian API goes through a port with an in-memory fake, which is
   what makes the next line possible.
-- **1,431 automated tests** — 183 for the server, 1,248 for the client — plus **88
+- **1,436 automated tests** — 183 for the server, 1,253 for the client — plus **89
   end-to-end scenarios** against the real server process over real WebSockets.
   Twenty of those drive three simulated clients through 200 random operations across
   two network partitions, on a different seed each time, then assert that all three
