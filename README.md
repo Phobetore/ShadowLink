@@ -14,10 +14,10 @@ decide later what my notes are worth. This one asks for a folder. No account, no
 telemetry, no seat count, no hosted version — GPL-3.0-or-later, self-hosted from
 the first minute.
 
-> **Before you install it.** The engine has been under test for months; the plugin
-> was first opened inside a real Obsidian this week, and that session found three
-> bugs in twenty minutes. [Where it is today](#where-it-is-today) names all three,
-> what fixing them cost, and what they could not reach. Read it before you decide.
+> **Before you install it.** The engine has been under test for months; running the
+> plugin inside a real Obsidian found bugs no headless test could see, and some of
+> what it found is not fixed yet. [Where it is today](#where-it-is-today) says what
+> has been measured to work and what does not work yet. Read it before you decide.
 
 ---
 
@@ -73,6 +73,9 @@ so that one does ask, and the default answer is to put it back where it was.
 **Notes.** Every `.md` file in the share is a [Yjs](https://yjs.dev) document. Two
 people in the same paragraph is a solved problem there: edits merge, nobody
 overwrites anybody, and each cursor carries the name and colour its owner chose.
+Undo is yours alone: Ctrl+Z, the Edit menu, or another plugin asking the editor to
+undo takes back what you typed on this device and never what the other person
+typed. A shared note's undo history starts empty each time you open it.
 
 **Structure.** The folder's shape is a shared document too, so creates, renames,
 moves and deletes converge for everybody, empty folders included. What makes that
@@ -94,7 +97,10 @@ the file, ask the server whether it already holds that hash, upload only if it d
 not. Publishing a file the server has seen before uploads nothing, and answering
 "is my copy current?" for two thousand attachments costs two thousand `stat`s and
 no network. Large ones wait to be asked for rather than arriving while you are not
-looking; the ceilings are [below](#what-it-does-not-do).
+looking; the ceilings are [below](#what-it-does-not-do). Measured between two
+Obsidian windows on one machine and a local server: a 53 KB image was on the other
+disk, byte for byte and showing in the note that embeds it, in under a second, and
+a 95 MB file reached the server in two and a half.
 
 **And some things never cross at all**, better known now than found later:
 dot-files and dot-folders inside the share, files with no extension or an extension
@@ -127,14 +133,15 @@ burndown.png (deleted by Ann 2026-08-24).png
 Ignorance always resolves to keeping your file.
 
 On top of that sits a circuit breaker. If more than ten deletions arrive within ten
-minutes, if one batch adds up to more than 100 MB, or if any arrive on the first
-pass after Obsidian starts, everything stops and one dialog appears. The byte
-condition exists because one 200 MB video is at least as consequential as eleven
-notes, and a count alone waves it straight through. The first-pass condition is
-unconditional because a week of somebody else's reorganising, arriving while you
-were away, is exactly what you cannot undo by hand. The dialog's default action is
-to keep your files; so is Escape, and so is closing the window. A file you chose to
-keep stays kept.
+minutes, or if one batch adds up to more than 100 MB, everything stops and one
+dialog appears. The byte condition exists because one 200 MB video is at least as
+consequential as eleven notes, and a count alone waves it straight through.
+Deletions that arrived while you were away are counted the same way when you next
+start Obsidian: a week of somebody else's reorganising trips the count, but ten or
+fewer are applied without a question, each to the trash or to a rescue like any
+other.
+The dialog's default action is to keep your files; so is Escape, and so is closing
+the window. A file you chose to keep stays kept.
 
 The same instinct runs the other way. A file that is missing, a document that will
 not sync, a folder that cannot be listed, a request that failed — none of those is
@@ -146,10 +153,11 @@ than 25 asks first, defaulting to decline, after which the next pass puts them b
 
 ## When two of you change the same thing
 
-Notes merge, so the question is only ever about attachments, and an attachment
-cannot merge. If two people replace the same one at once, or if ShadowLink cannot
-establish whose version came first, the copy that lands last in the shared document
-keeps the name and the other is renamed where it stands:
+What two people type into a note merges, so the first question is about
+attachments, and an attachment cannot merge. If two people replace the same one at
+once, or if ShadowLink cannot establish whose version came first, the copy that
+lands last in the shared document keeps the name and the other is renamed where it
+stands:
 
 ```
 burndown (conflicted copy — Ann, a71c4013).png
@@ -163,23 +171,27 @@ rearranging one canvas at the same time fork it. When two files end up claiming 
 same name, one keeps it and the other gains a ` (2)` suffix — arbitrarily, and
 identically for everybody.
 
-There is one moment a note is not merged: when the copy on your disk differs from
-the shared document, most often the first time you join. The workspace version wins
-on disk, and yours is saved whole into `ShadowLink Recovered/` rather than
-concatenated with it. Otherwise, coming back after a week away needs nothing from
-you — what changed while you were gone arrives, what you did meanwhile is shared,
-and a note somebody renamed is where they left it.
+A note is not merged when the copy on your disk differs from the shared document
+in a way this device cannot account for: most often the first time you join, and
+also after an edit made outside the editor or after quitting Obsidian while
+offline, both [below](#what-it-does-not-do). The workspace version wins on disk,
+and yours is saved whole into `ShadowLink Recovered/` rather than concatenated with
+it, with a notice naming the file. Coming back after a week away, the notes and
+files the others created are there, a note somebody renamed is where they left it,
+and their deletions go through the rules above. A note they only edited keeps its
+old text on your disk until you open it.
 
 ## Why any of this should be believed
 
 Everything above is a claim about code you have not read, made by the person who
 wrote it. Here is what stands behind it.
 
-The engine is built against eighteen numbered invariants. The first two set the
-tone:
+The engine is built against a short list of rules, and
+[CONTRIBUTING.md](CONTRIBUTING.md#the-rules-that-are-not-negotiable) has the ones a
+change may not break. The first two set the tone:
 
-> **I1 — No irreversible destruction, ever.**
-> **I2 — Absence of evidence is never a delete.**
+> **No irreversible destruction, ever.**
+> **Absence of evidence is never a delete.**
 
 They are not aspirations at the top of a design document. Each exists because a
 specific failure was found without it, several of them in products that had already
@@ -192,7 +204,7 @@ shipped, and the load-bearing ones are enforced rather than intended:
 - **The engine runs without Obsidian at all.** Everything touching the vault, the
   network or the Obsidian API goes through a port with an in-memory fake, which is
   what makes the next line possible.
-- **879 automated tests** — 123 for the server, 756 for the client — plus **50
+- **1,431 automated tests** — 183 for the server, 1,248 for the client — plus **88
   end-to-end scenarios** against the real server process over real WebSockets.
   Twenty of those drive three simulated clients through 200 random operations across
   two network partitions, on a different seed each time, then assert that all three
@@ -200,20 +212,20 @@ shipped, and the load-bearing ones are enforced rather than intended:
   `npm run test:e2e:structural` print the counts; do not take mine.
   [![tests](https://img.shields.io/github/actions/workflow/status/Phobetore/ShadowLink/ci.yml?branch=master&label=tests&style=flat-square)](https://github.com/Phobetore/ShadowLink/actions/workflows/ci.yml)
 - **The tests are checked by breaking the code on purpose.** A change is probed by
-  mutating one line and confirming a test dies. Every slice of this project found at
-  least one test that was testing nothing.
+  mutating one line and confirming a test dies. More than once, that has found a
+  test here that was testing nothing.
 
 That last habit is also how I know what the number above is worth, which is the
 next section.
 
 ## Where it is today
 
-All of that testing runs headless, deliberately. It also means that until this week
+All of that testing runs headless, deliberately. It also meant that for a long time
 the plugin itself had never been opened inside a real Obsidian.
 
 Then two vaults, two windows, twenty minutes. It found three bugs. The first is
 worth writing out in full, because it is the honest answer to "how much do 879
-tests actually prove?"
+tests actually prove?", which is how many there were that day.
 
 One vault sat quietly displaying an earlier revision of a note both people had
 open — 166 characters on screen where the shared document held 184. Every remote
@@ -239,36 +251,55 @@ travels. Separately, each device recorded the *other* device's copy as its water
 for what it held locally, and that watermark is what the deletion path consults when
 choosing between the vault trash and a rescue.
 
-All three are fixed, and the editor bind has left the "cannot be tested without a
-GUI" category it never belonged in. That took seven rounds, six of which were
-thrown away: the first attempt destroyed characters typed while a note was
-opening, the next disabled the retry loop it depended on, another wrote U+FFFD
-into the shared document whenever somebody swapped one emoji for another, and
-two more added a guard that guessed. **Every one of those was caught before it
-shipped, and every one was caught by running something rather than by reading**
-— which is the same lesson as the original bug, learned five more times.
+All three are fixed. Running the plugin in Obsidian has been the habit since: two
+windows of Obsidian 1.15.1 on one Windows machine, a local server, and scripts that
+type, click, rename and read both disks. It kept finding what the suite could not.
+Each fix below was checked the same way, the failure reproduced on the build before
+it and the same scenario passing with it:
 
-What survived is smaller than what was tried. The two rounds that held were the
-two that deleted a mechanism rather than adding one.
+- **Undo is yours.** Ctrl+Z used to take back the other person's text, for
+  everybody. Every way of undoing now moves only what you typed on this device.
+- **A note opened in a split, a new tab or through a link is shared.** It used to
+  stay unconnected, so both people typed blind and, at the next click, one of them
+  saw their text replaced and moved to a copy. Every way of opening a note that was
+  tried now connects it within a third of a second.
+- **Attachments cross.** None had ever left a device inside Obsidian. The figures
+  are [above](#what-crosses).
+- **The status bar tells the truth.** It said `synced` through a whole server
+  outage. It now says `offline` within about five seconds of losing the server
+  (about thirty when the link goes silent without closing), and `attachments
+  failing` when a transfer keeps failing, naming the file and the reason. An upload
+  that keeps failing gets one notice, not one per retry, and none while the bar
+  already says `offline`.
+- **The first-sync dialog means what it says.** Files used to land in a vault whose
+  owner had not pressed *Start syncing* yet, or had pressed Cancel. Nothing is
+  written now until they press it.
+- **A note too large for the server no longer takes the connection down.** It made
+  the plugin reconnect about once a second, for ever, sending the whole note each
+  time. Now that one note is named and refused, and the rest keeps syncing, except
+  on the compatibility connection ([below](#what-it-does-not-do)).
 
-And the part I would want to know if I were installing it. Before the fixes, the
-first bug could leave you looking at a stale note, the second could put an empty
-file on your disk, and the third could send a deleted file to the vault trash when
-it should have gone to `ShadowLink Recovered/`. What none of the three did, and
-none could reach, is destroy a file with nothing left behind: every removal path in
-the source resolves to the vault trash or to a rescue, and that is enforced on
-shipped code rather than promised. Everything in that session came back.
+The undo fix is worth a sentence of its own, because it removed a mechanism rather
+than adding one: undo works because the second undo history is gone, not because a
+third was added.
 
-One thing those rounds cost, and it is in the limitations below: a note you have
-just created is shared when Obsidian next saves it to disk, and becomes
-collaborative the next time you open it. The version that did it instantly needed
-the plugin to read your editor rather than your file, and that is how somebody
-else's note ends up published under your new one's name.
+And the part I would want to know if I were installing it. Whatever else goes
+wrong, a file it removes lands somewhere you can get it back from: every removal
+path in the source resolves to the vault trash or to a rescue, and that is enforced
+on shipped code rather than promised.
+
+What does not work yet is mostly about notes nobody has open. Later edits to a note
+reach another device's disk only when it is opened there. An edit made to a closed
+note outside the editor, by `git`, a script, another plugin or Obsidian's own link
+updates, is never shared, and is set aside as a conflicted copy the next time the
+note is opened. Leaving a note while the other person is still typing in it can
+leave a copy nobody needed. [What it does not do](#what-it-does-not-do) has those
+and the rest, as you would meet them. And nothing here has been run on a phone yet.
 
 So: treat it as a beta, keep the backups you would keep anyway, and please
 [open an issue](https://github.com/Phobetore/ShadowLink/issues) when something
-misbehaves. Three bugs turned up in twenty minutes of one person looking, so there
-is a fourth.
+misbehaves. Every time somebody has looked harder, something has turned up, so
+there is more to find.
 
 ## What it does not do
 
@@ -295,6 +326,14 @@ Real limitations of the current release, not hypothetical ones.
   shared folder for everybody, a **Download** button appears where the embed would
   be, the status bar counts what is waiting and its tooltip gives the total, and the
   *ShadowLink: Download attachments* command lists them with their sizes.
+- **A note over 32 MB does not sync.** Its shared state has to fit in one message
+  to the server, and the server takes nothing larger. You are told once, the status
+  bar's tooltip names the note, and the rest of the vault keeps syncing. Cut it back
+  under the limit while it is open and it still does not sync until you close and
+  reopen it. That is on the default connection. On the compatibility connection,
+  which the settings offer and which the plugin falls back to when the default one
+  cannot be used, a note this large still makes it reconnect several times a
+  second, sending the note each time.
 - **New attachments can land outside the shared folder.** Obsidian's *Default
   location for new attachments* is a vault-wide setting whose default is the vault
   root. If yours points outside the share, an image you drag into a shared note is
@@ -307,24 +346,60 @@ Real limitations of the current release, not hypothetical ones.
 **Things that cross imperfectly**
 
 - **Unopened notes go stale.** A note's content is written to disk once, when the
-  note first appears. Until somebody opens it, later edits are not written to that
-  peer's disk, so Obsidian search, `git` and any external tool can read out-of-date
-  bytes. Opening the note is meant to be the cure, and the first bug in
-  [Where it is today](#where-it-is-today) is that today it is not. Attachments are
-  unaffected: every pass checks whether each one is current, though on a cold share
-  that re-hashing is spread over several passes.
-- **A brand-new note is shared a beat late.** Its first bytes are taken from the
-  file, not from the editor, so it reaches the workspace once Obsidian saves it —
-  a couple of seconds of not typing — and becomes collaborative the next time you
-  open it. Nothing is lost meanwhile and the status bar says what is waiting. The
-  instant version is only possible if the plugin treats the editor as evidence of
-  what a new note is, which is exactly how another note's body gets published
-  under this one's name.
+  note first appears. Until it is opened on a device, later edits are not written
+  to that device's disk, so Obsidian search, `git` and any external tool there read
+  out-of-date bytes: in one measured run, the first 6 of 216 characters, for the two
+  minutes the run watched. Opening the note is the cure: the shared text replaces
+  the old one, with a notice that it was updated, and Obsidian saves it. Attachments
+  are unaffected: every pass checks whether each one is current, though on a cold
+  share that re-hashing is spread over several passes.
+- **An edit made outside the editor to a closed note is not shared.** A `git pull`,
+  a script, another plugin writing the file, the links Obsidian rewrites in closed
+  notes when you rename something: the change stays on your disk and the other
+  device never sees it. The next time you open that note, the shared version
+  replaces it on screen and your edited file goes to `ShadowLink Recovered/` as a
+  conflicted copy, with a notice. A note's text only travels through the editor.
+- **Leaving a note while the other person is still typing in it can leave a copy
+  nobody needed.** Close it, open something else in its tab or switch tabs, come
+  back once they have typed more, and the note rightly shows their version, but a
+  copy of what you were looking at when you left can also land in
+  `ShadowLink Recovered/`, with a notice. Nothing is lost; there is a file you did
+  not need. Five of the eight ways of leaving and coming back that were tried did
+  this.
+- **Quitting Obsidian while offline sets your text aside.** While Obsidian stays
+  open, what you type offline merges with the other side's when the connection is
+  back; after a server outage, both editors agreed again within a second, three
+  times out of three. Quit before the connection returns, and what you typed
+  survives only in `ShadowLink Recovered/`: when you start again, the note shows the
+  shared version and your text is in a conflicted copy there.
+- **Only the note in the active pane is live.** Another shared note left open
+  beside it stops following the other person's typing as soon as you click away
+  from it, and catches up, with a notice, when you click back into it. If you had
+  typed in it before leaving, a copy of what it showed can land in
+  `ShadowLink Recovered/` too. The same note open in two panes is fine.
+- **A brand-new note takes a second or two.** Measured with Obsidian's *New note*:
+  the note reached the other device about two seconds after it was created and was
+  live for both from then on, without anyone reopening it. If ShadowLink ever finds
+  text in a new note's editor that its file does not account for yet, it does not
+  guess: it says so, shares the note from the file once Obsidian saves it, and the
+  note becomes live the next time you open it. Guessing from the editor is exactly
+  how another note's body gets published under this one's name.
 - **Two people replacing one attachment produce two files, not one**, as described
   above — including two people editing one `.canvas` at the same time.
 - **`ShadowLink Recovered/` is never pruned.** It is an ordinary folder in your
   vault, and yours to manage.
 - **One shared folder per vault.**
+
+**Where it has not been run**
+
+- **Phones and tablets.** ShadowLink has never been run on one. The phone figures
+  on this page are what the code sets, not anything measured.
+- **Beside another sync tool.** Obsidian Sync, iCloud or Syncthing on the same
+  folder has not been tried. What they write into a closed note is an edit made
+  outside the editor, as above, so expect conflicted copies rather than a merge.
+- **Anything but Obsidian 1.15 on Windows**, in a real Obsidian window. The server
+  and the engine's suites also run on Linux; macOS and other versions of Obsidian
+  are untried.
 
 **Things about the server**
 
@@ -398,10 +473,11 @@ the most serious report you can send. Setup questions belong in
 
 ## What is next
 
-The three bugs above, first. Then continuous content sync, so unopened notes stop
-going stale; invitation links with per-member permissions, replacing the single
-shared key; then opt-in end-to-end encryption, which is rather the point of having
-built it self-hosted and open in the first place.
+Continuous content sync first, so unopened notes stop going stale and an edit made
+outside the editor is shared rather than set aside. Then invitation links with
+per-member permissions, replacing the single shared key; then opt-in end-to-end
+encryption, which is rather the point of having built it self-hosted and open in
+the first place.
 
 ## Licence
 

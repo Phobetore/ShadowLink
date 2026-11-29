@@ -50,8 +50,11 @@ npm run test:e2e            # real server, two real clients
 npm run test:e2e:structural # three clients, 200 random ops, partitions, 20 seeds
 ```
 
-CI runs all four on Linux and Windows. The structural suite takes about a minute;
-run it locally before pushing anything that touches sync.
+CI runs all four on Linux and Windows. The structural suite takes about two
+minutes; run it locally before pushing anything that touches sync. CI also fails on
+a high or critical advisory in what the server ships
+(`npm audit --omit=dev --audit-level=high`) and on any change to `server/DocHub.js`
+(`node server/tools/check-dochub.mjs`).
 
 ## The rules that are not negotiable
 
@@ -72,8 +75,9 @@ breaks one will be sent back even if it is otherwise good.
 5. **Handlers are idempotent, not muted.** "Make the tree match reality", never
    "apply this delta". Tickets and transaction origins are optimisations;
    idempotence is the correctness mechanism.
-6. **Only `main.ts`, `src/ui/**` and `src/sync/Obsidian*Port.ts` may import
-   `obsidian`.** Everything else stays headless and testable.
+6. **Only `main.ts`, `src/ui/**` and three adapters may import `obsidian`:**
+   `src/sync/ObsidianVaultPort.ts`, `ObsidianDocPort.ts` and `ObsidianStatePort.ts`.
+   Everything else stays headless and testable.
 
 If you think one of these is wrong, that is a conversation worth having — open an
 issue and argue it. Just do not route around it quietly.
@@ -88,9 +92,9 @@ project were found because the test was written before the implementation
 existed to accommodate it.
 
 **Check that your test actually bites.** Break the code you just wrote on purpose
-and confirm the suite fails. Every slice of this project found at least one test
-that tested nothing this way, including one guarding an invariant that would
-otherwise have shipped unenforced.
+and confirm the suite fails. More than once this has found a test here that tested
+nothing, including one guarding a rule that would otherwise have shipped
+unenforced.
 
 **Prefer a property over an example** when the thing you are testing is
 order-dependent. "The same operations in 50 different orders converge to the same

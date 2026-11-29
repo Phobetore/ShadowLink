@@ -100,6 +100,12 @@ approaches all work: `systemd` on Linux, a scheduled task on Windows, `pm2`, or
 `screen`/`tmux`. Anything that restarts it on boot is enough — the server picks
 up its state from the `data/` folder.
 
+To check on it from outside, `http://<its address>:4000/health` answers
+`{"status":"ok"}`, and 503 with the error code from the moment a save to disk fails
+until one succeeds again. The terminal says the same, once per affected document,
+in a `[snapshot] … write failed` line, and `write recovered` once saving works
+again.
+
 ---
 
 ## Step 2: install the plugin
@@ -175,7 +181,9 @@ and on again** so it picks up the settings.
 ## Step 4: the first sync
 
 The first time a vault joins a workspace, ShadowLink shows one dialog before
-touching anything. It tells you what is about to happen, in counts — and for
+touching anything, and until you answer it nothing is written to the shared folder,
+even while other people are changing it. The status bar says `starting…` meanwhile.
+The dialog tells you what is about to happen, in counts — and for
 attachments in sizes too, because joining a mature share is a decision about
 gigabytes rather than about files:
 
@@ -190,8 +198,8 @@ The toggle marked *Share my local files with this workspace* is on by default.
 Turn it off to keep those files on this device, and share them later with the
 **ShadowLink: Resolve kept files** command from the command palette.
 
-Press **Start syncing**. Pressing Escape or Cancel does nothing at all — the safe
-answer is always the default.
+Press **Start syncing**. Pressing Escape or Cancel touches nothing: the status bar
+says `paused` and the folder stays as it was. The safe answer is always the default.
 
 If your copy of a note differs from the workspace's, the workspace version wins on
 disk and *your* version is saved into `ShadowLink Recovered/`. An attachment is
@@ -210,7 +218,10 @@ With two people connected:
 2. Create a note in the shared folder on one side. It should appear on the other.
 3. Rename it. The rename should follow — and if somebody had it open, their
    cursor should not move.
-4. Put something *outside* the shared folder. It should stay put and never appear
+4. Put a small image in the shared folder on one side. It should be on the other
+   side within a second or two. (Over about 10 MB it waits to be asked for instead;
+   see below.)
+5. Put something *outside* the shared folder. It should stay put and never appear
    anywhere else.
 
 The status bar at the bottom of Obsidian shows the current state. `paused` with a
@@ -228,8 +239,24 @@ one and why.
 
 **Nothing syncs, and the status bar says `paused`.**
 Hover it. "The shared folder no longer exists" means the folder name in settings
-does not match the folder in your vault. Most pauses clear by themselves once the
-cause is gone; a few need the plugin toggled off and on.
+does not match the folder in your vault. Fix the setting or create the folder, then
+toggle the plugin off and on: creating the folder alone does not lift this pause.
+"The first sync was cancelled" means the first-sync dialog was answered with Cancel
+or Escape; toggle the plugin off and on to be asked again.
+
+**The status bar says `attachments failing`.**
+Hover it for the file and the reason; an upload that keeps failing is also named
+once, in a notice. *"the server refused the key"* means this device's Server key is
+not the server's:
+correct it, then toggle the plugin off and on, because a new key is used from the
+next load. *"the server sent an answer that makes no sense"* means something other
+than ShadowLink answered, or changed the answer on the way: typically a proxy
+serving its own page, or one that drops headers. A proxy in front of the server has
+to pass its `ETag`, `Content-Length` and `x-shadowlink-received` headers through
+unchanged, because ShadowLink checks them before it believes an attachment is
+stored. Either way nothing is lost meanwhile, and the transfer goes through on a
+later retry once the cause is fixed, which can be several minutes away; toggling
+the plugin off and on retries at once.
 
 **Nothing syncs, and there is no error.**
 Check the server terminal is still running, and that the Server URL is reachable

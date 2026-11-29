@@ -45,7 +45,9 @@ do not control that you would not hand to whoever controls it.
 **Transport is unencrypted by default.** The server speaks plain `ws://`, which
 is fine inside a home network or a VPN. Across the open internet, put a reverse
 proxy in front of it (Caddy, Nginx or Traefik) so members connect over `wss://`.
-Without that, the key and every keystroke cross the network in the clear.
+Without that, the key and every keystroke cross the network in the clear. The key
+travels in the query string of the WebSocket address, so anything that logs request
+URLs, a proxy's access log included, records it.
 
 **A member is trusted once they are in.** There is no server-side validation of
 what a client writes into the shared documents. A hostile member can tombstone
