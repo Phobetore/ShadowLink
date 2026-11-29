@@ -24,7 +24,7 @@
 // No `obsidian` import, no node builtins.
 
 import {
-  RECOVERED_DIR, STAGING_DIR,
+  PUBLISH_BACKOFF_MS, RECOVERED_DIR, STAGING_DIR,
 } from '../tree/constants.ts';
 import { DIR_SENTINEL, deriveTree } from '../tree/TreeIndex.ts';
 import type { NodeFields } from '../tree/types.ts';
@@ -451,6 +451,15 @@ export class Reconciler {
   private fetchFailures: unknown[] = [];
   /** The same for the last pass to finish, so the bar does not flicker during the next. */
   private lastFetchFailures: unknown[] = [];
+  /**
+   * Per object, a download that failed is not asked for again before `nextAt`, on
+   * the publish ladder's rungs: a failure that lasts would otherwise cost the whole
+   * object on every pass. In memory, so a restart asks at once.
+   */
+  private readonly fetchBackoff =
+    new Map<string, { attempts: number; nextAt: number; why: unknown }>();
+  /** Why the last `fetchBlob` came back empty, whether it asked or the ladder held it. */
+  private lastFetchError: unknown = null;
   /**
    * fold() of every directory that was already under the share when this session
    * ran its first pass, and null until that pass has run.
@@ -1480,14 +1489,34 @@ export class Reconciler {
    * "not downloaded" for a connection that was merely bad.
    */
   private async fetchBlob(ref: BlobRef): Promise<Uint8Array | null> {
+    const held = this.fetchBackoff.get(ref.sha256);
+    if (held !== undefined && held.nextAt > this.now()) {
+      this.lastFetchError = held.why;
+      this.fetchFailures.push(held.why);
+      return null;
+    }
     const bytes = await this.deps.blobs.get(ref.sha256, ref.bytes);
     if (bytes === null) {
       const why = this.deps.blobs.lastError;
-      if (!(why instanceof BlobUnavailable)) this.fetchFailures.push(why);
+      this.lastFetchError = why;
+      if (why instanceof BlobUnavailable) {
+        this.fetchBackoff.delete(ref.sha256);
+      } else {
+        this.fetchFailures.push(why);
+        const attempts = (held?.attempts ?? 0) + 1;
+        const step = PUBLISH_BACKOFF_MS[Math.min(attempts, PUBLISH_BACKOFF_MS.length) - 1];
+        this.fetchBackoff.set(ref.sha256, { attempts, nextAt: this.now() + step, why });
+      }
       return null;
     }
+    this.fetchBackoff.delete(ref.sha256);
     this.sessionFetchedBytes += bytes.length;
     return bytes;
+  }
+
+  /** Make every download that is backing off due at the next pass, its count kept. */
+  retryFetchesNow(): void {
+    for (const entry of this.fetchBackoff.values()) entry.nextAt = 0;
   }
 
   /**
@@ -1504,7 +1533,7 @@ export class Reconciler {
    * @returns true when the caller should stop, having reported it.
    */
   private reportUnavailable(ctx: PassContext, id: string): boolean {
-    if (!(this.deps.blobs.lastError instanceof BlobUnavailable)) return false;
+    if (!(this.lastFetchError instanceof BlobUnavailable)) return false;
     ctx.diagnostics.unavailable.push(id);
     return true;
   }

@@ -290,6 +290,29 @@ test('PATCH, HEAD and GET round-trip an object byte-identically', async () => {
   });
 });
 
+test('a blob answer is cached only by its caller, and only for its key', async () => {
+  await withRoutes({}, async ({ port }) => {
+    const buf = bytes(5000);
+    const hash = sha256(buf);
+    await put(port, WS, hash, buf);
+
+    for (const headers of [{}, { range: 'bytes=0-99' }]) {
+      const got = await call(port, { method: 'GET', path: `/blob/${WS}/${hash}`, headers });
+      assert.ok(got.status === 200 || got.status === 206);
+      const cc = got.headers['cache-control'].split(',').map((s) => s.trim());
+      assert.ok(cc.includes('private'), `cache-control: ${got.headers['cache-control']}`);
+      assert.equal(cc.includes('public'), false);
+      assert.ok(
+        got.headers.vary.split(',').map((s) => s.trim().toLowerCase()).includes('authorization'),
+        `vary: ${got.headers.vary}`,
+      );
+    }
+    const refused = await call(port, { method: 'GET', path: `/blob/${WS}/${hash}`, key: 'sk_wrong' });
+    assert.equal(refused.status, 401);
+    assert.match(refused.headers['cache-control'], /no-store/);
+  });
+});
+
 test('GET honours Range, and refuses an unsatisfiable one with 416', async () => {
   await withRoutes({}, async ({ port }) => {
     const buf = bytes(5000);

@@ -121,6 +121,7 @@ export class SettingsTab extends PluginSettingTab {
         t.setValue(this.plugin.settings.share.serverUrl).onChange(async (v) => {
           this.plugin.settings.share.serverUrl = v.replace(/\/+$/, '');
           await this.plugin.saveSettings();
+          this.plugin.shareSettingSaved();
           refreshStatus();
         }),
       );
@@ -133,6 +134,7 @@ export class SettingsTab extends PluginSettingTab {
         t.setValue(this.plugin.settings.share.serverKey).onChange(async (v) => {
           this.plugin.settings.share.serverKey = v.trim();
           await this.plugin.saveSettings();
+          this.plugin.shareSettingSaved();
           refreshStatus();
         });
       });
@@ -159,6 +161,7 @@ export class SettingsTab extends PluginSettingTab {
           workspaceId.setDesc(WORKSPACE_ID_DESC);
           this.plugin.settings.share.workspaceId = id;
           await this.plugin.saveSettings();
+          this.plugin.shareSettingSaved();
           refreshStatus();
         }),
       );

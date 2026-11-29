@@ -703,13 +703,45 @@ test('a download that failed is asked for again, and reaches the bar', () => {
 
 test('a reconnect retries what failed while the server was gone', () => {
   const reconnect = block('\n  private onReconnect(): void {', 'main.ts no longer has onReconnect');
-  assert.ok(reconnect.includes('this.queue.retryNow()'));
-  assert.ok(reconnect.includes('this.reconciler.fetchFailure !== null'));
-  assert.ok(reconnect.includes("this.scheduleReconcile('retry')"));
+  assert.ok(reconnect.includes('this.retryNow()'));
+  const retry = block('\n  retryNow(): void {', 'main.ts no longer has the runtime\'s retryNow');
+  assert.ok(retry.includes("this.bootstrap.phase !== 'ready'"));
+  assert.ok(retry.includes('this.queue.retryNow()'), 'uploads');
+  assert.ok(retry.includes('this.reconciler.retryFetchesNow()'), 'and downloads');
+  assert.ok(retry.includes('this.reconciler.fetchFailure !== null'));
+  assert.ok(retry.includes("this.scheduleReconcile('retry')"));
+});
+
+test('a load and a saved share setting retry too, the setting once the typing stops', () => {
+  const start = block('\n  async start(): Promise<void> {', 'main.ts no longer defines start()');
+  assert.ok(
+    start.indexOf('this.retryNow()') > start.indexOf('await this.bootstrap.run()'),
+    'after the bootstrap, which is what loads the persisted ladder',
+  );
+  const saved = block('\n  shareSettingSaved(): void {', 'main.ts no longer has shareSettingSaved');
+  assert.ok(saved.includes('clearTimeout(this.settingsRetryTimer)'), 'one retry per burst');
+  assert.ok(saved.includes('SETTINGS_RETRY_DEBOUNCE_MS'));
+  assert.ok(saved.includes('this.runtime?.retryNow()'));
+  const unload = block('\n  async onunload(): Promise<void> {', 'main.ts no longer has onunload');
+  assert.ok(unload.includes('clearTimeout(this.settingsRetryTimer)'));
+});
+
+test('a download a person asks for is not held back by an earlier failure\'s rung', () => {
+  const body = block(
+    '\n  async downloadAttachments(ids: readonly string[]): Promise<void> {',
+    'main.ts no longer defines the runtime\'s downloadAttachments',
+  );
+  const retry = body.indexOf('this.reconciler.retryFetchesNow()');
+  assert.ok(retry !== -1 && retry < body.indexOf('reconcile('));
 });
 
 test('the blob port is wired to requestUrl, the one transport CORS does not apply to', () => {
   assert.ok(/new ObsidianBlobPort\(\{[^}]*request: requestUrl,/.test(MAIN));
+});
+
+test('the publish queue reads whether the tree link is up from the link itself', () => {
+  const queue = block('\n    this.queue = new PublishQueue({', 'main.ts no longer builds the queue');
+  assert.ok(queue.includes('online: () => this.treeLink.connected,'));
 });
 
 // §6.2's other handoff. `publishOne` defers on a node the session holds open,

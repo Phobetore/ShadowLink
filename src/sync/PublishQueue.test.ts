@@ -1662,6 +1662,63 @@ test('B3: an upload the store will not confirm publishes nothing and retries', a
   assert.equal(h.state.data.publish[id].attempts, 1);
 });
 
+test('a store answering for those bytes with another length does not hold them', async () => {
+  const h = makeHarness();
+  const bytes = png();
+  const id = h.addBlob('diagram.png', bytes);
+  // What a proxy that answers 200 to everything looks like once the port has read it.
+  const wrongLength = blobPortOf(h.blobs, {
+    has: async () => ({ present: true, bytes: 57 }),
+    put: async () => true,
+  });
+  const q = new PublishQueue({
+    docs: h.docs, vault: h.vault, blobs: wrongLength, state: h.state, tree: h.tree,
+    openNodeId: () => null, now: () => h.clock.now, settleMs: 0,
+    notice: (m) => { h.notices.push(m); },
+    ...DESKTOP_MEMORY_CAP,
+  });
+
+  q.enqueue(id);
+  for (let i = 0; i < UPLOAD_FAILURES_BEFORE_NOTICE; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await q.drain();
+  }
+
+  assert.equal(h.tree.get(id)!.s, undefined, 'never published');
+  assert.equal(h.tree.get(id)!.b, undefined);
+  assert.equal(h.state.data.contentHash[id], undefined);
+  assert.equal(h.state.data.publish[id].state, 'pending');
+  assert.equal(h.state.data.publish[id].attempts, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.deepEqual(h.notices, [
+    'ShadowLink: "diagram.png" could not be uploaded: the server sent an answer that makes '
+    + 'no sense. Still trying.',
+  ]);
+});
+
+test('a store holding another length is not the dedup, and the bytes are sent', async () => {
+  const h = makeHarness();
+  const bytes = png();
+  const id = h.addBlob('diagram.png', bytes);
+  let first = true;
+  const once = blobPortOf(h.blobs, {
+    has: async (sha) => {
+      if (first) { first = false; return { present: true, bytes: bytes.length + 1 }; }
+      return h.blobs.has(sha);
+    },
+  });
+  const q = new PublishQueue({
+    docs: h.docs, vault: h.vault, blobs: once, state: h.state, tree: h.tree,
+    openNodeId: () => null, now: () => h.clock.now, settleMs: 0,
+    ...DESKTOP_MEMORY_CAP,
+  });
+
+  q.enqueue(id);
+  await q.drain();
+
+  assert.equal(h.blobs.callsTo('put').length, 1, 'uploaded rather than deduplicated');
+  assert.equal(h.tree.get(id)!.s, 1);
+});
+
 test('a `has` that cannot answer is a retry, never a publish and never a refusal', async () => {
   const h = makeHarness();
   const id = h.addBlob('diagram.png', png());
@@ -1743,6 +1800,53 @@ test('several failing uploads are one sentence, and only attachments are in it',
   assert.match(h.queue.uploadFailure()!, /and 1 more could not/);
   assert.ok(h.state.data.publish[note].attempts >= UPLOAD_FAILURES_BEFORE_NOTICE);
   assert.equal(h.notices[0].includes('note.md'), false);
+});
+
+test('while the link is down an attachment is not sent, charged or announced', async () => {
+  const link = { up: false };
+  const h = makeHarness({ online: () => link.up });
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+
+  for (let i = 0; i < 6; i++) {
+    h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+    await h.queue.drain();
+  }
+  assert.equal(h.blobs.calls.length, 0, 'not one request');
+  assert.equal(h.state.data.publish[id].attempts, 0);
+  assert.equal(h.queue.pendingCount(), 1, 'still owed, and the bar still says so');
+  assert.equal(h.queue.uploadFailure(), null);
+  assert.deepEqual(h.notices, []);
+
+  link.up = true;
+  await h.queue.drain();
+  assert.equal(h.tree.get(id)!.s, 1, 'sent once the link is back');
+  assert.deepEqual(h.notices, []);
+});
+
+test('a failure that comes due while the link is down is announced once it is back', async () => {
+  const link = { up: true };
+  const h = makeHarness({ online: () => link.up });
+  const id = h.addBlob('diagram.png', png());
+  h.queue.enqueue(id);
+  await failUpload(h, UPLOAD_FAILURES_BEFORE_NOTICE - 1);
+
+  // The third failure is the one the server's death causes, and the link drops with it.
+  h.clock.now += PUBLISH_BACKOFF_MS[PUBLISH_BACKOFF_MS.length - 1];
+  h.blobs.failNext('has', new BlobUnreachable('ECONNREFUSED'));
+  const has = h.blobs.has.bind(h.blobs);
+  h.blobs.has = async (sha) => { link.up = false; return has(sha); };
+  await h.queue.drain();
+  h.blobs.has = has;
+  assert.equal(h.state.data.publish[id].attempts, UPLOAD_FAILURES_BEFORE_NOTICE);
+  assert.deepEqual(h.notices, [], 'nothing said while the link is down');
+
+  link.up = true;
+  await failUpload(h, 1);
+  assert.equal(h.notices.length, 1, 'and the failure that outlives the outage is said once');
+  assert.match(h.notices[0], /the server refused the key/);
+  await failUpload(h, 2);
+  assert.equal(h.notices.length, 1);
 });
 
 test('a failure persisted by an earlier session is not reported without its reason', async () => {

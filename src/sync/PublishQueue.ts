@@ -71,7 +71,10 @@ import {
 } from '../tree/paths.ts';
 import type { TreeDoc } from '../tree/TreeDoc.ts';
 import type { NodeFields } from '../tree/types.ts';
-import { BlobQuotaExceeded, BlobTooLarge, blobFailureReason, type BlobPort } from './BlobPort.ts';
+import {
+  BlobQuotaExceeded, BlobTooLarge, BlobTransport, blobFailureReason,
+  type BlobPort, type BlobPresence,
+} from './BlobPort.ts';
 import type { DeviceState, PublishEntry } from './DeviceState.ts';
 import type { DocHandle, DocPort } from './DocPort.ts';
 import { publishVerdict } from './FetchPolicy.ts';
@@ -123,6 +126,12 @@ export interface PublishQueueDeps {
   displayName?: string;
   /** Told once when a file is too large to share (§3.2). */
   notice?: (msg: string) => void;
+  /**
+   * Whether the tree's connection is up. No attachment is sent while it is down,
+   * and nothing is announced: the reconnect makes the queue due again. Absent
+   * means always up.
+   */
+  online?: () => boolean;
   /**
    * The largest attachment this device will hold in memory (§7.4). Injected as a
    * plain number so the engine never has to ask Obsidian what platform it is on.
@@ -570,10 +579,12 @@ export class PublishQueue {
     ]);
 
     const failure = this.uploadFailure();
-    if (failure !== null && !this.uploadFailureAnnounced) {
+    if (failure === null) {
+      this.uploadFailureAnnounced = false;
+    } else if (!this.uploadFailureAnnounced && this.deps.online?.() !== false) {
       this.deps.notice?.(`ShadowLink: ${failure}`);
+      this.uploadFailureAnnounced = true;
     }
-    this.uploadFailureAnnounced = failure !== null;
 
     // The ladder is only useful if it survives a restart, so it is written out at
     // the end of every drain rather than left to the debounce.
@@ -833,6 +844,9 @@ export class PublishQueue {
     const why = this.blockOf(id, f);
     if (why !== null) { this.block(id, why); return; }
     this.unblock(id);
+    // Deferred, not failed: an attempt now could only fail and count towards a
+    // notice about an outage the bar already reports.
+    if (this.deps.online?.() === false) return;
 
     const path = data.materialized[id];
     if (path === undefined || path === '') {
@@ -919,7 +933,7 @@ export class PublishQueue {
 
       // `has` THROWS on transport failure and never answers false for "I could not
       // ask", so a false here means the store genuinely does not hold these bytes.
-      if (!(await this.deps.blobs.has(sha256)).present) {
+      if (!holds(await this.deps.blobs.has(sha256), bytes.length)) {
         if (!(await this.deps.blobs.put(sha256, bytes))) {
           // A REFUSAL (413 / 507 / 422), not a transport failure — those throw and
           // land in the catch below. The reason is the user's to see.
@@ -946,8 +960,12 @@ export class PublishQueue {
       // fresh `has` is the STORE's. Advancing `s` on the first is how a node ends
       // up published against bytes nobody can fetch — permanently, because `s` is
       // never re-offered.
-      if (!(await this.deps.blobs.has(sha256)).present) {
-        this.fail(id, new RetryLater(`the store did not confirm ${sha256}`));
+      const confirmed = await this.deps.blobs.has(sha256);
+      if (!holds(confirmed, bytes.length)) {
+        this.fail(id, confirmed.present
+          ? new BlobTransport(`the store answers ${String(confirmed.bytes)} bytes for `
+            + `${sha256}, the file has ${bytes.length}`)
+          : new RetryLater(`the store did not confirm ${sha256}`));
         return;
       }
 
@@ -1231,6 +1249,11 @@ export class PublishQueue {
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Presence of an object of another length is not presence of these bytes. */
+function holds(presence: BlobPresence, length: number): boolean {
+  return presence.present && presence.bytes === length;
 }
 
 function baseOf(path: string): string {

@@ -135,6 +135,9 @@ interface FakePlugin {
   /** One deep copy per `saveSettings()` — what `data.json` would hold at that moment. */
   saves: ShadowLinkSettings[];
   saveSettings(): Promise<void>;
+  /** How many times the tab said a share setting was saved. */
+  shareSaves: number;
+  shareSettingSaved(): void;
   readonly configured: boolean;
 }
 
@@ -151,6 +154,8 @@ function fakePlugin(
   return {
     settings,
     saves,
+    shareSaves: 0,
+    shareSettingSaved(): void { this.shareSaves += 1; },
     saveSettings(): Promise<void> {
       // `main.ts` hands the whole object to `saveData`. A deep copy is what lets
       // a test say what reached the disk on THAT keystroke rather than what the
@@ -696,6 +701,29 @@ test('the switch says when to reach for it, what it costs, and how to undo it', 
   // that the client cannot tell which deployment it is talking to.
   assert.equal(/your server is old|older than this plugin/.test(COMPATIBILITY_DESC), false,
     'the setting made the claim the verdict was deleted for making');
+});
+
+test('saving the server URL, key or workspace says so; no other field does', async () => {
+  const plugin = fakePlugin(GOOD);
+  const tab = await open(plugin);
+
+  for (const [name, typed] of [
+    ['Display name', 'Ada'], ['Cursor color', '#123456'], ['Shared folder', 'Notes'],
+  ] as const) {
+    await box(tab, name).type(typed);
+  }
+  toggle(tab, COMPAT).toggle(true);
+  await Promise.resolve();
+  assert.equal(plugin.shareSaves, 0);
+
+  await box(tab, 'Server URL').type('ws://other:4000');
+  await box(tab, 'Server key').type('sk_other');
+  await box(tab, 'Workspace ID').type('beta');
+  assert.equal(plugin.shareSaves, 3, 'one per save, after the save');
+  assert.equal(plugin.saves.at(-1)!.share.workspaceId, 'beta');
+
+  await box(tab, 'Workspace ID').type('not valid!');
+  assert.equal(plugin.shareSaves, 3, 'a refused ID is not saved, so it is not news');
 });
 
 test('the switch is NOT among the fields every member must type identically', async () => {
