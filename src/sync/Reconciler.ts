@@ -293,6 +293,8 @@ const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 interface PassContext extends DeletionContext {
   /** nodeId -> where a live, valid, seeded file node wants to be. Files only. */
   desired: Map<string, { path: string; kind: Kind }>;
+  /** nodeId -> where a live file node that is not published yet will be. */
+  pendingPath: Map<string, string>;
   /** Vault paths of every folder the tree implies, shallowest first. */
   folderPaths: string[];
   /** Vault paths of dead directory nodes, deepest first. */
@@ -765,6 +767,11 @@ export class Reconciler {
       desired.set(id, { path, kind: 'f' });
       wantAtFold.set(fold(path), id);
     }
+    const pendingPath = new Map<string, string>();
+    for (const id of derived.pending) {
+      const rel = derived.derivedPath.get(id);
+      if (rel !== undefined) pendingPath.set(id, this.vaultPathOf(rel));
+    }
     const folderPaths: string[] = [];
     for (const rel of derived.folders) folderPaths.push(this.vaultPathOf(rel));
     // Folders claim their fold last, matching deriveTree: a directory outranks a
@@ -815,6 +822,7 @@ export class Reconciler {
       notice: this.notice,
       now: this.now,
       desired,
+      pendingPath,
       blobRefs: derived.blobs,
       // Taken, not read: the watcher hands the set over and starts a fresh one, so
       // a save that lands while this pass runs is answered by the next pass rather
@@ -1039,9 +1047,9 @@ export class Reconciler {
   private async applyMoves(ctx: PassContext): Promise<void> {
     let queue: string[] = [];
     for (const [id, from] of ctx.have) {
-      const want = ctx.desired.get(id);
+      const want = this.destination(ctx, id);
       if (want === undefined) continue;
-      if (from !== want.path) queue.push(id);
+      if (from !== want) queue.push(id);
     }
     queue.sort((a, b) => byDepthAsc(ctx.have.get(a)!, ctx.have.get(b)!) || cmp(a, b));
 
@@ -1049,7 +1057,7 @@ export class Reconciler {
       let progress = false;
       for (const id of [...queue]) {
         const from = ctx.have.get(id);
-        const to = ctx.desired.get(id)?.path;
+        const to = this.destination(ctx, id);
         if (from === undefined || to === undefined) {
           queue = queue.filter((q) => q !== id);
           continue;
@@ -1080,7 +1088,10 @@ export class Reconciler {
       }
 
       if (!progress) {
-        const victim = [...queue].sort(cmp)[0];
+        // Never a file that is not published yet: with its slot still taken it
+        // would go out and come back on every pass.
+        const victim = queue.filter((id) => ctx.desired.has(id)).sort(cmp)[0];
+        if (victim === undefined) break;
         const from = ctx.have.get(victim);
         if (from !== undefined) {
           await this.guarded(ctx.failures, `stage:${victim}`, () => this.stageOut(ctx, victim, from));
@@ -1090,6 +1101,24 @@ export class Reconciler {
     }
 
     await this.unstageAll(ctx);
+  }
+
+  /**
+   * Where a bound file belongs, or undefined when it stays where it is.
+   *
+   * A file this device has not published yet belongs nowhere, with one exception:
+   * a published node wants the path it sits on. It moves to its own suffixed path
+   * then. Left there, it would be taken for a stray file and set aside, while its
+   * node stayed bound to the path and published the other node's text as its own.
+   * While it is open in an editor it stays, and so does the published node.
+   */
+  private destination(ctx: PassContext, id: string): string | undefined {
+    const want = ctx.desired.get(id);
+    if (want !== undefined) return want.path;
+    const from = ctx.have.get(id);
+    if (from === undefined || !ctx.wantAtFold.has(fold(from))) return undefined;
+    if (this.deps.vault.isOpenInLeaf(from)) return undefined;
+    return ctx.pendingPath.get(id);
   }
 
   // ---------------------------------------------------------- step 2.5
@@ -1257,6 +1286,9 @@ export class Reconciler {
       const path = ctx.desired.get(id)!.path;
       if (ctx.have.has(id)) continue;
       if (ctx.disk.hasFold(path)) {
+        // A file of ours that is not published yet and could not make room.
+        const holder = ctx.boundAtFold.get(fold(path));
+        if (holder !== undefined && ctx.pendingPath.has(holder)) continue;
         await this.adopt(ctx, id, ctx.disk.literal(path)!);       // the literal casing on disk
         continue;
       }

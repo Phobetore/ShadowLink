@@ -596,6 +596,7 @@ export class PublishQueue {
     try {
       const raw = await this.deps.vault.read(path);
       if (!(await this.roundTrips(id, path, raw))) return;
+      this.assertStillAt(id, path);
       const text = toLF(raw);
       const opened = await this.deps.docs.openHeadless(`n_${id}`);
       handle = opened.handle;
@@ -721,6 +722,16 @@ export class PublishQueue {
     return false;
   }
 
+  /**
+   * A pass may move the file while it is being read and put a collaborator's in
+   * its place, so what was read is this node's only if the node is still there.
+   */
+  private assertStillAt(id: string, path: string): void {
+    if (this.deps.state.data.materialized[id] !== path) {
+      throw new RetryLater(`${path} was moved while it was being read`);
+    }
+  }
+
   // ============================================================ attachments
 
   /**
@@ -809,6 +820,7 @@ export class PublishQueue {
         this.fail(id, new RetryLater(`${path} changed while it was being read`));
         return;
       }
+      this.assertStillAt(id, path);
       const sha256 = await hashOfBytes(bytes);
 
       // The tree already names these exact bytes: there is nothing to publish,

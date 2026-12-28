@@ -18,7 +18,9 @@ import {
   BLOB_PUBLISH_CONCURRENCY, PUBLISH_BACKOFF_MS, PUBLISH_CONCURRENCY, RECOVERED_DIR,
   UPLOAD_FAILURES_BEFORE_NOTICE,
 } from '../tree/constants.ts';
-import { fold, hashOf, hashOfBytes, isLive, relPath, validateRel } from '../tree/paths.ts';
+import {
+  fold, hashOf, hashOfBytes, isLive, parseBlobRef, relPath, validateRel,
+} from '../tree/paths.ts';
 import { TreeDoc } from '../tree/TreeDoc.ts';
 import { DIR_SENTINEL, deriveTree } from '../tree/TreeIndex.ts';
 import type { NodeFields } from '../tree/types.ts';
@@ -2739,4 +2741,48 @@ test('an open note is published by the drain too, so a refused bind strands noth
   assert.equal(h.open.id, null, 'the session bound nothing');
   await drainTick(h);
   assert.equal(h.tree.get(id)?.s, 1);
+});
+
+// ---------------------------------------------------------------- the file moved while it was read
+
+test('a file that moves while it is read is read again, not sent from its old path', async () => {
+  for (const kind of ['f', 'b'] as const) {
+    const swap = { run: async (): Promise<void> => undefined };
+    const inner = new FakeVault();
+    const port = portOf(inner);
+    // A disk takes a moment, and in that moment a pass can move the file and put
+    // a collaborator's in its place.
+    port.read = async (p) => { await swap.run(); return inner.read(p); };
+    port.readBinary = async (p) => { await swap.run(); return inner.readBinary(p); };
+    const h = makeHarness({ vault: port });
+    inner.seed(SHARE, 'd');
+    const name = kind === 'f' ? 'todo.md' : 'scan.png';
+    const moved = kind === 'f' ? 'Shared/todo (2).md' : 'Shared/scan (2).png';
+    const old = `${SHARE}/${name}`;
+    const put = (path: string, text: string): void => {
+      if (kind === 'f') inner.seed(path, 'f', text);
+      else inner.seedBinary(path, new TextEncoder().encode(text));
+    };
+    const id = h.tree.createNode({ k: kind, d: '', n: name }, h.clock.now);
+    h.state.data.owned[id] = true;
+    h.state.data.materialized[id] = old;
+    put(old, 'MINE..');
+    swap.run = async () => {
+      swap.run = async () => undefined;
+      await inner.rename(old, moved);
+      h.state.data.materialized[id] = moved;
+      put(old, 'THEIRS');
+    };
+    h.queue.enqueue(id);
+
+    await h.queue.drain();
+    assert.notEqual(h.tree.get(id)?.s, 1, `${kind}: nothing was announced`);
+    if (kind === 'f') assert.equal(h.docs.text(`n_${id}`), '', 'nothing was written into the note');
+
+    h.clock.now += 3_600_000;
+    await h.queue.drain();
+    assert.equal(h.tree.get(id)?.s, 1);
+    if (kind === 'f') assert.equal(h.docs.text(`n_${id}`), 'MINE..');
+    else assert.equal(parseBlobRef(h.tree.get(id)?.b)?.sha256, await hashOfBytes(new TextEncoder().encode('MINE..')));
+  }
 });

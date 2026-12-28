@@ -17,7 +17,7 @@ import type { NodeFields } from '../tree/types.ts';
 import * as Y from 'yjs';
 
 import { PUBLISH_BACKOFF_MS } from '../tree/constants.ts';
-import { fold, forkName, hashOfBytes, parseBlobRef } from '../tree/paths.ts';
+import { fold, forkName, formatBlobRef, hashOfBytes, parseBlobRef } from '../tree/paths.ts';
 import { TreeDoc } from '../tree/TreeDoc.ts';
 import { Deletions, type BulkChoice, type BulkSummary } from './Deletions.ts';
 import { DeviceState, type StatePort } from './DeviceState.ts';
@@ -710,6 +710,139 @@ test('43: every createFolder the pass issues is covered by an armed ticket', asy
   }
   assert.equal(inner.snapshot()['Shared/Deep/Nested/Tree/note.md'], 'body');
   assert.equal(h.tickets.size(), 0, 'the finally block cleared every armed ticket');
+});
+
+// ---------------------------------------------------------------- 43b: a note not sent yet
+
+/** A note of this device that nobody else has yet, on a path a collaborator's note wants. */
+function unsentUnder(h: Harness, name: string, body: string | Uint8Array): { theirs: string; mine: string } {
+  const theirs = nid('A');
+  const mine = nid('B');
+  h.vault.seed(SHARE, 'd');
+  if (typeof body === 'string') h.vault.seed(`${SHARE}/${name}`, 'f', body);
+  else h.vault.seedBinary(`${SHARE}/${name}`, body);
+  h.state.data.owned[mine] = true;
+  h.state.data.materialized[mine] = `${SHARE}/${name}`;
+  return { theirs, mine };
+}
+
+for (const [what, body] of [['written in', 'MINE'], ['still empty', '']] as const) {
+  test(`a note that is not sent yet and ${what} makes room, and is not taken for a stray file`, async () => {
+    const h = makeHarness();
+    const { theirs, mine } = unsentUnder(h, 'todo.md', body);
+    h.nodes.set(theirs, file('', 'todo.md', { s: 1 }));
+    h.nodes.set(mine, file('', 'todo.md'));
+    h.docs.setText(`n_${theirs}`, 'THEIRS');
+
+    await h.reconciler.reconcile('sync');
+
+    assert.deepEqual(h.vault.snapshot(), {
+      'Shared/todo (2).md': body,
+      'Shared/todo.md': 'THEIRS',
+    });
+    assert.equal(h.state.data.materialized[mine], 'Shared/todo (2).md', 'the note is where its text is');
+    assert.equal(h.state.data.materialized[theirs], 'Shared/todo.md');
+    assert.deepEqual(h.notices, []);
+  });
+}
+
+test('a note that is not sent yet stays bound to its text when its new name is taken as well', async () => {
+  const h = makeHarness();
+  const { theirs, mine } = unsentUnder(h, 'todo.md', 'MINE');
+  h.vault.seed('Shared/todo (2).md', 'f', 'a stray file');
+  h.nodes.set(theirs, file('', 'todo.md', { s: 1 }));
+  h.nodes.set(mine, file('', 'todo.md'));
+  h.docs.setText(`n_${theirs}`, 'THEIRS');
+
+  await h.reconciler.reconcile('sync');
+
+  assert.deepEqual(h.vault.snapshot(), { 'Shared/todo (2).md': 'a stray file', 'Shared/todo.md': 'MINE' });
+  assert.equal(h.vault.callsTo('rename').length, 0, 'it does not go out and come back');
+  assert.equal(h.state.data.materialized[mine], 'Shared/todo.md');
+});
+
+test('a note that is not sent yet changes places with one that is', async () => {
+  const h = makeHarness();
+  const { theirs, mine } = unsentUnder(h, 'todo.md', 'MINE');
+  h.vault.seed('Shared/todo (2).md', 'f', 'THEIRS');
+  h.state.data.materialized[theirs] = 'Shared/todo (2).md';
+  h.nodes.set(theirs, file('', 'todo.md', { s: 1 }));
+  h.nodes.set(mine, file('', 'todo.md'));
+  h.docs.setText(`n_${theirs}`, 'THEIRS');
+
+  await h.reconciler.reconcile('sync');
+
+  assert.deepEqual(h.vault.snapshot(), { 'Shared/todo (2).md': 'MINE', 'Shared/todo.md': 'THEIRS' });
+  assert.equal(h.state.data.materialized[mine], 'Shared/todo (2).md');
+});
+
+test('an attachment that is not sent yet makes room too', async () => {
+  const h = makeHarness();
+  const theirBytes = new TextEncoder().encode('their picture');
+  const { theirs, mine } = unsentUnder(h, 'scan.png', new TextEncoder().encode('my picture'));
+  const sha256 = await hashOfBytes(theirBytes);
+  await h.blobs.put(sha256, theirBytes);
+  h.nodes.set(theirs, { ...file('', 'scan.png', { s: 1 }), k: 'b', b: formatBlobRef(sha256, theirBytes.length, null) });
+  h.nodes.set(mine, { ...file('', 'scan.png'), k: 'b' });
+
+  await h.reconciler.reconcile('sync');
+
+  const now = h.vault.binarySnapshot();
+  assert.equal(new TextDecoder().decode(now['Shared/scan (2).png']), 'my picture');
+  assert.equal(new TextDecoder().decode(now['Shared/scan.png']), 'their picture');
+  assert.equal(h.state.data.materialized[mine], 'Shared/scan (2).png');
+});
+
+test('a note that is not sent yet stays where it is while nobody wants its path', async () => {
+  const h = makeHarness();
+  const { mine } = unsentUnder(h, 'todo.md', 'MINE');
+  h.nodes.set(mine, file('Archive', 'todo.md'));
+
+  await h.reconciler.reconcile('sync');
+
+  assert.deepEqual(h.vault.snapshot(), { 'Shared/todo.md': 'MINE' });
+  assert.equal(h.state.data.materialized[mine], 'Shared/todo.md');
+});
+
+test('a note that is not sent yet and open in an editor keeps its path until it is closed', async () => {
+  const h = makeHarness();
+  const { theirs, mine } = unsentUnder(h, 'todo.md', 'MINE');
+  h.nodes.set(theirs, file('', 'todo.md', { s: 1 }));
+  h.nodes.set(mine, file('', 'todo.md'));
+  h.docs.setText(`n_${theirs}`, 'THEIRS');
+  h.vault.setOpen('Shared/todo.md', true);
+
+  await h.reconciler.reconcile('sync');
+  assert.deepEqual(h.vault.snapshot(), { 'Shared/todo.md': 'MINE' });
+  assert.equal(h.state.data.materialized[mine], 'Shared/todo.md');
+
+  h.vault.setOpen('Shared/todo.md', false);
+  await h.reconciler.reconcile('sync');
+  assert.deepEqual(h.vault.snapshot(), { 'Shared/todo (2).md': 'MINE', 'Shared/todo.md': 'THEIRS' });
+});
+
+test('a note that is not sent yet and could not make room is left alone', async () => {
+  const inner = new FakeVault();
+  const refusing = wrapVault(inner, {
+    rename: async (from, to) => {
+      if (to === 'Shared/todo (2).md') throw new Error('EBUSY');
+      await inner.rename(from, to);
+    },
+  });
+  const h = makeHarness({ vaultPort: refusing });
+  inner.seed(SHARE, 'd');
+  inner.seed('Shared/todo.md', 'f', 'MINE');
+  const [theirs, mine] = [nid('A'), nid('B')];
+  h.state.data.materialized[mine] = 'Shared/todo.md';
+  h.nodes.set(theirs, file('', 'todo.md', { s: 1 }));
+  h.nodes.set(mine, file('', 'todo.md'));
+  h.docs.setText(`n_${theirs}`, 'THEIRS');
+
+  await h.reconciler.reconcile('sync');
+
+  assert.deepEqual(inner.snapshot(), { 'Shared/todo.md': 'MINE' });
+  assert.equal(h.state.data.materialized[mine], 'Shared/todo.md');
+  assert.equal(h.state.data.materialized[theirs], undefined, 'the file is not called theirs');
 });
 
 // ---------------------------------------------------------------- 44: a suffixed dead file
