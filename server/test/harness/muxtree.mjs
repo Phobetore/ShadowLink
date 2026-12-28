@@ -1745,6 +1745,9 @@ export function registerMuxTreeCases(getServer, legacyPort) {
           'the deaf route never produced the statement this case is about retracting');
         assert.equal(barFor(link, { witness: transport, paused }).text, 'ShadowLink: not syncing');
 
+        // The link redials a deaf route after each silence. A dial cut before it
+        // opened counts as refused, so the cut waits for a socket that is open.
+        assert.equal(await until(() => link.connected, 20_000), true, 'the deaf route never opened again');
         const refusedBefore = link.stats.dialsRefused;
         // The per-room route goes dark and the live pairs are RST, which is what a
         // proxy reloaded into a config that has stopped forwarding it does. The mux
@@ -1808,6 +1811,8 @@ export function registerMuxTreeCases(getServer, legacyPort) {
           'the deaf route never produced the sentence this case is about ending');
         assert.equal(barFor(link, { witness: transport, paused }).text, 'ShadowLink: not syncing');
 
+        // As in 80r: a dial cut before it opened would count as refused.
+        assert.equal(await until(() => link.connected, 20_000), true, 'the deaf route never opened again');
         const refusedBefore = link.stats.dialsRefused;
         const closuresBefore = link.stats.idleClosures;
         proxy.holdAll();                           // every new connection accepted, none answered
